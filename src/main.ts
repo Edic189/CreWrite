@@ -424,7 +424,9 @@ async function changeOnDisk(context: string, change: () => Promise<boolean>, don
 
 /** Put a file from an earlier version back. What it holds now becomes a version too. */
 async function restoreFile(version: Place, to: string): Promise<void> {
-  const done = `Restored “${noteName(to)}”. What it was before is in its history`;
+  const name = `“${noteName(to)}”`;
+  const isThere = inTree(getState().tree!, to);
+  const done = isThere ? `Restored ${name}. What it was before is in its history` : `${name} is back`;
   const isRestored = await changeOnDisk("gitRestore", () => api.gitRestore(version, to, true), done);
   if (!isRestored || to === getState().activePath || !inTree(getState().tree!, to)) return;
   await openNote(to);
