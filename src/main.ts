@@ -10,6 +10,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 
 import * as api from "./api";
 import { NoteHistory } from "./noteHistory";
+import { GitHubSync } from "./githubSync";
 import { NoteSession } from "./noteSession";
 import {
   dateLabel,
@@ -56,14 +57,17 @@ import { Mentions } from "./ui/mentions";
 import { inGroups, type MenuItem, openMenu } from "./ui/menu";
 import { drawFormula } from "./ui/formulaImage";
 import { drawMermaid } from "./ui/mermaidImage";
-import { confirmDialog, promptText } from "./ui/modal";
+import { confirmDialog, noticeDialog, promptText, showWaiting } from "./ui/modal";
 import { type ListedNote, NoteList } from "./ui/noteList";
 import { imageName, readBase64 } from "./ui/pasteImages";
 import { isMac, keys } from "./ui/platform";
 import { quickOpen } from "./ui/quickOpen";
 import { Preview } from "./ui/preview";
 import { askCommit } from "./ui/commitDialog";
+import { ClashView } from "./ui/clashes";
+import { copyText } from "./ui/clipboard";
 import { changedLines, GitLine } from "./ui/git";
+import { askGitHub, type GitHubDialogDeps, githubGroup } from "./ui/githubDialog";
 import { HistoryView } from "./ui/history";
 import { SettingsPanel } from "./ui/settings";
 import { expandTo, makeDropTarget, renderFolders, sideRow } from "./ui/tree";
@@ -308,6 +312,7 @@ const settingsPanel = new SettingsPanel({
     persistSettings(next);
   },
   onFonts: () => api.installedFonts().catch(() => []),
+  onGitHub: drawGitHubSettings,
 });
 
 // --- Git (in-app vault versioning) -----------------------------------------
@@ -317,6 +322,14 @@ const gitLine = new GitLine(el.btnGit, {
   onCommit: () => void gitCommitVault(),
   onDiscard: () => void gitDiscardVault(),
   onHistory: () => void openHistory(null),
+  github: () => ({ isOffered: isGitHubOffered, state: github.state, problem: github.problem }),
+  onConnect: () => void connectToGitHub(),
+  onSync: () => void syncWithGitHub(true),
+  onChoose: () => void chooseVersions(),
+  onOpenGitHub: () => {
+    const { github: shared } = gitLine.status ?? {};
+    if (shared) void openExternal(shared.url.replace(/\.git$/, ""));
+  },
 });
 
 const historyView = new HistoryView({
@@ -361,11 +374,12 @@ function configureAutoCommit(minutes: number): void {
 
 /** If the vault is a repo with changes, commit them (used by the auto-commit timer). */
 async function autoCommitTick(): Promise<void> {
-  if (!getState().vaultRoot) return;
+  if (!getState().vaultRoot || clashView.isOpen) return;
   try {
     const status = await api.gitStatus();
     if (status.isRepo && status.filesChanged > 0) {
       gitLine.render(await api.gitCommit(`Auto-commit — ${new Date().toLocaleString()}`));
+      await syncWithGitHub();
     }
   } catch (err) {
     console.warn("[auto-commit]", err); // non-critical
@@ -408,12 +422,248 @@ async function gitCommitVault(): Promise<void> {
     setSaveStatus("Committing…");
     gitLine.render(await api.gitCommit(message.title, message.description));
     setSaveStatus("Committed");
+    void syncWithGitHub();
     await historyView.refresh();
   } catch (err) {
     historyView.close(); // so that the message is seen
     reportError("gitCommit", err);
   }
 }
+
+// --- GitHub ----------------------------------------------------------------
+
+/** Look for something new this often, and at most once a minute when the window is used
+ * again (ms). */
+const LOOK_EVERY = 5 * 60_000;
+const LOOK_AGAIN = 60_000;
+/** Without a key for this long, the user isn't in the middle of a word (ms). */
+const PAUSE = 1500;
+/** How long closing the app may take for the last changes to be sent (ms). */
+const LAST_SENDING = 6000;
+
+const sleep = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms));
+
+let isGitHubOffered = false;
+let lookedAt = 0;
+let lastKeyAt = 0;
+
+const github = new GitHubSync({
+  look: api.githubLook,
+  take: api.githubTake,
+  send: api.githubSend,
+  inPause: async (change) => {
+    for (let tries = 0; tries < 20; tries++) {
+      if (Date.now() - lastKeyAt > PAUSE && !designer.isOpen && (await session.save()) === "saved") {
+        const done = await session.exclusive(async () => (getState().dirty ? null : { value: await change() }));
+        if (done) return done.value;
+      }
+      await sleep(PAUSE);
+    }
+    return null;
+  },
+  onTaken: async (files) => {
+    await syncActiveNote();
+    scheduleTreeRefresh();
+    setSaveStatus(`${files} file${files === 1 ? "" : "s"} changed on GitHub, and here now too`);
+  },
+  onChange: () => gitLine.refresh(),
+});
+
+const clashView = new ClashView(async (answer) => {
+  const isSettled = await github.settle(answer);
+  await refreshGitStatus();
+  if (!isSettled) return github.clashes;
+  tellAboutGitHub("Saved what you chose, and sent it to GitHub");
+  return null;
+});
+
+/** Get what is new on GitHub and send what is new here. `isAsked`: the user waits for it. */
+async function syncWithGitHub(isAsked = false): Promise<void> {
+  if (!isGitHubOffered || !settings.gitEnabled || !gitLine.status?.github || clashView.isOpen) return;
+  lookedAt = Date.now();
+  await github.run();
+  await refreshGitStatus();
+  if (!isAsked) return;
+  if (github.state === "clashes") await chooseVersions();
+  else tellAboutGitHub("Everything is on GitHub");
+}
+
+/** Say how it ended: `done`, or what went wrong. */
+function tellAboutGitHub(done: string): void {
+  const { state, problem } = github;
+  if (state === "failed") reportError("github", { kind: "GitHub", message: problem });
+  else setSaveStatus(state === "offline" ? "GitHub can't be reached now" : state === "signedOut" ? "Sign in to GitHub again" : done);
+}
+
+/** Show the notes that were changed in two places. */
+async function chooseVersions(): Promise<void> {
+  if (!(await leaveNote())) return;
+  try {
+    // What isn't committed would only come between the two versions later.
+    if (gitLine.status?.filesChanged) {
+      gitLine.render(await api.gitCommit("Before choosing between two versions"));
+      await github.run();
+    }
+    if (github.clashes) clashView.open(github.clashes);
+    else await refreshGitStatus();
+  } catch (err) {
+    reportError("chooseVersions", err);
+  }
+}
+
+const githubDeps: GitHubDialogDeps = {
+  signIn: api.githubSignIn,
+  check: api.githubCheck,
+  cancel: api.githubCancel,
+  repos: api.githubRepos,
+  openPage: (url) => void openExternal(url),
+  copy: (text) => void copyText(text),
+};
+
+/** The setting for commits, changed from outside the settings. */
+function commitByItself(): void {
+  settings = { ...settings, gitAutoCommitMinutes: 15 };
+  applySettings(settings);
+  persistSettings(settings);
+}
+
+/** Sign in, pick a repository, and send the vault there. */
+async function connectToGitHub(): Promise<void> {
+  const signsInOnly = Boolean(gitLine.status?.github);
+  const login = await api.githubLogin().catch(() => null);
+  const picked = await askGitHub(githubDeps, {
+    login,
+    title: signsInOnly ? "Sign in to GitHub" : "Connect to GitHub",
+    about: "All notes of this vault are sent to the one you pick, with their history. So is every commit from then on.",
+    confirmLabel: "Connect",
+    offersCommits: settings.gitAutoCommitMinutes === 0,
+    signsInOnly,
+  });
+  settingsPanel.refreshGitHub();
+  if (picked === "signedIn") return void syncWithGitHub(true);
+  if (!picked || !(await leaveNote())) return;
+
+  const { url, name } = picked.repo;
+  const connect = async (joins: boolean) => {
+    const done = showWaiting(`Connecting to ${name}…`);
+    return api.githubConnect(url, joins).finally(done);
+  };
+  try {
+    const strangers = await connect(false);
+    if (strangers !== null) {
+      const ok = await confirmDialog({
+        title: `“${name}” isn't empty`,
+        message:
+          `It has ${strangers} file${strangers === 1 ? "" : "s"} that ${strangers === 1 ? "isn't" : "aren't"} from this vault. ` +
+          "They will come into it, and your notes will go there. Nothing is overwritten.",
+        confirmLabel: "Put them together",
+      });
+      if (!ok) return;
+      await connect(true);
+    }
+    if (picked.commits) commitByItself();
+    github.reset();
+    await refreshGitStatus();
+    settingsPanel.refreshGitHub();
+  } catch (err) {
+    settingsPanel.close(); // so that the message is seen
+    return reportError("githubConnect", err);
+  }
+  setSaveStatus("Sending your notes to GitHub…");
+  await syncWithGitHub(true);
+}
+
+/** Copy a vault from GitHub to this computer, and open it. */
+async function openFromGitHub(): Promise<void> {
+  const login = await api.githubLogin().catch(() => null);
+  const picked = await askGitHub(githubDeps, {
+    login,
+    title: "Open from GitHub",
+    about: "Its notes are copied to this computer, into a folder in the one that you pick next.",
+    confirmLabel: "Pick a folder…",
+    offersCommits: settings.gitAutoCommitMinutes === 0,
+  });
+  if (!picked || picked === "signedIn") return;
+  const done = showWaiting(`Getting the notes from ${picked.repo.name}…`);
+  try {
+    const path = await api.githubCopy(picked.repo.url);
+    if (!path) return;
+    if (picked.commits) commitByItself();
+    await switchVault(path);
+  } catch (err) {
+    reportError("githubCopy", err);
+    if (!getState().vaultRoot) await noticeDialog("The notes couldn't be copied", errorText(err));
+  } finally {
+    done();
+  }
+}
+
+/** The part of the settings about GitHub. */
+async function drawGitHubSettings(): Promise<HTMLElement | null> {
+  if (!isGitHubOffered || !settings.gitEnabled) return null;
+  const login = await api.githubLogin().catch(() => null);
+  return githubGroup({
+    url: gitLine.status?.github?.url ?? null,
+    login,
+    hasVault: getState().vaultRoot !== null,
+    onConnect: () => void connectToGitHub(),
+    onDisconnect: () => void disconnectFromGitHub(),
+    onSignOut: () => void signOutOfGitHub(),
+  });
+}
+
+async function disconnectFromGitHub(): Promise<void> {
+  const ok = await confirmDialog({
+    title: "Disconnect this vault from GitHub?",
+    message: "The notes stay here, and what was sent stays on GitHub. From then on, nothing new is sent or gotten.",
+    confirmLabel: "Disconnect",
+  });
+  if (!ok) return;
+  try {
+    await api.githubDisconnect();
+    github.reset();
+    clashView.reset();
+    await refreshGitStatus();
+    settingsPanel.refreshGitHub();
+  } catch (err) {
+    settingsPanel.close();
+    reportError("githubDisconnect", err);
+  }
+}
+
+async function signOutOfGitHub(): Promise<void> {
+  const ok = await confirmDialog({
+    title: "Sign out of GitHub?",
+    message: "CreWrite forgets your account on this computer. Commits wait here until you sign in again.",
+    confirmLabel: "Sign out",
+  });
+  if (!ok) return;
+  try {
+    await api.githubSignOut();
+    settingsPanel.refreshGitHub();
+    await syncWithGitHub(); // shows that nothing is sent any more
+  } catch (err) {
+    settingsPanel.close();
+    reportError("githubSignOut", err);
+  }
+}
+
+/** Commit and send what was written last, so that it is there on another computer. */
+async function sendBeforeClosing(): Promise<void> {
+  if (!gitLine.status?.github || !settings.gitEnabled || settings.gitAutoCommitMinutes === 0) return;
+  setSaveStatus("Sending the last changes to GitHub…");
+  const send = async () => {
+    await autoCommitTick();
+    if (gitLine.status?.github?.unsent) await syncWithGitHub();
+  };
+  await Promise.race([send(), sleep(LAST_SENDING)]);
+}
+
+window.setInterval(() => void syncWithGitHub(), LOOK_EVERY);
+window.addEventListener("online", () => void syncWithGitHub());
+window.addEventListener("focus", () => {
+  if (Date.now() - lookedAt > LOOK_AGAIN) void syncWithGitHub();
+});
 
 /** Show the versions of a note, or of the vault if `note` is null. */
 async function openHistory(note: string | null): Promise<void> {
@@ -435,6 +685,7 @@ async function changeOnDisk(context: string, change: () => Promise<boolean>, don
     });
     await refreshGitStatus();
     setSaveStatus(hasChanged ? done : "It is already like that");
+    void syncWithGitHub();
     return hasChanged;
   } catch (err) {
     reportError(context, err);
@@ -706,6 +957,11 @@ async function runExport(opts: ExportOptions): Promise<void> {
 // ---------------------------------------------------------------------------
 
 /** Surface a backend error in a uniform way (console + status line). */
+/** What went wrong, in words for the user. */
+function errorText(err: unknown): string {
+  return isAppError(err) ? err.message : String(err);
+}
+
 function reportError(context: string, err: unknown): void {
   const msg = isAppError(err) ? `${err.kind}: ${err.message}` : String(err);
   console.error(`[${context}]`, err);
@@ -1028,6 +1284,7 @@ function listed(note: NoteInfo, text: ListedNote["text"], now: number): ListedNo
 
 /** Mark the active note as having unsaved edits (called on every keystroke). */
 function markEditing(): void {
+  lastKeyAt = Date.now();
   const { dirty, activePath } = getState();
   if (activePath && !dirty) {
     setState({ dirty: true });
@@ -1336,7 +1593,10 @@ function applyVault(info: VaultInfo): void {
   runSearch("");
   setSaveStatus(takeCopyNotice() ?? "");
   void loadNotes();
-  void refreshGitStatus(); // show the vault's Git line
+  github.reset();
+  clashView.reset();
+  gitLine.render(null); // not the one of the last vault
+  void refreshGitStatus().then(() => syncWithGitHub()); // show the vault's Git line
 }
 
 /** Last part of a path on this computer. */
@@ -1424,6 +1684,9 @@ async function renderWelcome(): Promise<void> {
       const open = () => void openVaultByPath(path).catch((err) => reportError("openRecent", err));
       parts.push(row(baseName(path), path, open));
     }
+    if (isGitHubOffered) {
+      parts.push(row("Open from GitHub…", "Notes from another computer", () => void openFromGitHub()));
+    }
     parts.push(row("Settings", keys(","), () => void openSettings()));
   }
   el.welcome.replaceChildren(...parts);
@@ -1438,6 +1701,7 @@ async function init(): Promise<void> {
   } catch (err) {
     reportError("getSettings", err); // keep defaults
   }
+  isGitHubOffered = await api.githubIsOffered().catch(() => false);
 
   if (settings.reopenLastVault) {
     try {
@@ -1903,6 +2167,7 @@ async function openVaultMenu(): Promise<void> {
       run: () => void switchVault(path),
     })),
     { label: "Open another folder…", run: () => void openVault() },
+    ...(isGitHubOffered ? [{ label: "Open from GitHub…", run: () => void openFromGitHub() }] : []),
     "line",
     {
       label: "Export all notes…",
@@ -2174,6 +2439,7 @@ void api.onBeforeClose(async () => {
         void api.declineQuit();
       }
       safe = await leaveNote();
+      if (safe) await sendBeforeClosing();
     } catch (err) {
       console.error("[beforeClose]", err);
     }

@@ -226,7 +226,72 @@ export interface GitStatus {
   added: number;
   /** Lines deleted since the last commit. */
   removed: number;
+  /** Where the vault is on GitHub, if it is connected. */
+  github: SharedVault | null;
 }
+
+/** A vault that is on GitHub too. */
+export interface SharedVault {
+  url: string;
+  /** Commits that GitHub doesn't have yet. */
+  unsent: number;
+  /** Files that are too big for it. */
+  leftOut: string[];
+}
+
+/** A code to type on a page of GitHub. */
+export interface SignIn {
+  code: string;
+  url: string;
+  /** Seconds until it can be asked whether it was typed. */
+  pause: number;
+}
+
+export type SignInProgress = { kind: "waiting"; pause: number } | { kind: "done"; login: string };
+
+export interface GitHubRepo {
+  /** With the name of its owner: "ana/notes". */
+  name: string;
+  url: string;
+  isPrivate: boolean;
+}
+
+/** The repositories that CreWrite may use. */
+export interface GitHubRepos {
+  list: GitHubRepo[];
+  /** The address that the vault has from another program. */
+  known: string | null;
+  /** The pages where a new one is made, and where CreWrite is let to use it. */
+  create: string;
+  allow: string;
+}
+
+/** A piece of a note that was changed in two places. */
+export type ClashPiece =
+  | { kind: "settled"; text: string }
+  /** Both have changed this one. */
+  | { kind: "clash"; ours: string; theirs: string };
+
+export type ClashPick = "ours" | "theirs" | "both";
+
+/** Notes in which the user has to choose, between two versions of the vault. */
+export interface Clashes {
+  ours: string;
+  theirs: string;
+  files: { path: string; pieces: ClashPiece[] }[];
+}
+
+/** What the user chose, one pick for each clash of a note. */
+export interface SyncAnswer {
+  ours: string;
+  theirs: string;
+  files: { path: string; picks: ClashPick[] }[];
+}
+
+export type SyncOutcome =
+  /** All of it is here now: `got` files have changed. */
+  | { kind: "same"; got: number }
+  | ({ kind: "clashes" } & Clashes);
 
 /** A version of the vault, and the name a file had in it (null: the whole vault). */
 export interface Place {

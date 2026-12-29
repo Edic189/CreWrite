@@ -12,6 +12,7 @@ mod export;
 #[cfg(target_os = "macos")]
 mod fonts;
 mod git;
+mod github;
 mod highlight;
 mod index;
 mod markdown;
@@ -29,6 +30,7 @@ mod watcher;
 use std::sync::atomic::Ordering;
 
 use commands::PendingClose;
+use github::GitHub;
 use state::AppState;
 use tauri::{Emitter, Manager};
 
@@ -53,6 +55,7 @@ pub fn run() {
         // Thread-safe, app-wide vault session.
         .manage(AppState::default())
         .manage(PendingClose::default())
+        .manage(GitHub::start())
         .invoke_handler(tauri::generate_handler![
             commands::select_vault,
             commands::open_vault,
@@ -96,6 +99,19 @@ pub fn run() {
             commands::git_go_back,
             commands::git_new_files,
             commands::git_discard,
+            commands::github_is_offered,
+            commands::github_login,
+            commands::github_sign_in,
+            commands::github_check,
+            commands::github_cancel,
+            commands::github_sign_out,
+            commands::github_repos,
+            commands::github_connect,
+            commands::github_disconnect,
+            commands::github_look,
+            commands::github_take,
+            commands::github_send,
+            commands::github_copy,
             commands::close_acknowledged,
             commands::decline_quit,
             commands::paste,

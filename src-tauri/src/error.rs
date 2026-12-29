@@ -66,6 +66,18 @@ pub enum AppError {
     #[error("git: {0}")]
     Git(String),
 
+    /// GitHub, or this computer's way to it, can't be reached.
+    #[error("GitHub can't be reached")]
+    Offline,
+
+    /// GitHub wants to know again who the user is.
+    #[error("sign in to GitHub again")]
+    SignedOut,
+
+    /// GitHub refused something, or answered with something else than expected.
+    #[error("{0}")]
+    GitHub(String),
+
     /// A shared lock was poisoned by a panic in another thread.
     #[error("internal state lock was poisoned")]
     LockPoisoned,
@@ -92,6 +104,9 @@ impl AppError {
             AppError::Conflict(_) => "Conflict",
             AppError::Export(_) => "Export",
             AppError::Git(_) => "Git",
+            AppError::Offline => "Offline",
+            AppError::SignedOut => "SignedOut",
+            AppError::GitHub(_) => "GitHub",
             AppError::Io { .. } => "Io",
             AppError::Watcher(_) => "Watcher",
             AppError::LockPoisoned => "LockPoisoned",

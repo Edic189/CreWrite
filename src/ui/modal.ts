@@ -32,6 +32,35 @@ interface ConfirmOptions {
   danger?: boolean;
 }
 
+/** The cards that are open. Only the last one gets the keys. */
+const cards: HTMLElement[] = [];
+
+/** A card over the window. Returns what takes it away again. `onKey` gets the keys that
+ * end a dialog, `onOutside` a click beside the card. */
+export function openCard(
+  card: HTMLElement,
+  onKey: (e: KeyboardEvent) => void,
+  onOutside: () => void,
+): () => void {
+  const overlay = make("div", "modal-overlay", card);
+  const before = document.activeElement as HTMLElement | null;
+  const keys = (e: KeyboardEvent) => {
+    if (cards[cards.length - 1] === card && (e.key === "Enter" || e.key === "Escape")) onKey(e);
+  };
+  overlay.addEventListener("mousedown", (e) => {
+    if (e.target === overlay) onOutside();
+  });
+  document.body.appendChild(overlay);
+  document.addEventListener("keydown", keys);
+  cards.push(card);
+  return () => {
+    cards.splice(cards.indexOf(card), 1);
+    overlay.remove();
+    document.removeEventListener("keydown", keys);
+    before?.focus?.();
+  };
+}
+
 /** Show a dialog with two buttons. Resolves to whether it was confirmed. */
 export function openDialog(opts: DialogOptions): Promise<boolean> {
   return new Promise((resolve) => {
@@ -40,35 +69,21 @@ export function openDialog(opts: DialogOptions): Promise<boolean> {
     const okBtn = make("button", "modal-btn primary", opts.confirmLabel);
     const actions = make("div", "modal-actions", cancelBtn, okBtn);
     const card = make("div", `modal-card ${opts.className ?? ""}`, heading, ...(opts.content ?? []), actions);
-    const overlay = make("div", "modal-overlay", card);
-    const before = document.activeElement as HTMLElement | null;
 
     const finish = (confirmed: boolean) => {
-      overlay.remove();
-      document.removeEventListener("keydown", onKey);
-      before?.focus?.();
+      close();
       resolve(confirmed);
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Enter") {
-        // In a field for several lines it starts a new one.
-        if (document.activeElement?.tagName === "TEXTAREA" && !e.metaKey && !e.ctrlKey) return;
-        e.preventDefault();
-        finish(document.activeElement !== cancelBtn);
-      } else if (e.key === "Escape") {
-        e.preventDefault();
-        finish(false);
-      }
+      // In a field for several lines Enter starts a new one.
+      const isInText = document.activeElement?.tagName === "TEXTAREA" && !e.metaKey && !e.ctrlKey;
+      if (e.key === "Enter" && isInText) return;
+      e.preventDefault();
+      finish(e.key === "Enter" && document.activeElement !== cancelBtn);
     };
-
     okBtn.addEventListener("click", () => finish(true));
     cancelBtn.addEventListener("click", () => finish(false));
-    overlay.addEventListener("mousedown", (e) => {
-      if (e.target === overlay) finish(false);
-    });
-
-    document.body.appendChild(overlay);
-    document.addEventListener("keydown", onKey);
+    const close = openCard(card, onKey, () => finish(false));
     (opts.focus ?? (opts.danger ? cancelBtn : okBtn)).focus();
   });
 }
@@ -96,4 +111,31 @@ export function confirmDialog(opts: ConfirmOptions): Promise<boolean> {
     content: opts.message ? [make("div", "modal-message", opts.message)] : [],
     confirmLabel: opts.confirmLabel ?? "OK",
   });
+}
+
+/** Say something that can only be read. */
+export function noticeDialog(title: string, message: string): Promise<void> {
+  return new Promise((resolve) => {
+    const ok = make("button", "modal-btn primary", "OK");
+    const text = make("div", "modal-message", message);
+    const finish = () => {
+      close();
+      resolve();
+    };
+    ok.addEventListener("click", finish);
+    const card = make("div", "modal-card", make("div", "modal-title", title), text, make("div", "modal-actions", ok));
+    const close = openCard(card, (e) => (e.preventDefault(), finish()), finish);
+    ok.focus();
+  });
+}
+
+/** Say what is being done, and keep the window from being used until the returned function
+ * is called. */
+export function showWaiting(text: string): () => void {
+  const card = make("div", "modal-card waiting-card", make("span", "waiting-dot"), text);
+  card.tabIndex = -1;
+  card.setAttribute("role", "status");
+  const close = openCard(card, (e) => e.preventDefault(), () => {});
+  card.focus();
+  return close;
 }

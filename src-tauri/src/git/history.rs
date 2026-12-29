@@ -250,7 +250,7 @@ pub(super) fn compare<'r>(repo: &'r Repository, old: Option<&Tree>, new: Option<
     Ok(diff)
 }
 
-fn head_commit(repo: &Repository) -> Option<Commit<'_>> {
+pub(super) fn head_commit(repo: &Repository) -> Option<Commit<'_>> {
     repo.head().ok()?.peel_to_commit().ok()
 }
 
@@ -369,7 +369,7 @@ fn contents(repo: &Repository, place: &Place) -> AppResult<Vec<u8>> {
 }
 
 /// A merge or a rebase begun by another program must be ended there first.
-fn not_busy(repo: &Repository) -> AppResult<()> {
+pub(super) fn not_busy(repo: &Repository) -> AppResult<()> {
     match repo.state() {
         git2::RepositoryState::Clean => Ok(()),
         _ => Err(AppError::Git("another Git operation (like a merge) isn't finished yet".into())),

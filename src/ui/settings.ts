@@ -15,6 +15,8 @@ export interface SettingsCallbacks {
   onChange: (settings: Settings) => void;
   /** The names of the fonts on this computer. */
   onFonts: () => Promise<string[]>;
+  /** The connection to GitHub, or null if there is nothing to show. */
+  onGitHub: () => Promise<HTMLElement | null>;
 }
 
 /** Version and paths, for the last page. */
@@ -69,6 +71,10 @@ export class SettingsPanel {
     this.pages.querySelector<HTMLElement>(".selected")?.focus({ preventScroll: true });
   }
 
+  close(): void {
+    this.view.close();
+  }
+
   private render(): void {
     const query = this.search.value.trim();
     this.renderPages(query === "");
@@ -102,7 +108,12 @@ export class SettingsPanel {
     this.pages.replaceChildren(...SETTINGS_PAGES.map(row), row("about"));
   }
 
-  private renderPage(page: HTMLElement, { name, groups, hasSample }: SettingsPage): void {
+  /** The connection to GitHub has changed. */
+  refreshGitHub(): void {
+    if (this.view.isOpen && !this.search.value && this.shown !== "about" && this.shown.hasGitHub) this.render();
+  }
+
+  private renderPage(page: HTMLElement, { name, groups, hasSample, hasGitHub }: SettingsPage): void {
     page.append(make("h1", "settings-title", name));
     if (hasSample) {
       const text = make("div", "md-body sample-text");
@@ -112,6 +123,7 @@ export class SettingsPanel {
       page.append(sample);
     }
     for (const group of groups) page.append(this.group(group.settings, group.title));
+    if (hasGitHub) void this.cb.onGitHub().then((group) => group && page.append(group));
   }
 
   private renderFound(page: HTMLElement, query: string): void {

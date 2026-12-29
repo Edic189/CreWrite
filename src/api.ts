@@ -12,6 +12,7 @@ import type {
   ExportImages,
   ExportImagesNeeded,
   FileNode,
+  GitHubRepos,
   GitStatus,
   GraphData,
   History,
@@ -22,6 +23,10 @@ import type {
   Renamed,
   RenderedNote,
   Settings,
+  SignIn,
+  SignInProgress,
+  SyncAnswer,
+  SyncOutcome,
   TagCount,
   TextHit,
   VaultInfo,
@@ -119,6 +124,73 @@ export function gitNewFiles(): Promise<string[]> {
 /** Discard all changes since the last commit; returns the resulting status. */
 export function gitDiscard(): Promise<GitStatus> {
   return invoke<GitStatus>("git_discard");
+}
+
+// --- GitHub ----------------------------------------------------------------
+
+/** Whether the user can be offered GitHub at all. */
+export function githubIsOffered(): Promise<boolean> {
+  return invoke<boolean>("github_is_offered");
+}
+
+/** The user's name there, if they are signed in. */
+export function githubLogin(): Promise<string | null> {
+  return invoke<string | null>("github_login");
+}
+
+/** Get a code to sign in with. */
+export function githubSignIn(): Promise<SignIn> {
+  return invoke<SignIn>("github_sign_in");
+}
+
+/** Ask whether the code was typed. */
+export function githubCheck(): Promise<SignInProgress> {
+  return invoke<SignInProgress>("github_check");
+}
+
+/** Forget a code that wasn't typed. */
+export function githubCancel(): Promise<void> {
+  return invoke<void>("github_cancel");
+}
+
+/** Forget the account on this computer. */
+export function githubSignOut(): Promise<void> {
+  return invoke<void>("github_sign_out");
+}
+
+export function githubRepos(): Promise<GitHubRepos> {
+  return invoke<GitHubRepos>("github_repos");
+}
+
+/** Keep the open vault the same as a repository. If that one has files of its own, resolves
+ * to how many, and connects it only with `joins`. */
+export function githubConnect(url: string, joins: boolean): Promise<number | null> {
+  return invoke<number | null>("github_connect", { url, joins });
+}
+
+/** Leave the vault on this computer only. */
+export function githubDisconnect(): Promise<void> {
+  return invoke<void>("github_disconnect");
+}
+
+/** See whether GitHub has something new, without changing the vault. */
+export function githubLook(): Promise<boolean> {
+  return invoke<boolean>("github_look");
+}
+
+/** Put that together with what is in the vault. */
+export function githubTake(answer: SyncAnswer | null): Promise<SyncOutcome> {
+  return invoke<SyncOutcome>("github_take", { answer });
+}
+
+/** Send the versions that GitHub doesn't have. Null: it has something new first. */
+export function githubSend(): Promise<number | null> {
+  return invoke<number | null>("github_send");
+}
+
+/** Copy a repository into a folder that the user picks. Null if they picked none. */
+export function githubCopy(url: string): Promise<string | null> {
+  return invoke<string | null>("github_copy", { url });
 }
 
 /** Export notes to "docx"/"pdf" (built-in); resolves to #files written, or null if cancelled.

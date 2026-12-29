@@ -47,7 +47,7 @@ icu_normalizer = { version = "2", default-features = false, features = ["compile
 # Image addresses in notes.
 percent-encoding = "2"
 # In-app vault versioning. Vendored libgit2 (compiled in — no system `git`
-# needed); local-only, so ssh/https/openssl features are disabled.
+# needed), without ssh/https/openssl: the system sends what goes to GitHub.
 git2 = { version = "0.19", default-features = false, features = ["vendored-libgit2"] }
 
 # Saving before macOS quits the app, and the names of its fonts (all of these are already part of Tauri).
@@ -56,6 +56,8 @@ objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSFont", "NSFontManager", "NSResponder"] }
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFRunLoop", "block2"] }
 block2 = "0.6"
+# Requests to GitHub, sent by the system.
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSData", "NSDictionary", "NSError", "NSObject", "NSOperation", "NSValue", "NSString", "NSURL", "NSURLRequest", "NSURLResponse", "NSURLSession", "block2"] }
 
 [features]
 # Default keeps a small footprint; add e.g. devtools in dev profiles as needed.

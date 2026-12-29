@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use percent_encoding::percent_decode_str;
 use tauri::http::{header, Response, StatusCode, Uri};
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
 use crate::compile;
@@ -18,6 +18,8 @@ use crate::config;
 use crate::error::{AppError, AppResult};
 use crate::export;
 use crate::git::{self, history, history::{Changes, History, Place}};
+use crate::git::sync::{self, Answer, Outcome};
+use crate::github::{self, GitHub, Progress, Repos, SignIn};
 use crate::index::{self, GraphData, NoteInfo, NoteRef, TagCount};
 use crate::markdown::{self, RenderedNote};
 use crate::relink::{self, LinkChanges, OpenNote, Relinked};
@@ -571,6 +573,142 @@ pub async fn git_discard(state: State<'_, AppState>) -> AppResult<git::GitStatus
         git::discard(root)?;
         git::status(root)
     })
+}
+
+/// Do `work` where it can take as long as the network needs.
+async fn away<T: Send + 'static>(
+    app: AppHandle,
+    work: impl FnOnce(&AppHandle, &GitHub) -> AppResult<T> + Send + 'static,
+) -> AppResult<T> {
+    let task = move || {
+        let github = app.state::<GitHub>();
+        let result = work(&app, &github);
+        if matches!(result, Err(AppError::SignedOut)) {
+            github.doubt(); // the next try gets a new token, or finds that there is none
+        }
+        result
+    };
+    let result = tauri::async_runtime::spawn_blocking(task).await;
+    result.unwrap_or_else(|error| Err(AppError::GitHub(error.to_string())))
+}
+
+/// The same with the open vault, one at a time.
+async fn with_github<T: Send + 'static>(
+    app: AppHandle,
+    work: impl FnOnce(&std::path::Path, &GitHub) -> AppResult<T> + Send + 'static,
+) -> AppResult<T> {
+    static BUSY: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    away(app, move |app, github| {
+        let _one = BUSY.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        app.state::<AppState>().with_root(|root| work(root, github))
+    })
+    .await
+}
+
+/// Whether the user can be offered GitHub at all.
+#[tauri::command]
+pub fn github_is_offered() -> bool {
+    github::is_offered()
+}
+
+/// The user's name on GitHub, if they are signed in. It is in the keychain, which can ask
+/// the user whether the app may read it.
+#[tauri::command]
+pub async fn github_login(app: AppHandle) -> AppResult<Option<String>> {
+    away(app, |_, github| github.login()).await
+}
+
+/// Get a code to sign in with.
+#[tauri::command]
+pub async fn github_sign_in(app: AppHandle) -> AppResult<SignIn> {
+    away(app, |_, github| github.sign_in()).await
+}
+
+/// Ask whether the user has typed the code.
+#[tauri::command]
+pub async fn github_check(app: AppHandle) -> AppResult<Progress> {
+    away(app, |_, github| github.check()).await
+}
+
+/// The user doesn't want to sign in after all.
+#[tauri::command]
+pub async fn github_cancel(app: AppHandle) -> AppResult<()> {
+    away(app, |_, github| github.cancel()).await
+}
+
+/// Forget the account on this computer.
+#[tauri::command]
+pub async fn github_sign_out(app: AppHandle) -> AppResult<()> {
+    away(app, |_, github| github.sign_out()).await
+}
+
+/// The repositories that CreWrite may use.
+#[tauri::command]
+pub async fn github_repos(app: AppHandle) -> AppResult<Repos> {
+    away(app, |app, github| {
+        let state = app.state::<AppState>();
+        let root = state.with_root(|root| Ok(root.to_path_buf())).ok();
+        let name = root.as_ref().and_then(|root| root.file_name()).map(|name| name.to_string_lossy().into_owned());
+        let mut repos = github.repos(&name.unwrap_or_else(|| "notes".into()))?;
+        repos.known = root.and_then(|root| sync::known_url(&root, &format!("{}/", github::host().web)));
+        Ok(repos)
+    })
+    .await
+}
+
+/// Keep the open vault the same as the repository at `url`. If that has files of its own,
+/// returns how many, and only with `joins` it is connected then.
+#[tauri::command]
+pub async fn github_connect(app: AppHandle, url: String, joins: bool) -> AppResult<Option<usize>> {
+    with_github(app, move |root, github| {
+        github::check_url(&url)?;
+        let (name, email) = github.author()?;
+        sync::connect(root, &url, (&name, &email), Some(&github.token()?), joins)
+    })
+    .await
+}
+
+/// Leave the vault on this computer only.
+#[tauri::command]
+pub async fn github_disconnect(app: AppHandle) -> AppResult<()> {
+    with_github(app, |root, _| sync::disconnect(root)).await
+}
+
+/// See whether GitHub has something new for the vault, without changing it.
+#[tauri::command]
+pub async fn github_look(app: AppHandle) -> AppResult<bool> {
+    with_github(app, |root, github| sync::look(root, Some(&github.token()?))).await
+}
+
+/// Put that together with what is in the vault. `answer` is for the places where the user
+/// had to choose.
+#[tauri::command]
+pub async fn github_take(app: AppHandle, answer: Option<Answer>) -> AppResult<Outcome> {
+    with_github(app, move |root, _| sync::take(root, answer.as_ref())).await
+}
+
+/// Send the versions that GitHub doesn't have, and say how many. `None` if it has something
+/// new, which is taken first.
+#[tauri::command]
+pub async fn github_send(app: AppHandle) -> AppResult<Option<usize>> {
+    with_github(app, |root, github| sync::send(root, Some(&github.token()?))).await
+}
+
+/// Copy the repository at `url` to a folder in the one that the user picks. Returns where
+/// it is, or `None` if they picked none.
+#[tauri::command]
+pub async fn github_copy(app: AppHandle, url: String) -> AppResult<Option<String>> {
+    away(app, move |app, github| {
+        github::check_url(&url)?;
+        let name = url.trim_end_matches(".git").rsplit('/').next().unwrap_or("notes").to_string();
+        let dialog = app.dialog().file().set_title(format!("Where should the folder “{name}” be?"));
+        let Some(place) = dialog.blocking_pick_folder() else { return Ok(None) };
+        let folder = place.into_path().map_err(|e| AppError::InvalidPath(e.to_string()))?.join(&name);
+        let (name, email) = github.author()?;
+        sync::copy(&url, &folder, (&name, &email), Some(&github.token()?))?;
+        Ok(Some(folder.display().to_string()))
+    })
+    .await
 }
 
 /// What the export set needs drawn (Mermaid diagrams, images, emoji). The frontend

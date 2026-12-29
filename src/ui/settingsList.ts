@@ -36,6 +36,8 @@ export interface SettingsPage {
   /** Shows a piece of a note above the settings, as they would make it look. */
   hasSample?: boolean;
   groups: { title?: string; settings: Setting[] }[];
+  /** Shows the connection to GitHub below them. */
+  hasGitHub?: boolean;
 }
 
 export const THEMES: { value: Theme; label: string; light?: boolean }[] = [
@@ -187,12 +189,13 @@ export const SETTINGS_PAGES: SettingsPage[] = [
   {
     name: "Git",
     icon: "git",
+    hasGitHub: true,
     groups: [
       {
         settings: [
           {
             kind: "switch", key: "gitEnabled", label: "Use Git",
-            help: "Keeps every version you commit, in the vault itself. Nothing is sent anywhere.",
+            help: "Keeps every version you commit, in the vault itself. Nothing is sent anywhere, unless you connect the vault to GitHub.",
           },
         ],
       },

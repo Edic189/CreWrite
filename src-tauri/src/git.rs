@@ -1,15 +1,19 @@
 //! Optional Git versioning for a vault, via libgit2 (the `git2` crate) — compiled
-//! into the app, so no system `git` binary is required. Deliberately local-only:
-//! init, status (changed-file count + added/removed line counts), commit-all,
+//! into the app, so no system `git` binary is required. Everything here is on this
+//! computer: init, status (changed-file count + added/removed line counts), commit-all,
 //! discard (restore the working tree to the last commit), and earlier versions
-//! (`history`). No remotes/network.
+//! (`history`). Only a vault that the user has connected to GitHub is sent there
+//! (`sync`).
 
 pub mod history;
+pub mod merge;
+pub mod sync;
+mod transport;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
-use git2::{Commit, IndexAddOption, Repository, ResetType, Status, StatusOptions, Tree};
+use git2::{Commit, IndexAddOption, Repository, ResetType, Signature, Status, StatusOptions, Tree};
 use serde::Serialize;
 
 use crate::error::{AppError, AppResult};
@@ -29,6 +33,20 @@ pub struct GitStatus {
     pub added: u32,
     /// Lines deleted since the last commit.
     pub removed: u32,
+    /// Where the vault is on GitHub, if it is connected.
+    pub github: Option<Shared>,
+}
+
+/// A vault that is on GitHub too.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Shared {
+    /// The address of the repository.
+    pub url: String,
+    /// Commits that GitHub doesn't have yet.
+    pub unsent: usize,
+    /// Files that are too big for it.
+    pub left_out: Vec<String>,
 }
 
 fn git_err(e: git2::Error) -> AppError {
@@ -67,6 +85,11 @@ pub fn status(root: &Path) -> AppResult<GitStatus> {
         files_changed: stats.files_changed() as u32,
         added: stats.insertions() as u32,
         removed: stats.deletions() as u32,
+        github: sync::link(&repo).map(|link| Shared {
+            unsent: sync::unsent(&repo, &link),
+            left_out: sync::left_out(&repo),
+            url: link.url,
+        }),
     })
 }
 
@@ -89,6 +112,7 @@ pub fn commit_all(root: &Path, title: &str, description: &str) -> AppResult<()> 
 }
 
 fn commit_everything(repo: &Repository, message: &str) -> AppResult<()> {
+    sync::leave_out_big(repo)?;
     let mut index = repo.index().map_err(git_err)?;
     // An empty pathspec matches ALL files in libgit2 (incl. dotfiles like
     // .gitignore, which the "*" glob misses). add_all stages new/modified
@@ -108,16 +132,17 @@ fn commit_everything(repo: &Repository, message: &str) -> AppResult<()> {
 
 /// Make `tree` the next version.
 fn commit_tree(repo: &Repository, tree: &Tree, message: &str) -> AppResult<()> {
-    // Use the repo/global git identity if configured, else a CreWrite default.
-    let sig = repo
-        .signature()
-        .or_else(|_| git2::Signature::now("CreWrite", "crewrite@localhost"))
-        .map_err(git_err)?;
+    let sig = signature(repo)?;
     let parent = repo.head().ok().and_then(|h| h.peel_to_commit().ok());
     let parents: Vec<&Commit> = parent.iter().collect();
     repo.commit(Some("HEAD"), &sig, &sig, message, tree, &parents)
         .map_err(git_err)?;
     Ok(())
+}
+
+/// The repo/global git identity if configured, else a CreWrite default.
+fn signature(repo: &Repository) -> AppResult<Signature<'static>> {
+    repo.signature().or_else(|_| Signature::now("CreWrite", "crewrite@localhost")).map_err(git_err)
 }
 
 /// Files created since the last commit, vault-relative: what [`discard`] moves to

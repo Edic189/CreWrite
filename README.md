@@ -48,6 +48,7 @@ What that means in practice:
 | **Find** | Any note by a few letters of its name, or by what is written in it. |
 | **Keep safe** | Saves by itself, never leaves half a file, asks when another program changed the same note, deletes to the Trash. |
 | **Go back** | Git is built in. Commit with a title and a description, see what changed word by word, and bring back any earlier version of a note, or of all of them. |
+| **Have it everywhere** | Connect the notes to a private repository on GitHub, and open them on your other computers. Changes from two of them are put together. |
 | **Export** | PDF and Word, for one note, a folder or everything. Nothing else to install. |
 | **Make it yours** | 14 themes, your own accent color, the typeface, size and width of the text. |
 
@@ -89,7 +90,8 @@ takes the opposite stance:
   open, grep, sync, back up, or edit your vault with any other tool — CreWrite never
   owns your data.
 - **Local-first.** No account, no telemetry, no network requirement. Files live in a
-  folder you pick (a *vault*). Nothing leaves your machine unless you make it.
+  folder you pick (a *vault*). Nothing leaves your machine unless you make it: only a
+  vault that you connect to GitHub is sent there, and to nobody else.
 - **Fast and small.** A Rust core (via Tauri) handles the filesystem, Markdown
   rendering, indexing, and export. The UI is dependency-light vanilla TypeScript —
   no heavyweight framework.
@@ -226,6 +228,23 @@ takes the opposite stance:
 - It's a normal Git repo on disk — clone it, push it elsewhere, or open it in any other
   Git tool.
 
+### GitHub (optional, on macOS)
+- ***Connect to GitHub…*** in the menu of the Git line sends the vault to a repository of
+  yours, with its history. You sign in on GitHub's own page with a short code, so CreWrite
+  never sees your password, and there you choose which repositories it may use.
+- **From then on by itself:** every commit is sent, and what is new there is fetched when
+  you open the vault, come back to the window, and every five minutes. Without a
+  connection, commits wait. The line below the folders says how it is going.
+- ***Open from GitHub…*** in the menu of the vault, or on the first page, gets the notes on
+  another computer.
+- **Changes from two computers** are put together. Where both have changed the same place,
+  you see both versions side by side and choose one of them, or keep both. Nothing is
+  overwritten without asking, and nothing that is on GitHub is ever forced away.
+- The key to your account is in the keychain of macOS. GitHub takes no files over 100 MB,
+  so those stay on the computer, and the menu says which.
+- It isn't live like Google Docs, and a private repository isn't encrypted: GitHub can read
+  it. Deleted notes stay in the history.
+
 ### Export & compile
 - **Built-in export to DOCX and PDF** — fully compiled into the app, **no Pandoc or
   any external tool required**. DOCX is generated with [`docx-rs`] and PDF with
@@ -315,6 +334,7 @@ set it up.
 | Fonts           | 39 free ones from [Fontsource](https://fontsource.org), read from the app itself |
 | Export          | [`docx-rs`] (DOCX) + [`genpdf`] (PDF) |
 | Versioning      | [`git2`] (vendored libgit2 — no system git) |
+| GitHub          | A [GitHub App](https://docs.github.com/en/apps) with device flow; requests through the system's `NSURLSession` |
 | Delete safety   | [`trash`] crate (OS Trash) |
 | File watching   | [`notify`] crate |
 
@@ -359,6 +379,8 @@ CreWrite/
 │   ├── store.ts             # Minimal app state
 │   ├── noteSession.ts       # Saving the open note + changed-on-disk conflicts
 │   ├── noteHistory.ts       # Back and forward through the notes
+│   ├── githubSync.ts        # When to get and send, and what went wrong
+│   ├── clashChoice.ts       # What was chosen between two versions of notes
 │   ├── notesView.ts         # Which notes a folder, a tag or Today shows
 │   ├── types.ts             # TS mirrors of the Rust types
 │   ├── paths.ts             # Paths within the vault, and the file tree
@@ -413,6 +435,8 @@ CreWrite/
 │       ├── mentions.ts      # Backlinks at the end of the note
 │       ├── menu.ts          # Menus of notes, folders and the vault
 │       ├── git.ts           # The Git line and its menu
+│       ├── githubDialog.ts  # Signing in to GitHub, and picking a repository
+│       ├── clashes.ts       # Choosing between two versions of a note
 │       ├── commitDialog.ts  # Title and description of a commit
 │       ├── history.ts       # Versions of a note or of the vault
 │       ├── wordDiff.ts      # Which words differ between two versions
@@ -454,6 +478,10 @@ CreWrite/
         ├── compile.rs       # Concatenate a folder into one file
         ├── git.rs           # Commits and discards, with the built-in libgit2
         ├── git/history.rs   # Versions, and going back to them
+        ├── git/sync.rs      # The same versions here and on GitHub
+        ├── git/merge.rs     # Puts two versions of a note together
+        ├── git/transport.rs # Git over HTTPS
+        ├── github/          # The account on GitHub, its keychain item, requests
         ├── config.rs        # Settings + recent vaults (config.json)
         ├── fonts.rs         # The names of the fonts on this computer (macOS)
         ├── paste.rs         # Pastes from a menu on macOS, as ⌘V does
@@ -607,6 +635,7 @@ cargo check                # fast Rust compile check (run inside src-tauri/)
 | Git | Commit by itself | Every 5 minutes to every 4 hours, or never. |
 | Git | Ask for a description | Otherwise only for a title; a description can still be added. |
 | Git | Ask before discarding changes | Discarded edits can't be brought back. |
+| Git | GitHub | Where the vault is on GitHub, and who is signed in. |
 | Export | File type | PDF or Word. |
 | Export | Several notes in one file | Otherwise a folder gives one file for each note. |
 | Export | Leave out properties | The part between the `---` lines at the top of a note. |
