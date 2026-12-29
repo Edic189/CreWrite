@@ -77,6 +77,8 @@ takes the opposite stance:
   permanent delete.
 - **Search** by note name and in the text of all notes, regardless of case. Opening a
   result goes to the match.
+- **Quick open** (`⌘/Ctrl+O`) — type a few letters of a note's name, with or without
+  accents (`zc` finds *Zeleni čaj*). It offers the last notes first, and can create one.
 - **Links follow** — renaming or moving a note or folder updates the links to it, both
   `[[wikilinks]]` and Markdown links.
 - **Live external-change sync** — a Rust file watcher keeps the tree, index, and open
@@ -242,6 +244,7 @@ CreWrite/
 │       ├── pasteImages.ts   # Images pasted or dropped into a note
 │       ├── headings.ts      # Which heading a link names
 │       ├── lineMap.ts       # Source lines ⇄ places in the preview
+│       ├── quickOpen.ts     # ⌘O, with noteMatch.ts for finding the notes
 │       ├── preview.ts       # Sanitized HTML preview + Mermaid + tasks
 │       ├── tree.ts          # File tree (icons, selection, drag & drop)
 │       ├── toggleWrap.ts    # ⌘B / ⌘I
@@ -351,6 +354,7 @@ cargo check                # fast Rust compile check (run inside src-tauri/)
 
 | Action | macOS | Windows/Linux |
 |--------|-------|---------------|
+| Quick open a note | `⌘O` | `Ctrl+O` |
 | Save now | `⌘S` | `Ctrl+S` |
 | Bold | `⌘B` | `Ctrl+B` |
 | Italic | `⌘I` | `Ctrl+I` |

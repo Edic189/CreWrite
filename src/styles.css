@@ -1122,6 +1122,27 @@ body {
   box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5);
 }
 
+/* Quick open: near the top, so that it doesn't jump as the list gets shorter. */
+.quick-open {
+  align-items: flex-start;
+  padding-top: 12vh;
+}
+.quick-open .modal-card {
+  width: min(560px, 90vw);
+  padding: 10px;
+}
+.quick-open .modal-input {
+  font-family: var(--font-ui);
+}
+.quick-open-list {
+  margin-top: 8px;
+  max-height: 50vh;
+  overflow-y: auto;
+}
+.quick-open-list .selected {
+  background: color-mix(in srgb, var(--accent) 30%, var(--bg-sidebar));
+}
+
 .modal-title {
   font-size: 14px;
   font-weight: 600;

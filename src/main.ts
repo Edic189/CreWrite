@@ -33,6 +33,7 @@ import { glyphToPngBase64 } from "./ui/glyphImage";
 import { drawMermaid } from "./ui/mermaidImage";
 import { confirmDialog, promptText } from "./ui/modal";
 import { imageName, readBase64 } from "./ui/pasteImages";
+import { quickOpen } from "./ui/quickOpen";
 import { Preview } from "./ui/preview";
 import { GitPanel } from "./ui/git";
 import { SettingsPanel } from "./ui/settings";
@@ -629,6 +630,7 @@ async function renameOnDisk(from: string, to: string): Promise<void> {
       setInlineTitle(moved);
     }
     selectedDir = movedPath(selectedDir, from, to);
+    recentNotes = recentNotes.map((path) => movedPath(path, from, to));
     if (selectedEntry) {
       selectedEntry = { ...selectedEntry, path: movedPath(selectedEntry.path, from, to) };
     }
@@ -1095,16 +1097,7 @@ async function createMissingNote(target: string): Promise<void> {
     message: `"${target}" doesn't exist yet. Create ${path}?`,
     confirmLabel: "Create",
   });
-  if (!ok) return;
-  try {
-    const tree = await api.createNote(path);
-    expandTo(path);
-    setState({ tree });
-    refreshTreeView();
-    await openNote(path, true);
-  } catch (err) {
-    reportError("createMissingNote", err);
-  }
+  if (ok) await createNote(path);
 }
 
 /** Toggle a preview task-list checkbox: flip it in the source and persist. */
@@ -1135,6 +1128,7 @@ function applyVault(info: VaultInfo): void {
   closeActiveNote();
   setState({ vaultRoot: info.root, tree: info.tree });
   selectedDir = ""; // reset folder context to root
+  recentNotes = [];
   selectedEntry = null;
   el.vaultName.textContent = info.root.split(/[\\/]/).pop() || info.root;
   el.vaultName.title = info.root;
@@ -1287,6 +1281,7 @@ async function openNote(path: string, isNew = false): Promise<void> {
 
     const isFirst = getState().activePath === null;
     session.open(path, content);
+    recentNotes = [path, ...recentNotes.filter((recent) => recent !== path)];
     // New notes/folders default to the open note's folder; the note becomes
     // the delete target.
     const slash = path.lastIndexOf("/");
@@ -1352,6 +1347,24 @@ function inSelectedDir(name: string): string {
   return selectedDir ? `${selectedDir}/${name}` : name;
 }
 
+/** Create an empty note called `input` (it can also be a path) and open it. */
+async function createNamed(input: string): Promise<void> {
+  const named = /\.(md|markdown)$/i.test(input) ? input : `${input}.md`;
+  await createNote(settings.newNoteLocation === "root" ? named : inSelectedDir(named));
+}
+
+async function createNote(path: string): Promise<void> {
+  try {
+    const tree = await api.createNote(path);
+    expandTo(path);
+    setState({ tree });
+    refreshTreeView();
+    await openNote(path, true);
+  } catch (err) {
+    reportError("createNote", err);
+  }
+}
+
 async function newNote(): Promise<void> {
   const { vaultRoot } = getState();
   if (!vaultRoot) return;
@@ -1360,18 +1373,42 @@ async function newNote(): Promise<void> {
     value: "untitled.md",
     placeholder: "idea.md",
   });
-  if (!input) return;
-  const named = /\.(md|markdown)$/i.test(input) ? input : `${input}.md`;
-  const path = settings.newNoteLocation === "root" ? named : inSelectedDir(named);
-  try {
-    const tree = await api.createNote(path);
-    expandTo(path);
-    setState({ tree });
-    refreshTreeView();
-    await openNote(path, true);
-  } catch (err) {
-    reportError("newNote", err);
+  if (input) await createNamed(input);
+}
+
+// The notes opened since the vault was, the last one first.
+let recentNotes: string[] = [];
+let closeQuickOpen: (() => void) | null = null;
+
+/** Open a note by typing a few letters of its name (⌘O). Again closes it. */
+function toggleQuickOpen(): void {
+  if (closeQuickOpen) {
+    closeQuickOpen();
+    return;
   }
+  const { tree, activePath } = getState();
+  const overlays = document.querySelectorAll<HTMLElement>(".modal-overlay, .settings-overlay, .graph-overlay");
+  if (!tree || Array.from(overlays).some((overlay) => !overlay.hidden)) return;
+
+  const notes: { path: string; name: string }[] = [];
+  flattenFiles(tree, notes);
+  const backToNote = () => {
+    closeQuickOpen = null;
+    if (!previewMode && activePath) editor.focus();
+  };
+  closeQuickOpen = quickOpen({
+    notes,
+    recent: recentNotes.filter((path) => path !== activePath),
+    onOpen: (path) => {
+      backToNote();
+      if (path !== activePath) void openNote(path);
+    },
+    onCreate: (name) => {
+      backToNote();
+      void createNamed(name);
+    },
+    onCancel: backToNote,
+  });
 }
 
 async function newFolder(): Promise<void> {
@@ -1672,6 +1709,18 @@ document.addEventListener("visibilitychange", () => {
   if (document.hidden) void session.save();
 });
 window.addEventListener("beforeunload", () => void session.save());
+
+const isMac = /Mac/.test(navigator.platform);
+document.addEventListener(
+  "keydown",
+  (e) => {
+    const isMod = isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+    if (!isMod || e.altKey || e.shiftKey || e.key.toLowerCase() !== "o") return;
+    e.preventDefault();
+    if (!e.repeat) toggleQuickOpen();
+  },
+  true, // before the editor, which may have its own use for it
+);
 
 // A file dropped where nothing takes it would open in place of the app.
 for (const type of ["dragover", "drop"] as const) {

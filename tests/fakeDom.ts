@@ -27,8 +27,9 @@ class FakeElement {
     node.parent = this;
     this.children.push(node);
   }
-  replaceChildren() {
+  replaceChildren(...nodes: FakeElement[]) {
     this.children = [];
+    this.append(...nodes);
   }
   remove() {
     if (this.parent) this.parent.children = this.parent.children.filter((c) => c !== this);
@@ -44,6 +45,7 @@ class FakeElement {
     fakeDocument.activeElement = this;
   }
   select() {}
+  scrollIntoView() {}
   click() {
     this.fire("click");
   }
