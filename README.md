@@ -108,7 +108,9 @@ takes the opposite stance:
 
 ### Knowledge graph
 - **`[[wikilinks]]`** and Markdown links (`[text](folder/note.md)`) resolve to notes;
-  missing links can create the target note.
+  missing links can create the target note. A link can also lead to a heading or a
+  `^block`: `[[note#Heading]]`, `[text](note.md#heading)`, or `[[#Heading]]` in the
+  same note.
 - **`#tags`** are clickable and aggregated into a tag cloud with counts.
 - **Backlinks panel** shows every note that links to the one you're reading.
 - **Graph view** visualizes the relationships between notes.

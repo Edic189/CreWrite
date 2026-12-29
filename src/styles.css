@@ -650,6 +650,7 @@ body {
 }
 
 .editor-body {
+  position: relative;
   flex: 1;
   display: flex;
   min-height: 0;
@@ -662,12 +663,14 @@ body {
   min-height: 0;
 }
 
-.editor-body.mode-edit .preview {
-  display: none;
-}
-
+/* Not `display: none`, which would lose the place in the text. */
+.editor-body.mode-edit .preview,
 .editor-body.mode-preview .editor-mount {
-  display: none;
+  position: absolute;
+  inset: 0;
+  visibility: hidden;
+  opacity: 0;
+  pointer-events: none;
 }
 
 /* CodeMirror 6 fills the editor mount (most styling is in editor.ts's theme). */
@@ -769,6 +772,11 @@ body {
   line-height: 1.25;
   margin: 1.4em 0 0.5em;
   font-weight: 600;
+}
+
+/* Room above a heading that a link leads to. */
+.md-body :is(h1, h2, h3, h4, h5, h6) {
+  scroll-margin-top: 16px;
 }
 
 .md-body h1 {

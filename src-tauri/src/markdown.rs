@@ -134,7 +134,10 @@ pub fn render(
             match file_target(link_type, dest_url).and_then(|target| follow(&target)) {
                 Some(link) => {
                     in_note_link = true;
-                    Event::InlineHtml(note_anchor(&link.target, link.path.as_deref(), title).into())
+                    let place = dest_url.split_once('#').map_or("", |(_, place)| place);
+                    let place = percent_decode_str(place).decode_utf8_lossy();
+                    let path = link.path.as_deref();
+                    Event::InlineHtml(note_anchor(&link.target, path, &place, title).into())
                 }
                 None => event,
             }
@@ -166,7 +169,7 @@ pub fn extract(content: &str) -> Extracted {
     let parts = find_parts(body);
     map_text(body, &parts.literal, |chunk| {
         for caps in WIKILINK_RE.captures_iter(chunk) {
-            let (target, _) = clean_wikilink(&caps[1]);
+            let Wikilink { target, .. } = clean_wikilink(&caps[1]);
             if !target.is_empty() && seen.insert(target.clone()) {
                 links.push(target);
             }
@@ -232,7 +235,7 @@ pub fn label_wikilinks(body: &str) -> String {
                 out.pop(); // the "!"
                 out.push_str(&image_html(&target, &label));
             } else {
-                out.push_str(&escape_text(&clean_wikilink(&caps[1]).1));
+                out.push_str(&escape_text(&clean_wikilink(&caps[1]).label));
             }
         }
         out.push_str(&chunk[last..]);
@@ -314,18 +317,24 @@ fn file_link_places(body: &str) -> Vec<(Range<usize>, String)> {
     let mut add = |start: usize, dest_url: &str| {
         let Some(target) = file_target(LinkType::Inline, dest_url) else { return };
         let Some(range) = written_url(body, start) else { return };
-        // Make sure this is it, as the parser reads it.
-        let (open, close) = if body[..range.start].ends_with('<') { ("<", ">") } else { ("", " ") };
-        let written = format!("[x]({open}{}{close})", &body[range.clone()]);
-        let is_it = Parser::new_ext(&written, gfm_options()).any(|event| {
-            matches!(event, Event::Start(Tag::Link { dest_url: url, .. }) if &*url == dest_url)
+        let url = &body[range.clone()];
+        // The heading starts at "#", which can be written "&#35;" too.
+        let heading = url.match_indices('#').find_map(|(at, _)| match url[..at].strip_suffix('&') {
+            Some(before) => url[at..].starts_with("#35;").then_some(before.len()),
+            None => Some(at),
         });
-        if is_it {
-            let url = &body[range.clone()];
-            // The "#" of "&#35;" isn't the start of a heading.
-            let heading = url.match_indices('#').find(|(at, _)| !url[..*at].ends_with('&'));
-            let end = heading.map_or(range.end, |(at, _)| range.start + at);
-            places.push((range.start..end, target));
+        let path = &url[..heading.unwrap_or(url.len())];
+        // Make sure these are it, as the parser reads them.
+        let (open, close) = if body[..range.start].ends_with('<') { ("<", ">") } else { ("", " ") };
+        let reads_as = |written: &str, want: &str| {
+            let link = format!("[x]({open}{written}{close})");
+            let is_it = Parser::new_ext(&link, gfm_options()).any(|event| {
+                matches!(event, Event::Start(Tag::Link { dest_url, .. }) if &*dest_url == want)
+            });
+            is_it
+        };
+        if reads_as(url, dest_url) && reads_as(path, dest_url.split('#').next().unwrap_or("")) {
+            places.push((range.start..range.start + path.len(), target));
         }
     };
 
@@ -550,7 +559,7 @@ fn transform_chunk(
 /// wikilink in `chunk` is. Notes embedded this way are shown as links.
 fn image_embed(chunk: &str, link: &regex::Captures) -> Option<(String, String)> {
     let start = link.get(0)?.start();
-    let (target, label) = clean_wikilink(&link[1]);
+    let Wikilink { target, label, .. } = clean_wikilink(&link[1]);
     let is_image = chunk[..start].ends_with('!') && media_type(Path::new(&target)).is_some();
     is_image.then_some((target, label))
 }
@@ -606,10 +615,13 @@ fn wikilink_html(
     links: &mut Vec<ResolvedLink>,
     seen_links: &mut BTreeSet<String>,
 ) -> String {
-    let (target, label) = clean_wikilink(inner);
+    let Wikilink { target, place, label } = clean_wikilink(inner);
     if target.is_empty() {
-        // e.g. `[[#heading]]` (intra-note) — show literally, wrapped so
-        // pulldown-cmark doesn't try to re-parse the brackets.
+        if !place.is_empty() {
+            return format!("{}{}</a>", note_anchor("", None, &place, ""), escape_text(&label));
+        }
+        // Leads nowhere — show literally, wrapped so pulldown-cmark doesn't try to
+        // re-parse the brackets.
         return format!("<span>{}</span>", escape_text(&format!("[[{inner}]]")));
     }
 
@@ -621,45 +633,50 @@ fn wikilink_html(
         });
     }
 
-    format!("{}{}</a>", note_anchor(&target, path.as_deref(), ""), escape_text(&label))
+    format!("{}{}</a>", note_anchor(&target, path.as_deref(), &place, ""), escape_text(&label))
 }
 
-/// The start of an `<a>` to the note at `path`, or to one that doesn't exist.
-fn note_anchor(target: &str, path: Option<&str>, title: &str) -> String {
-    let target = escape_text(target);
-    let title = match title {
-        "" => String::new(),
-        title => format!(" title=\"{}\"", escape_text(title)),
-    };
-    match path {
-        Some(path) => format!(
-            "<a class=\"wikilink\" data-path=\"{}\" data-target=\"{target}\"{title}>",
-            escape_text(path),
-        ),
-        None => format!("<a class=\"wikilink missing\" data-target=\"{target}\"{title}>"),
+/// The start of an `<a>` to the note at `path`, or to one that doesn't exist, or
+/// (without a `target`) to a place in the same note.
+fn note_anchor(target: &str, path: Option<&str>, place: &str, title: &str) -> String {
+    let is_missing = path.is_none() && !target.is_empty();
+    let mut out = format!("<a class=\"wikilink{}\"", if is_missing { " missing" } else { "" });
+    let details =
+        [("data-path", path.unwrap_or("")), ("data-target", target), ("data-place", place), ("title", title)];
+    for (name, value) in details {
+        if !value.is_empty() {
+            out.push_str(&format!(" {name}=\"{}\"", escape_text(value)));
+        }
     }
+    out + ">"
 }
 
-/// Split a wikilink's inner text into `(resolve_target, display_label)`.
-/// Handles `target|alias` and strips `#heading` / `^block` from the target.
-fn clean_wikilink(inner: &str) -> (String, String) {
+/// The parts of a wikilink's inner text: `target#place|label`.
+struct Wikilink {
+    /// Empty for a place in the same note.
+    target: String,
+    /// A heading (or "chapter#heading"), or a `^block`. Empty for the whole note.
+    place: String,
+    /// The text to show.
+    label: String,
+}
+
+fn clean_wikilink(inner: &str) -> Wikilink {
     // In a table the separator is written `\|`, or it would end the cell.
     let inner = inner.replace("\\|", "|");
     let (link_part, alias) = match inner.split_once('|') {
         Some((l, a)) => (l, Some(a.trim())),
         None => (inner.as_str(), None),
     };
-    let target = link_part
-        .split(['#', '^'])
-        .next()
-        .unwrap_or("")
-        .trim()
-        .replace('\\', "/");
-    let label = alias
-        .filter(|a| !a.is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(|| link_part.trim().to_string());
-    (target, label)
+    let (target, place) = link_part.split_at(link_part.find(['#', '^']).unwrap_or(link_part.len()));
+    let target = target.trim().replace('\\', "/");
+    let place = place.strip_prefix('#').unwrap_or(place).trim();
+    let own_text = if target.is_empty() { place } else { link_part.trim() };
+    Wikilink {
+        label: alias.filter(|alias| !alias.is_empty()).unwrap_or(own_text).to_string(),
+        place: place.to_string(),
+        target,
+    }
 }
 
 /// A tag must be non-empty and not purely numeric (so `#123` isn't a tag).
@@ -731,8 +748,9 @@ pub fn html_text(html: &str) -> String {
 /// - `input` (`type`/`checked`/`disabled`/`data-task` only) for GFM task-list
 ///   checkboxes.
 /// - `class` on code/pre/span (syntax highlighting, tag/mermaid hints).
-/// - `class` + `data-path`/`data-target` on `a`, and `data-tag` on `span`, so
+/// - `class` + `data-path`/`data-target`/`data-place` on `a`, and `data-tag` on `span`, so
 ///   the frontend can wire wikilink/tag clicks. These carry no script capability.
+/// - the classes that tell a footnote from a link to it.
 fn sanitize(raw_html: &str) -> String {
     static CLEANER: LazyLock<Builder<'static>> = LazyLock::new(|| {
         let mut builder = Builder::default();
@@ -741,7 +759,8 @@ fn sanitize(raw_html: &str) -> String {
         builder.add_tag_attributes("code", ["class"]);
         builder.add_tag_attributes("pre", ["class"]);
         builder.add_tag_attributes("span", ["class", "data-tag"]);
-        builder.add_tag_attributes("a", ["class", "data-path", "data-target"]);
+        builder.add_tag_attributes("a", ["class", "data-path", "data-target", "data-place"]);
+        builder.add_allowed_classes("sup", ["footnote-reference", "footnote-definition-label"]);
         builder
     });
     CLEANER.clean(raw_html).to_string()
@@ -827,6 +846,36 @@ mod tests {
     }
 
     #[test]
+    fn links_say_where_in_the_note_they_lead() {
+        let follow = |target: &str| Some(ResolvedLink { target: target.to_string(), path: Some(target.to_string()) });
+        let html = |md: &str| super::render(md, |_| Some("N.md".into()), follow).html;
+        for (md, place, label) in [
+            ("[[N#Kako se kuha?]]", "Kako se kuha?", "N#Kako se kuha?"),
+            ("[[N#A#B|x]]", "A#B", "x"),
+            ("[[N#^blok]]", "^blok", "N#^blok"),
+            ("[[N^blok|x]]", "^blok", "x"),
+            ("[[#A *b* c]]", "A *b* c", "A *b* c"),
+            ("[[#A|x]]", "A", "x"),
+            ("[x](N.md#a%20%C4%8D)", "a č", "x"),
+        ] {
+            let out = html(md);
+            assert!(out.contains(&format!("data-place=\"{place}\"")) && out.contains(&format!(">{label}</a>")), "{md}: {out}");
+            assert_eq!(out.contains("data-path=\"N.md\""), !md.starts_with("[[#"), "{md}: {out}");
+            assert!(!out.contains("missing"), "{md}: {out}");
+        }
+        assert!(!html("[[N]] [x](N.md) [[N#]]").contains("data-place"));
+        assert!(html("[[#]]").contains("[[#]]"));
+        assert!(html("[x](#a%20b)").contains("href=\"#a%20b\""));
+        assert_eq!(label_wikilinks("[[#A]] [[N#A]]"), "A N#A");
+        assert!(extract("[[#A]]").links.is_empty());
+
+        let out = html("a[^x]\n\n[^x]: b\n");
+        assert!(out.contains("<sup class=\"footnote-reference\"><a href=\"#x\""), "{out}");
+        assert!(out.contains("<sup class=\"footnote-definition-label\">1</sup>"), "{out}");
+        assert!(!html("<sup class=\"toolbar\">a</sup>").contains("toolbar"));
+    }
+
+    #[test]
     fn retargeting_changes_nothing_but_the_targets() {
         const PARTS: &[&str] = &[
             "[", "]", "(", ")", "](", "[x](", "<", ">", "a.md", "š%20b.md#h", "c d.md", "\\(", "\\]", "\\", "`", "``", "!",
@@ -899,6 +948,8 @@ mod tests {
             ("[x](Čaj%20&#40;1&#41;.md#h)", "[x](N%20%231.md#h)"),
             ("[\\]( `](`](Čaj%20(1).md)", "[\\]( `](`](N%20%231.md)"),
             ("[](Čaj%20(1).md)", "[](N%20%231.md)"),
+            ("[x](Čaj%20(1).md&#35;h)", "[x](N%20%231.md&#35;h)"),
+            ("[x](Čaj%20(1).md&num;h)", ""), // left as it is
             ("[![](Čaj%20(1).md)](Čaj%20(1).md)", "[![](Čaj%20(1).md)](N%20%231.md)"),
             ("> [x](\n> Čaj%20(1).md)", ""), // left as it is
             ("| a |\n|---|\n| [x](Čaj%20(1).md) |", "| a |\n|---|\n| [x](N%20%231.md) |"),

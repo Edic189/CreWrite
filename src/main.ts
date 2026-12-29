@@ -213,7 +213,7 @@ const session = new NoteSession({
 });
 
 const preview = new Preview(el.preview, {
-  onOpenPath: (path) => void openNote(path),
+  onOpenPath: (path, place) => void openLink(path, place),
   onMissingLink: (target) => void createMissingNote(target),
   onTag: (tag) => void showTagResults(tag),
   onToggleTask: (index) => void toggleTask(index),
@@ -874,8 +874,20 @@ function searchRow(path: string, hit: TextHit | undefined): HTMLElement {
 async function openResult(path: string, hit: TextHit | undefined): Promise<void> {
   if (getState().activePath !== path) await openNote(path);
   if (!hit || getState().activePath !== path) return;
-  if (previewMode) preview.reveal(hit.matched);
-  else editor.reveal(hit.from, hit.to);
+  if (previewMode) {
+    await previewShown;
+    await preview.reveal(hit.matched);
+  } else {
+    editor.reveal(hit.from, hit.to);
+  }
+}
+
+/** Follow a link in the preview to a note, and to `place` in it if there is one. */
+async function openLink(path: string, place: string): Promise<void> {
+  if (getState().activePath !== path) await openNote(path);
+  if (!place || getState().activePath !== path) return;
+  await previewShown;
+  if (!(await preview.goTo(place))) setSaveStatus(`This note has no "${place}"`);
 }
 
 /** Open the first search result (Enter in the search box). */
@@ -884,9 +896,16 @@ function openFirstResult(): void {
 }
 
 let previewRequest = 0;
+/** Settles when the preview shows the note as it was at the last `updatePreview`. */
+let previewShown: Promise<void> = Promise.resolve();
 
 /** Re-render the preview from the current editor buffer (only in preview mode). */
-async function updatePreview(): Promise<void> {
+function updatePreview(): Promise<void> {
+  previewShown = renderPreview();
+  return previewShown;
+}
+
+async function renderPreview(): Promise<void> {
   if (!previewMode) return;
   const request = ++previewRequest;
   const { activePath } = getState();
@@ -1265,6 +1284,7 @@ async function openNote(path: string, isNew = false): Promise<void> {
     setInlineTitle(path);
     setSaveStatus(takeCopyNotice() ?? "Saved");
     editor.setContent(content);
+    preview.expectOther();
     refreshEditorStats();
     // The first note opens in the configured view (focuses the editor, or renders
     // the preview). After that the view stays as it is, so following links while

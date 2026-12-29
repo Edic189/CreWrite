@@ -297,6 +297,7 @@ export class Editor {
     this.crlf = usesCrlf(content);
     this.cancelDebounce();
     openDoc(this.view, content, [this.editable.reconfigure(EditorView.editable.of(true))]);
+    this.view.scrollDOM.scrollTop = 0; // not where the last note was
     this.loading = false;
   }
 
@@ -390,8 +391,12 @@ export class Editor {
     });
   }
 
+  /** Focus the editor where it is scrolled to. */
   focus(): void {
+    const { scrollDOM } = this.view;
+    const { scrollTop } = scrollDOM;
     this.view.focus();
+    scrollDOM.scrollTop = scrollTop; // WebKit goes to the cursor, though told not to
   }
 
   /** Hand over the images in `data`, if it has any. `at` is where to put them. */

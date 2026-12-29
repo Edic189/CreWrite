@@ -9,10 +9,12 @@
 import { convertFileSrc } from "@tauri-apps/api/core";
 
 import type { RenderedNote } from "../types";
+import { findHeading } from "./headings";
 
 export interface PreviewCallbacks {
-  /** A link to a note was clicked → open this note path. */
-  onOpenPath: (path: string) => void;
+  /** A link to a note was clicked → open this note path, at a place in it if `place`
+   * isn't empty (see `goTo`). */
+  onOpenPath: (path: string, place: string) => void;
   /** A link to a missing note was clicked → offer to create this target. */
   onMissingLink: (target: string) => void;
   /** A tag chip was clicked. */
@@ -45,8 +47,8 @@ async function copyText(text: string): Promise<boolean> {
   }
 }
 
-/** A file name as the user knows it: "a b.png" for "a%20b.png". */
-function decodeSrc(src: string): string {
+/** Part of an address as the user knows it: "a b.png" for "a%20b.png". */
+function decodePart(src: string): string {
   try {
     return decodeURIComponent(src);
   } catch {
@@ -59,8 +61,11 @@ let mermaidSeq = 0;
 export class Preview {
   private propsEl: HTMLDivElement;
   private bodyEl: HTMLDivElement;
+  /** The note that is shown. */
+  private path = "";
+  private startAtTop = false;
 
-  constructor(mount: HTMLElement, private cb: PreviewCallbacks) {
+  constructor(private mount: HTMLElement, private cb: PreviewCallbacks) {
     this.propsEl = document.createElement("div");
     this.propsEl.className = "properties";
     this.bodyEl = document.createElement("div");
@@ -81,8 +86,14 @@ export class Preview {
     this.bodyEl.appendChild(hint);
   }
 
+  /** The next note to render is a different one, so it starts at the top. */
+  expectOther(): void {
+    this.startAtTop = true;
+  }
+
   /** Render a freshly-computed note, which is at `path` in the vault. */
   async render(note: RenderedNote, path: string): Promise<void> {
+    this.path = path;
     this.renderProperties(note);
     // Safe: `html` is sanitized in the Rust backend before it reaches us. In a
     // template nothing loads yet, so images can still be given their addresses.
@@ -90,20 +101,62 @@ export class Preview {
     template.innerHTML = note.html;
     this.setImageSources(template.content, path);
     this.bodyEl.replaceChildren(template.content);
+    if (this.startAtTop) this.mount.scrollTop = 0;
+    this.startAtTop = false;
     this.enableTaskCheckboxes();
     await this.renderMermaid(); // replaces mermaid <pre>s before copy buttons
     this.addCopyButtons();
   }
 
   /** Scroll to the first place where `text` is shown. */
-  reveal(text: string): void {
+  async reveal(text: string): Promise<void> {
+    const target = this.findText((shown) => shown.includes(text));
+    if (target) await this.scrollTo(target, "center");
+  }
+
+  /** Scroll to a heading or a `^block`, named the way links do. False if the note
+   * doesn't have it. */
+  async goTo(place: string): Promise<boolean> {
+    let target: Element | null | undefined;
+    if (place.startsWith("^")) {
+      target = this.findText((shown) => shown.trimEnd().endsWith(place));
+    } else {
+      const headings = Array.from(this.bodyEl.querySelectorAll("h1, h2, h3, h4, h5, h6"));
+      const list = headings.map((h) => ({ level: Number(h.tagName[1]), text: h.textContent ?? "" }));
+      target = headings[findHeading(list, place)];
+    }
+    if (target) await this.scrollTo(target, "start");
+    return Boolean(target);
+  }
+
+  private findText(isIt: (shown: string) => boolean): Element | null {
     const nodes = document.createTreeWalker(this.bodyEl, NodeFilter.SHOW_TEXT);
     while (nodes.nextNode()) {
-      if (nodes.currentNode.textContent?.includes(text)) {
-        nodes.currentNode.parentElement?.scrollIntoView({ block: "center" });
-        return;
-      }
+      if (isIt(nodes.currentNode.textContent ?? "")) return nodes.currentNode.parentElement;
     }
+    return null;
+  }
+
+  private async scrollTo(target: Element, block: ScrollLogicalPosition): Promise<void> {
+    // Images above it would push it away when they load.
+    const loading = Array.from(this.bodyEl.querySelectorAll("img")).filter(
+      (img) => !img.complete && img.compareDocumentPosition(target) & Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+    const loaded = loading.map(
+      (img) =>
+        new Promise((done) => {
+          img.addEventListener("load", done);
+          img.addEventListener("error", done);
+        }),
+    );
+    await Promise.race([Promise.all(loaded), new Promise((done) => setTimeout(done, 1000))]);
+    // By the next frame, WebKit has made up for what they pushed away. If it did
+    // that after this scrolls, it would end up somewhere else.
+    await new Promise((done) => {
+      requestAnimationFrame(() => setTimeout(done));
+      setTimeout(done, 100); // there are no frames while the window is hidden
+    });
+    target.scrollIntoView({ block });
   }
 
   /** Have the backend look up images that aren't on the web (see `vault_image`). */
@@ -117,7 +170,7 @@ export class Preview {
       img.addEventListener("error", () => {
         const missing = document.createElement("span");
         missing.className = "image-missing";
-        missing.textContent = `Image not found: ${isWeb ? src : decodeSrc(src)}`;
+        missing.textContent = `Image not found: ${isWeb ? src : decodePart(src)}`;
         img.replaceWith(missing);
       });
     });
@@ -173,9 +226,10 @@ export class Preview {
     const link = target.closest<HTMLElement>("a.wikilink");
     if (link) {
       e.preventDefault();
-      const path = link.dataset.path;
-      if (path) this.cb.onOpenPath(path);
-      else if (link.dataset.target) this.cb.onMissingLink(link.dataset.target);
+      const { path, target: missing, place = "" } = link.dataset;
+      if (path) this.cb.onOpenPath(path, place);
+      else if (missing) this.cb.onMissingLink(missing);
+      else this.cb.onOpenPath(this.path, place);
       return;
     }
     // Any other anchor (external http/mailto link): never let it navigate the
@@ -185,6 +239,8 @@ export class Preview {
       e.preventDefault();
       const href = anchor.getAttribute("href") ?? "";
       if (/^(https?:|mailto:)/i.test(href)) this.cb.onOpenExternal(href);
+      else if (anchor.closest(".footnote-reference")) this.showFootnote(anchor.textContent);
+      else if (/^#./.test(href)) this.cb.onOpenPath(this.path, decodePart(href.slice(1)));
       return;
     }
     const tag = target.closest<HTMLElement>("span.tag");
@@ -192,6 +248,12 @@ export class Preview {
       e.preventDefault();
       this.cb.onTag(tag.dataset.tag);
     }
+  }
+
+  private showFootnote(number: string | null): void {
+    const labels = Array.from(this.bodyEl.querySelectorAll(".footnote-definition-label"));
+    const label = labels.find((el) => el.textContent === number);
+    if (label) void this.scrollTo(label, "center");
   }
 
   // --- Mermaid ------------------------------------------------------------
