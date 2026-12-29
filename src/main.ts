@@ -270,7 +270,7 @@ const noteList = new NoteList(el.noteList, {
   onMenu: (path, at) => openMenu(at, noteActions(path)),
 });
 
-const graph = new GraphView(document.body, {
+const graph = new GraphView({
   onOpenNote: (path) => void openNote(path),
 });
 
@@ -1164,12 +1164,14 @@ async function openExternal(url: string): Promise<void> {
   }
 }
 
-async function openGraph(): Promise<void> {
-  const { vaultRoot } = getState();
+/** Show how the notes are linked: all of them, or only those around `note`. */
+async function openGraph(note?: string): Promise<void> {
+  const { vaultRoot, activePath } = getState();
   if (!vaultRoot) return;
   try {
+    await session.save(); // with the links just written
     await api.refreshIndex();
-    graph.open(await api.getGraph());
+    graph.open(await api.getGraph(), note ?? activePath, note !== undefined);
   } catch (err) {
     reportError("getGraph", err);
   }
@@ -1537,7 +1539,7 @@ let closeQuickOpen: (() => void) | null = null;
 
 /** Whether something is open over the window. */
 function isDialogOpen(): boolean {
-  const overlays = document.querySelectorAll<HTMLElement>(".modal-overlay, .graph-overlay, .view");
+  const overlays = document.querySelectorAll<HTMLElement>(".modal-overlay, .view");
   return Array.from(overlays).some((overlay) => !overlay.hidden);
 }
 
@@ -1751,6 +1753,7 @@ function noteActions(path: string): MenuItem[] {
   return [
     { label: "Rename", run: () => (isOpen ? editTitle() : void renameEntry(entry)) },
     { label: "Move to a folder…", run: () => chooseWhereTo(entry) },
+    { label: "Show in graph", run: () => void openGraph(path) },
     {
       label: "Export to PDF or Word…",
       run: () => void openExport({ activePath: path, selectedDir: parentDir(path) }),

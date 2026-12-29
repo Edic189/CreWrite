@@ -1,5 +1,6 @@
 // A page that takes the place of the three areas until it is closed: a column on the
-// left, and what is chosen there beside it. The settings and the history are such pages.
+// left, and what is chosen there beside it. The settings, the history and the graph are
+// such pages.
 
 import { make } from "./controls.ts";
 import { iconSvg } from "./icons.ts";

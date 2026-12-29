@@ -37,7 +37,7 @@ function isSameDay(a: number, b: number): boolean {
 }
 
 /** Whether `view` has this note. A folder also has what is in its subfolders. */
-export function isInView(note: NoteInfo, view: View, now: number): boolean {
+export function isInView(note: Pick<NoteInfo, "path" | "tags" | "modified">, view: View, now: number): boolean {
   switch (view.kind) {
     case "all":
       return true;
@@ -58,7 +58,7 @@ export function notesIn(notes: NoteInfo[], view: View, now: number): NoteInfo[] 
 }
 
 /** How many notes each folder has, with those in its subfolders. */
-export function folderCounts(notes: NoteInfo[]): Map<string, number> {
+export function folderCounts(notes: Pick<NoteInfo, "path">[]): Map<string, number> {
   const counts = new Map<string, number>();
   for (const { path } of notes) {
     for (let dir = parentDir(path); dir; dir = parentDir(dir)) {

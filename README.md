@@ -176,7 +176,9 @@ takes the opposite stance:
   its notes.
 - **Backlinks** are at the end of the note: every note that mentions it, with the sentence
   the link is in. Clicking one opens that note at the link.
-- **Graph view** visualizes the relationships between notes.
+- **Graph** of all notes, or only of those around one (*Show in graph* in its menu), up to
+  three links away. Pick a folder or a tag, or type a name, to light up its notes. Point at
+  a note to see what it is linked with, click to open it, drag to move it.
 
 ### Version control (built-in Git)
 - **Git in one line** below the folders — it says how many files changed, and clicking it
@@ -351,7 +353,8 @@ CreWrite/
 │       ├── toggleWrap.ts    # Puts `**`, `*`… around text, or takes them away
 │       ├── graph.ts         # Graph view
 │       ├── graphLayout.ts   # Its force-directed layout
-│       ├── view.ts          # A page in place of the notes (settings, history)
+│       ├── graphModel.ts    # Which notes and links it shows, and where labels fit
+│       ├── view.ts          # A page in place of the notes (settings, history, graph)
 │       ├── settings.ts      # Settings, with settingsList.ts for what can be set
 │       ├── controls.ts      # Switches, sliders and choices
 │       ├── export.ts        # Export dialog

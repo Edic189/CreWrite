@@ -1628,60 +1628,6 @@ summary.callout-title {
   margin-bottom: 1em;
 }
 
-/* ---- Graph view overlay ---- */
-.graph-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 50;
-  background: var(--bg);
-  display: flex;
-  flex-direction: column;
-}
-
-/* `display: flex` above would otherwise override the `hidden` attribute. */
-.graph-overlay[hidden] {
-  display: none;
-}
-
-.graph-toolbar {
-  height: 44px;
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 0 16px;
-  border-bottom: 1px solid var(--border);
-}
-
-.graph-title {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--text-dim);
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-}
-
-.graph-close {
-  background: transparent;
-  border: none;
-  color: var(--text);
-  cursor: pointer;
-  padding: 6px;
-  border-radius: 4px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-.graph-close:hover {
-  background: var(--bg-hover);
-}
-
-.graph-canvas {
-  flex: 1;
-  display: block;
-  touch-action: none;
-}
-
 /* ---- Modal dialogs (prompt / confirm) ---- */
 .modal-overlay {
   position: fixed;
@@ -2251,6 +2197,79 @@ summary.callout-title {
 }
 .about-list dd {
   overflow-wrap: anywhere;
+}
+
+/* ---- Graph ---- */
+.graph .view-main {
+  position: relative;
+  overflow: hidden;
+  scrollbar-gutter: auto;
+}
+.graph-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+}
+.graph-scope:not(:empty) {
+  margin: 0 0 12px;
+}
+.graph-scope > .segments label {
+  flex: 1;
+  min-width: 0;
+}
+.graph-scope > .segments span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.graph .view-side .setting-row {
+  flex: none;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 40px;
+  padding: 4px 4px 4px 10px;
+  border: 0;
+  font-size: 13px;
+  color: var(--text-dim);
+}
+.graph .view-side .setting-text {
+  width: auto;
+}
+.graph .view-side .setting-label {
+  white-space: nowrap;
+}
+.graph-scope .setting-row .segments span {
+  min-width: 34px;
+  padding-inline: 8px;
+}
+.graph .side-heading:first-child {
+  margin-top: 0;
+}
+.graph-status,
+.graph-controls {
+  position: absolute;
+  bottom: 14px;
+  border-radius: 8px;
+  background: var(--bg);
+}
+.graph-status {
+  left: 16px;
+  max-width: calc(100% - 170px);
+  padding: 8px 10px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  color: var(--text-dim);
+  pointer-events: none;
+}
+.graph-controls {
+  right: 16px;
+  display: flex;
 }
 
 /* ---- History ---- */

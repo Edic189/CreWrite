@@ -8,6 +8,7 @@ const SHAPES = {
   code: '<path d="M8.500 7L3.500 12l5 5M15.500 7l5 5-5 5"/>',
   down: '<path d="M6 9l6 6 6-6"/>',
   export: '<path d="M12 15V4M8 7.500L12 3.500l4 4"/><path d="M7 11H5.500v9h13v-9H17"/>',
+  fit: '<path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/>',
   folder:
     '<path d="M3 6.500A1.500 1.500 0 0 1 4.500 5H9l2 2.500h8.500A1.500 1.500 0 0 1 21 9v8.500a1.500 1.500 0 0 1-1.500 1.500h-15A1.500 1.500 0 0 1 3 17.500z"/>',
   forward: '<path d="M9 6l6 6-6 6"/>',
@@ -17,6 +18,7 @@ const SHAPES = {
   info: '<circle cx="12" cy="12" r="8.500"/><path d="M12 11v5M12 8v.01"/>',
   link: '<path d="M10 13a4.500 4.500 0 0 0 6.800.5l3-3a4.500 4.500 0 0 0-6.400-6.400L12 5.500"/><path d="M14 11a4.500 4.500 0 0 0-6.800-.5l-3 3a4.500 4.500 0 0 0 6.400 6.400L12 18.500"/>',
   lists: '<rect x="3" y="4" width="18" height="16" rx="2.500"/><path d="M9 4v16"/>',
+  minus: '<path d="M5 12h14"/>',
   more: '<circle cx="5.500" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="18.500" cy="12" r="1"/>',
   newNote: '<path d="M12 20h9"/><path d="M16.500 3.500a2.100 2.100 0 0 1 3 3L7 19l-4 1 1-4z"/>',
   notes: '<path d="M8 6h12M8 12h12M8 18h12M4 6v.01M4 12v.01M4 18v.01"/>',

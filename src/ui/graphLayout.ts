@@ -22,6 +22,8 @@ const SPRING_LENGTH = 90;
 const SPRING_STIFFNESS = 0.02;
 const GRAVITY = 0.015;
 const DAMPING = 0.85;
+/** The most that a note moves in one step (px). */
+const MAX_SPEED = 60;
 /** Nearer than this (squared, px), notes push no harder: or they'd fly off. */
 const MIN_DISTANCE_SQ = 4;
 /** A square seen under a smaller angle than this counts as one note. */
@@ -34,26 +36,73 @@ export function layoutRadius(count: number): number {
   return Math.cbrt((count * REPULSION) / GRAVITY);
 }
 
-/** Place the nodes evenly in a disc around (cx, cy), about as wide as they will
- * need: from a tighter start they would burst apart. */
-export function seed(nodes: LayoutNode[], cx: number, cy: number): void {
-  const radius = layoutRadius(nodes.length) * 0.8;
-  const golden = Math.PI * (3 - Math.sqrt(5));
-  nodes.forEach((node, i) => {
-    const r = radius * Math.sqrt((i + 0.5) / nodes.length);
-    node.x = cx + r * Math.cos(i * golden);
-    node.y = cy + r * Math.sin(i * golden);
-    node.vx = 0;
-    node.vy = 0;
+/** Place the nodes for a start around (0, 0), like branches: each one further out than
+ * one it is linked with, in the same direction. So few lines cross from the beginning.
+ * Those without links go around all the others. */
+export function seed(nodes: LayoutNode[], edges: LayoutEdge[]): void {
+  const linked = new Map(nodes.map((node) => [node, [] as LayoutNode[]]));
+  for (const { source, target } of edges) {
+    linked.get(source)!.push(target);
+    linked.get(target)!.push(source);
+  }
+  // Everywhere equally dense: from a tighter start they would burst apart.
+  const put = (node: LayoutNode, i: number, angle: number) => {
+    const r = layoutRadius(nodes.length) * 0.8 * Math.sqrt(i / nodes.length);
+    Object.assign(node, { x: r * Math.cos(angle), y: r * Math.sin(angle), vx: 0, vy: 0 });
+  };
+
+  // Every branch starts with the note that has the most links.
+  const lone = nodes.filter((node) => !linked.get(node)!.length);
+  const byLinks = nodes.filter((node) => linked.get(node)!.length);
+  byLinks.sort((a, b) => linked.get(b)!.length - linked.get(a)!.length);
+  const depths = new Map<LayoutNode, number>();
+  const further = new Map<LayoutNode, LayoutNode[]>();
+  const starts: LayoutNode[] = [];
+  const order: LayoutNode[] = []; // a note is always after the one it branches from
+  for (const start of byLinks) {
+    if (depths.has(start)) continue;
+    starts.push(start);
+    depths.set(start, 0);
+    const branch = [start];
+    for (const node of branch) {
+      const next = linked.get(node)!.filter((to) => !depths.has(to) && depths.set(to, depths.get(node)! + 1));
+      further.set(node, next);
+      for (const to of next) branch.push(to);
+    }
+    for (const node of branch) order.push(node);
+  }
+
+  // The more ends a branch has, the more of the circle it gets.
+  const ends = new Map<LayoutNode, number>();
+  const sum = (list: LayoutNode[]) => list.reduce((total, node) => total + ends.get(node)!, 0);
+  for (const node of [...order].reverse()) ends.set(node, Math.max(1, sum(further.get(node)!)));
+  const sectors = new Map<LayoutNode, { from: number; size: number }>();
+  const divide = (list: LayoutNode[], from: number, size: number) => {
+    const total = sum(list);
+    for (const node of list) {
+      const part = (size * ends.get(node)!) / total;
+      sectors.set(node, { from, size: part });
+      from += part;
+    }
+  };
+  divide(starts, 0, 2 * Math.PI);
+  for (const node of order) {
+    const { from, size } = sectors.get(node)!;
+    divide(further.get(node)!, from, size);
+  }
+  order.sort((a, b) => depths.get(a)! - depths.get(b)!);
+  order.forEach((node, i) => {
+    const { from, size } = sectors.get(node)!;
+    put(node, i, from + size / 2);
   });
+  const golden = Math.PI * (3 - Math.sqrt(5));
+  lone.forEach((node, i) => put(node, order.length + i, i * golden));
 }
 
-/** Move everything one step. `alpha` (1 → 0) is how freely it still moves. */
+/** Move everything one step, around (0, 0). `alpha` (1 → 0) is how freely it still moves. */
 export function step(
   nodes: LayoutNode[],
   edges: LayoutEdge[],
-  cx: number,
-  cy: number,
   alpha: number,
 ): void {
   repel(nodes);
@@ -75,11 +124,68 @@ export function step(
       n.vy = 0;
       continue;
     }
-    n.vx = (n.vx + (cx - n.x) * GRAVITY) * DAMPING;
-    n.vy = (n.vy + (cy - n.y) * GRAVITY) * DAMPING;
+    n.vx = (n.vx - n.x * GRAVITY) * DAMPING;
+    n.vy = (n.vy - n.y * GRAVITY) * DAMPING;
+    const slower = Math.min(1, MAX_SPEED / (Math.hypot(n.vx, n.vy) || 1));
+    n.vx *= slower;
+    n.vy *= slower;
     n.x += n.vx * alpha;
     n.y += n.vy * alpha;
   }
+}
+
+/** Below this the layout stands still. */
+export const COLD = 0.01;
+/** What `alpha` is multiplied with after each step. Faster, and more lines cross. */
+export const COOLING = 0.992;
+/** How many notes are laid out in one go, and how often at most. */
+const AT_ONCE = 400;
+const MAX_TRIES = 20;
+
+/** Lay out all of it at once, around (0, 0): from several starts, to keep the one where
+ * the fewest lines cross. The same notes always get the same places. With too many
+ * notes for that, it only places them for `step` and returns false. */
+export function arrange(nodes: LayoutNode[], edges: LayoutEdge[]): boolean {
+  let random = 1;
+  const shuffled = <T>(list: T[]): T[] => {
+    const out = [...list];
+    for (let last = out.length - 1; last > 0; last--) {
+      random = (random * 16807) % 2147483647;
+      const other = random % (last + 1);
+      [out[last], out[other]] = [out[other], out[last]];
+    }
+    return out;
+  };
+  seed(nodes, edges);
+  const tries = Math.min(MAX_TRIES, Math.floor(AT_ONCE / Math.max(nodes.length, 1)));
+  let best: { x: number; y: number }[] = [];
+  let fewest = Infinity;
+  for (let i = 0; i < tries && fewest > 0; i++) {
+    if (i > 0) seed(shuffled(nodes), shuffled(edges));
+    for (let alpha = 1; alpha > COLD; alpha *= COOLING) step(nodes, edges, alpha);
+    const count = crossings(edges);
+    if (count < fewest) {
+      fewest = count;
+      best = nodes.map(({ x, y }) => ({ x, y }));
+    }
+  }
+  best.forEach((place, i) => Object.assign(nodes[i], place));
+  return tries > 0;
+}
+
+/** How many pairs of lines cross. */
+export function crossings(edges: LayoutEdge[]): number {
+  const side = (a: LayoutNode, b: LayoutNode, c: LayoutNode) =>
+    (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x) > 0;
+  let count = 0;
+  edges.forEach(({ source: a, target: b }, i) => {
+    for (let j = i + 1; j < edges.length; j++) {
+      const { source: c, target: d } = edges[j];
+      if (a === c || a === d || b === c || b === d) continue;
+      if (side(a, b, c) !== side(a, b, d) && side(c, d, a) !== side(c, d, b)) count++;
+    }
+  });
+  return count;
 }
 
 /** One square of the quadtree. */

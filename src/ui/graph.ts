@@ -1,405 +1,599 @@
-// Graph View: a hand-rolled force-directed graph on <canvas>. No graph library —
-// the layout itself is in `graphLayout.ts`. Cooling (alpha decay) settles it, and
-// dragging a node reheats it.
+// The graph: every note is a dot, and a line joins two notes if one links to the other.
+// It is drawn on a canvas; `graphLayout.ts` finds the places, `graphModel.ts` says what
+// to show. On the left are the folders and tags, to light up their notes, and a field to
+// find a note.
 //
-// Interactions: scroll to zoom, drag the background to pan, drag a node to move
-// it, click a node to open that note. Esc or the close button dismisses.
+// Drag a note to move it, or the background to move everything; the wheel zooms.
 
+import { folderCounts, isInView, parentDir, type View as Filter } from "../notesView.ts";
 import type { GraphData } from "../types";
-import { layoutRadius, seed, step, type LayoutNode } from "./graphLayout";
-import { iconSvg } from "./icons";
+import { make, segments, settingRow, switchControl } from "./controls.ts";
+import { arrange, COLD, COOLING, step } from "./graphLayout.ts";
+import { around, type Camera, fit, type GraphNote, graphNotes, type Link, linksAmong, TakenPlaces } from "./graphModel.ts";
+import { iconSvg } from "./icons.ts";
+import { noteMatcher } from "./noteMatch.ts";
+import { sideRow } from "./tree.ts";
+import { View } from "./view.ts";
 
-interface SimNode extends LayoutNode {
-  id: string;
-  label: string;
-  degree: number;
-}
-
-interface SimEdge {
-  source: SimNode;
-  target: SimNode;
-}
-
-/** Below this the layout stands still. */
-const COLD = 0.01;
-/** Labels drawn at once. More would only cover each other, and text is slow. */
-const MAX_LABELS = 150;
-/** Lines drawn in one go: fewer calls, but short enough paths to stay fast. */
-const EDGE_BATCH = 100;
+/** How long a big layout is worked out before it is first shown (ms). */
+const HEAD_START = 120;
+/** How long the notes take to get to their new places (ms). */
+const MOVE_TIME = 500;
 const MIN_SCALE = 0.05;
+const MAX_SCALE = 4;
+/** A few notes aren't blown up to fill the window. */
+const FIT_SCALE = 1.6;
+/** Lines drawn in one go: fewer calls, but short enough paths to stay fast. */
+const LINE_BATCH = 100;
+/** Labels tried at once. With more notes than this, they go over the dots, and the faint
+ * ones are left out. */
+const MAX_LABELS = 400;
+const MANY_NOTES = 1500;
+const LABEL_FONT = '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+/** How strong a note is drawn that isn't among those lit up. */
+const FAINT = 0.3;
+/** Rows of tags, and of found notes. */
+const FEW_TAGS = 12;
+const MAX_FOUND = 50;
+
+type Place = { x: number; y: number };
 
 export interface GraphCallbacks {
   onOpenNote: (path: string) => void;
 }
 
 export class GraphView {
-  private overlay: HTMLDivElement;
-  private canvas: HTMLCanvasElement;
-  private ctx: CanvasRenderingContext2D;
+  private view = new View("Graph", "graph", () => this.stop());
+  private canvas = make("canvas", "graph-canvas");
+  private ctx = this.canvas.getContext("2d")!;
+  private status = make("div", "graph-status");
+  private scope = make("div", "graph-scope");
+  private search = make("input", "search-field");
+  private lists = make("div", "view-list");
+  private lone: HTMLElement;
 
-  private nodes: SimNode[] = [];
-  /** The same nodes, best connected first: the order they get labels in. */
-  private byDegree: SimNode[] = [];
-  private edges: SimEdge[] = [];
+  private all: GraphNote[] = [];
+  private find: (query: string) => GraphNote[] = () => [];
+  private notes: GraphNote[] = [];
+  private links: Link[] = [];
+  /** The note that is open in the editor. */
+  private open_: GraphNote | null = null;
+  /** Only the notes near the open one, up to this many links away; 0 = all. */
+  private steps = 0;
+  private withLone = true;
 
-  // Logical (CSS-pixel) canvas size. All simulation/drawing happens in this
-  // space; the context is pre-scaled by devicePixelRatio for crisp rendering.
-  private viewW = 0;
-  private viewH = 0;
+  /** Whose notes are lit up. */
+  private filter: Filter = { kind: "all" };
+  private lit: Set<GraphNote> | null = null;
+  private hover: GraphNote | null = null;
+  /** How strong each note is drawn now: it goes to where it should be little by little. */
+  private strength = new Map<GraphNote, number>();
+  /** The notes on their way to where the layout has put them. */
+  private move: { start: number; paths: { note: GraphNote; from: Place; to: Place }[] } | null = null;
 
-  // Camera (world → screen): screen = (world * scale) + offset.
-  private scale = 1;
-  private offsetX = 0;
-  private offsetY = 0;
+  private camera: Camera = { scale: 1, left: 0, top: 0 };
+  /** Keep everything in the window, until the user moves or zooms it. */
+  private isFitting = true;
+  private width = 0;
+  private height = 0;
+  private heat = 0;
+  private frame: number | null = null;
+  private colors = { accent: "", text: "", dim: "", bg: "" };
+  private widths = new Map<string, number>();
 
-  private alpha = 1; // simulation "temperature"
-  private rafId: number | null = null;
+  constructor(private cb: GraphCallbacks) {
+    this.search.type = "search";
+    this.search.placeholder = "Find a note";
+    this.search.spellcheck = false;
+    this.search.addEventListener("input", () => this.renderLists());
+    this.search.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") this.lists.querySelector<HTMLElement>(".side-row")?.click();
+      if (e.key !== "Escape" || !this.search.value) return;
+      e.preventDefault(); // only the search ends, the graph stays open
+      this.search.value = "";
+      this.renderLists();
+    });
+    const lone = switchControl((on) => {
+      this.withLone = on;
+      this.choose();
+    });
+    lone.set(true);
+    this.lone = settingRow("Notes without links", lone);
+    this.view.side.append(this.scope, this.search, this.lists, this.lone);
 
-  // Interaction state.
-  private hover: SimNode | null = null;
-  private dragNode: SimNode | null = null;
-  private panning = false;
-  private pointerMoved = false;
-  private lastPointer = { x: 0, y: 0 };
+    const zoom = (factor: number) => this.zoomAt(this.width / 2, this.height / 2, factor);
+    const button = (icon: "plus" | "minus" | "fit", title: string, run: () => void) => {
+      const el = make("button", "icon-btn");
+      el.innerHTML = iconSvg(icon);
+      el.title = title;
+      el.addEventListener("click", run);
+      return el;
+    };
+    const controls = make(
+      "div",
+      "graph-controls",
+      button("minus", "Zoom out", () => zoom(1 / 1.3)),
+      button("fit", "Show everything", () => {
+        this.isFitting = true;
+        this.start();
+      }),
+      button("plus", "Zoom in", () => zoom(1.3)),
+    );
+    this.view.main.append(this.canvas, this.status, controls);
+    this.bindPointer();
+    new ResizeObserver(() => {
+      if (!this.view.isOpen) return;
+      this.measure();
+      this.draw(); // at once, or the canvas would be empty until the next frame
+      this.start();
+    }).observe(this.view.main);
+  }
 
-  // Theme/accent colors, refreshed each time the graph opens (so a custom
-  // accent or theme change is picked up). Defaults match the dark theme.
-  private colors = {
-    accent: "#4fa3ff",
-    accentHover: "#7cc0ff",
-    text: "#d4d4d4",
-    textDim: "rgba(212,212,212,0.85)",
+  /** Show the graph. `path` is the open note; with `near`, only the notes around it. */
+  open(data: GraphData, path: string | null, near = false): void {
+    this.all = graphNotes(data);
+    const byPath = new Map(this.all.map((note) => [note.path, note]));
+    const match = noteMatcher(this.all, path ? [path] : []);
+    this.find = (query) => match(query).map(({ note }) => byPath.get(note.path)!);
+    this.open_ = this.all.find((note) => note.path === path) ?? null;
+    this.steps = near && this.open_ ? 1 : 0;
+    this.filter = { kind: "all" };
+    this.lit = this.hover = null;
+    this.search.value = "";
+    this.strength.clear();
+    const css = getComputedStyle(document.documentElement);
+    const color = (name: string) => css.getPropertyValue(name).trim();
+    this.colors = { accent: color("--accent"), text: color("--text"), dim: color("--text-dim"), bg: color("--bg") };
+
+    this.view.open();
+    this.measure(); // not before: what is hidden has no size
+    this.renderScope();
+    this.renderLists();
+    this.choose(true);
+  }
+
+  private stop(): void {
+    if (this.frame !== null) cancelAnimationFrame(this.frame);
+    this.frame = null;
+    this.hover = null;
+  }
+
+  // --- What is shown --------------------------------------------------------
+
+  /** Take the notes that belong to what is chosen, and lay them out. The first time they
+   * are simply there, later they move to their new places. */
+  private choose(isFirst = false): void {
+    const { open_: open, steps } = this;
+    const shown = this.notes;
+    this.lone.hidden = steps > 0; // those near a note all have links
+    this.notes = steps && open ? around(open, steps) : this.all.filter((n) => this.withLone || n.linked.size || n === open);
+    this.links = linksAmong(this.notes);
+    this.hover = null;
+    this.isFitting = true;
+
+    const isStill = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const before = new Map(shown.map((note) => [note, { x: note.x, y: note.y }]));
+    this.move = null;
+    this.heat = arrange(this.notes, this.links) ? 0 : 1;
+    // A big one would start as a tangle that takes seconds to come apart.
+    const end = performance.now() + (isStill ? 800 : HEAD_START);
+    while (this.heat > COLD && performance.now() < end) this.cool();
+    if (isStill) this.heat = 0;
+    if (isFirst || isStill) {
+      this.camera = this.fitted();
+    } else {
+      for (const note of this.notes) if (!before.has(note)) this.strength.set(note, 0); // they appear
+      if (!this.heat) {
+        const paths = this.notes.map((note) => {
+          const to = { x: note.x, y: note.y };
+          return { note, from: before.get(note) ?? to, to };
+        });
+        this.move = { start: performance.now(), paths };
+      }
+    }
+    this.showStatus();
+    this.start();
+  }
+
+  private renderScope(): void {
+    const { open_: open } = this;
+    this.scope.replaceChildren();
+    if (!open) return;
+    const near = segments<number>([[1, "1"], [2, "2"], [3, "3"]], (steps) => {
+      this.steps = steps;
+      this.choose();
+    });
+    const distance = settingRow("Links away", near);
+    const scope = segments<boolean>([[true, "This note"], [false, "All notes"]], (isNear) => {
+      this.steps = isNear ? 1 : 0;
+      near.set(1);
+      distance.hidden = !isNear;
+      this.choose();
+    });
+    scope.set(this.steps > 0);
+    near.set(this.steps || 1);
+    distance.hidden = this.steps === 0;
+    scope.el.title = open.name;
+    this.scope.append(scope.el, distance);
+  }
+
+  /** The folders and tags, or the notes that match what is typed. */
+  private renderLists(): void {
+    const query = this.search.value.trim();
+    if (query) {
+      const found = this.find(query);
+      this.light(new Set(found));
+      const rows = found.slice(0, MAX_FOUND).map((note) => {
+        const row = sideRow("link", note.name, note.linked.size, false);
+        row.title = note.path;
+        row.addEventListener("click", () => this.openNote(note));
+        for (const event of ["pointerenter", "focus"]) row.addEventListener(event, () => this.point(note));
+        for (const event of ["pointerleave", "blur"]) row.addEventListener(event, () => this.point(null));
+        return row;
+      });
+      this.lists.replaceChildren(...(rows.length ? rows : [make("div", "list-empty", "No note has that name.")]));
+      return;
+    }
+
+    const isChosen = (filter: Filter) => JSON.stringify(filter) === JSON.stringify(this.filter);
+    const row = (icon: "folder" | "tag", name: string, count: number, filter: Filter) => {
+      const el = sideRow(icon, name, count, isChosen(filter));
+      el.setAttribute("aria-pressed", String(isChosen(filter)));
+      el.addEventListener("click", () => {
+        this.filter = isChosen(filter) ? { kind: "all" } : filter;
+        this.renderLists();
+      });
+      return el;
+    };
+    const folders = [...folderCounts(this.all)]
+      .filter(([path]) => !parentDir(path))
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([path, count]) => row("folder", path, count, { kind: "folder", path }));
+    const tags = tagCounts(this.all)
+      .slice(0, FEW_TAGS)
+      .map(([tag, count]) => row("tag", tag, count, { kind: "tag", tag }));
+    const heading = (text: string) => make("div", "side-heading", text);
+    this.lists.replaceChildren(
+      ...(folders.length ? [heading("Folders"), ...folders] : []),
+      ...(tags.length ? [heading("Tags"), ...tags] : []),
+    );
+    const { filter } = this;
+    const isLit = ({ path, tags }: GraphNote) => isInView({ path, tags, modified: 0 }, filter, 0);
+    this.light(filter.kind === "all" ? null : new Set(this.all.filter(isLit)));
+  }
+
+  private light(notes: Set<GraphNote> | null): void {
+    this.lit = notes;
+    this.start();
+  }
+
+  private point(note: GraphNote | null): void {
+    if (note === this.hover) return;
+    this.hover = note;
+    this.showStatus();
+    this.start();
+  }
+
+  private showStatus(): void {
+    const { hover, notes, links } = this;
+    const count = (number: number, noun: string) => `${number} ${noun}${number === 1 ? "" : "s"}`;
+    this.status.textContent = hover
+      ? [hover.name, parentDir(hover.path), count(hover.linked.size, "link")].filter(Boolean).join(" · ")
+      : !this.all.length
+        ? "No notes yet."
+        : links.length || this.steps
+          ? `${count(notes.length, "note")} · ${count(links.length, "link")}`
+          : "No note links to another one yet. Type [[ in a note to link it.";
+  }
+
+  private openNote({ path }: GraphNote): void {
+    this.view.close();
+    this.cb.onOpenNote(path);
+  }
+
+  // --- Moving ---------------------------------------------------------------
+
+  private cool(): void {
+    step(this.notes, this.links, this.heat);
+    this.heat *= COOLING;
+  }
+
+  private fitted(): Camera {
+    return fit(this.notes, this.width, this.height, 70, FIT_SCALE);
+  }
+
+  private start(): void {
+    if (this.view.isOpen && this.frame === null) this.frame = requestAnimationFrame(this.tick);
+  }
+
+  private tick = (): void => {
+    this.frame = null;
+    let isMoving = false;
+    if (this.move) {
+      const { start, paths } = this.move;
+      const left = Math.max(0, 1 - (performance.now() - start) / MOVE_TIME) ** 3;
+      for (const { note, from, to } of paths) {
+        note.x = to.x + (from.x - to.x) * left;
+        note.y = to.y + (from.y - to.y) * left;
+      }
+      if (!left) this.move = null;
+      isMoving = true;
+    } else if (this.heat > COLD) {
+      this.cool();
+      isMoving = true;
+    }
+    if (this.isFitting) {
+      const to = this.fitted();
+      const { camera } = this;
+      const isNear = Math.abs(to.left - camera.left) + Math.abs(to.top - camera.top) < 0.5 && Math.abs(to.scale - camera.scale) < 0.001;
+      const part = isNear ? 1 : 0.15;
+      camera.scale += (to.scale - camera.scale) * part;
+      camera.left += (to.left - camera.left) * part;
+      camera.top += (to.top - camera.top) * part;
+      isMoving ||= !isNear;
+    }
+    for (const note of this.notes) {
+      const to = this.isStrong(note) ? 1 : FAINT;
+      const now = this.strength.get(note) ?? to;
+      const next = Math.abs(to - now) < 0.02 ? to : now + (to - now) * 0.25;
+      this.strength.set(note, next);
+      isMoving ||= next !== to;
+    }
+    this.draw();
+    if (isMoving) this.start();
   };
 
-  constructor(mount: HTMLElement, private cb: GraphCallbacks) {
-    this.overlay = document.createElement("div");
-    this.overlay.className = "graph-overlay";
-    this.overlay.hidden = true;
-    this.overlay.innerHTML = `
-      <div class="graph-toolbar">
-        <span class="graph-title">Graph View</span>
-        <button class="graph-close" title="Close (Esc)">${iconSvg("close")}</button>
-      </div>
-    `;
-    this.canvas = document.createElement("canvas");
-    this.canvas.className = "graph-canvas";
-    this.overlay.appendChild(this.canvas);
-    mount.appendChild(this.overlay);
-
-    this.ctx = this.canvas.getContext("2d")!;
-
-    this.overlay
-      .querySelector<HTMLButtonElement>(".graph-close")!
-      .addEventListener("click", () => this.close());
-
-    this.bindInteractions();
+  /** Whether a note isn't faint: it is lit up, or near the one under the pointer. */
+  private isStrong(note: GraphNote): boolean {
+    const { hover, lit } = this;
+    if (hover) return note === hover || hover.linked.has(note);
+    return !lit || lit.has(note);
   }
 
-  /** Load data and show the overlay. */
-  open(data: GraphData): void {
-    // Show first, THEN measure — a hidden element reports a 0×0 rect.
-    this.overlay.hidden = false;
-    this.refreshColors(); // pick up the current theme / custom accent
-    const { width, height } = this.sizeCanvas();
+  // --- Drawing --------------------------------------------------------------
 
-    const map = new Map<string, SimNode>();
-    this.nodes = data.nodes.map((n) => {
-      const node: SimNode = {
-        id: n.id,
-        label: n.label,
-        degree: n.degree,
-        x: 0,
-        y: 0,
-        vx: 0,
-        vy: 0,
-        fixed: false,
-      };
-      map.set(n.id, node);
-      return node;
-    });
-    seed(this.nodes, width / 2, height / 2);
-    this.byDegree = [...this.nodes].sort((a, b) => b.degree - a.degree);
-    this.edges = data.edges
-      .map((e) => ({ source: map.get(e.source), target: map.get(e.target) }))
-      .filter((e): e is SimEdge => !!e.source && !!e.target);
-
-    // Start zoomed out far enough to see a big vault whole.
-    const fit = (0.45 * Math.min(width, height)) / layoutRadius(this.nodes.length || 1);
-    this.scale = Math.min(1, Math.max(MIN_SCALE, fit));
-    this.offsetX = (width / 2) * (1 - this.scale);
-    this.offsetY = (height / 2) * (1 - this.scale);
-    this.hover = null;
-    this.alpha = 1;
-    this.startLoop();
+  private measure(): void {
+    const dpr = window.devicePixelRatio || 1;
+    const { width, height } = this.view.main.getBoundingClientRect();
+    this.width = width;
+    this.height = height;
+    this.canvas.width = Math.round(width * dpr);
+    this.canvas.height = Math.round(height * dpr);
+    this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   }
 
-  close(): void {
-    this.overlay.hidden = true;
-    this.stopLoop();
+  /** On the screen, a dot gets bigger with its links, and a little with the zoom. */
+  private radius(note: GraphNote): number {
+    const { scale } = this.camera;
+    const zoom = Math.min(1.7, Math.max(0.2, scale ** (scale < 1 ? 0.8 : 0.5)));
+    return (4 + Math.min(9, Math.sqrt(note.linked.size) * 2.2 - (note.linked.size ? 1 : 0))) * zoom;
   }
 
-  get isOpen(): boolean {
-    return !this.overlay.hidden;
-  }
-
-  /** Cache the current theme/accent colors from CSS (called on open). */
-  private refreshColors(): void {
-    const cs = getComputedStyle(document.documentElement);
-    const read = (name: string, fallback: string) => cs.getPropertyValue(name).trim() || fallback;
-    this.colors = {
-      accent: read("--accent", "#4fa3ff"),
-      accentHover: read("--accent-hover", "#7cc0ff"),
-      text: read("--text", "#d4d4d4"),
-      textDim: read("--text-dim", "rgba(212,212,212,0.85)"),
-    };
+  private at({ x, y }: { x: number; y: number }): [x: number, y: number] {
+    const { scale, left, top } = this.camera;
+    return [x * scale + left, y * scale + top];
   }
 
   private draw(): void {
-    const { ctx } = this;
-    // clearRect runs through the dpr-scaled transform, so use logical size.
-    ctx.clearRect(0, 0, this.viewW, this.viewH);
-    ctx.save();
-    ctx.translate(this.offsetX, this.offsetY);
-    ctx.scale(this.scale, this.scale);
+    const { ctx, colors, width, height, hover, lit, open_: open } = this;
+    const strength = (note: GraphNote) => this.strength.get(note) ?? 1;
+    ctx.clearRect(0, 0, width, height);
 
-    // What is on screen, in world coordinates.
-    const { x: left, y: top } = this.screenToWorld(0, 0);
-    const { x: right, y: bottom } = this.screenToWorld(this.viewW, this.viewH);
+    // Lines of the same strength together: thousands of single ones would be slow.
+    const faint: Link[] = [];
+    const strong: Link[] = [];
+    const near: Link[] = [];
+    for (const link of this.links) {
+      const { source, target } = link;
+      if (hover && (source === hover || target === hover)) near.push(link);
+      else (Math.min(strength(source), strength(target)) < 0.6 ? faint : strong).push(link);
+    }
+    const isFocused = hover !== null || lit !== null;
+    // Thousands of lines would cover everything else.
+    const many = Math.min(1, Math.max(0.35, Math.sqrt(600 / this.links.length)));
+    this.lines(faint, colors.dim, (isFocused ? 0.15 : 0.45) * many, 1);
+    this.lines(strong, lit ? colors.accent : colors.dim, 0.45 * many, 1);
+    this.lines(near, colors.accent, 0.9, 1.5);
 
-    // Edges — a faint wash of the accent, so they read on any theme.
-    ctx.save();
-    ctx.globalAlpha = 0.28;
-    ctx.strokeStyle = this.colors.accent;
-    ctx.lineWidth = 1;
+    const seen: { note: GraphNote; x: number; y: number; r: number }[] = [];
+    for (const note of this.notes) {
+      const [x, y] = this.at(note);
+      const r = this.radius(note);
+      if (x < -r || y < -r || x > width + r || y > height + r) continue;
+      seen.push({ note, x, y, r });
+      // A ring in the colour of the page keeps the lines off the dot.
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = colors.bg;
+      this.dot(x, y, r + Math.min(2, r / 3));
+      ctx.globalAlpha = strength(note);
+      const isAccent = note === open || note === hover || (lit?.has(note) ?? false);
+      ctx.fillStyle = isAccent ? colors.accent : colors.dim;
+      this.dot(x, y, r);
+      if (note === open) {
+        ctx.strokeStyle = colors.accent;
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.arc(x, y, r + 4, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+    }
+
+    // Labels where there is room for them, first those of the notes that matter most.
+    const places = new TakenPlaces();
+    if (seen.length <= MANY_NOTES) {
+      for (const { x, y, r } of seen) places.add({ left: x - r, top: y - r, right: x + r, bottom: y + r });
+    }
+    const rank = (note: GraphNote) =>
+      (note === hover ? 4e6 : 0) + (note === open ? 2e6 : 0) + (this.isStrong(note) ? 1e6 : 0) + note.linked.size;
+    seen.sort((a, b) => rank(b.note) - rank(a.note));
+    ctx.textAlign = "center";
+    ctx.textBaseline = "top";
+    for (const { note, x, y, r } of seen.slice(0, MAX_LABELS)) {
+      const isMain = note === hover || note === open;
+      if (seen.length > MANY_NOTES && !isMain && !this.isStrong(note)) continue;
+      const text = note.name.length > 32 ? `${note.name.slice(0, 31)}…` : note.name;
+      const font = `${isMain ? 600 : 400} 12.5px ${LABEL_FONT}`;
+      const half = this.textWidth(text, font) / 2;
+      const top = y + r + (note === open ? 8 : 5);
+      const box = { left: x - half - 4, top, right: x + half + 4, bottom: top + 16 };
+      if (note === hover) places.add(box);
+      else if (!places.take(box)) continue;
+      ctx.font = font;
+      ctx.globalAlpha = strength(note);
+      // Lines behind a label make it hard to read.
+      ctx.strokeStyle = colors.bg;
+      ctx.lineWidth = 4;
+      ctx.lineJoin = "round";
+      ctx.strokeText(text, x, top);
+      ctx.fillStyle = isMain || (isFocused && this.isStrong(note)) ? colors.text : colors.dim;
+      ctx.fillText(text, x, top);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  private lines(links: Link[], color: string, alpha: number, thickness: number): void {
+    const { ctx, width, height } = this;
+    ctx.globalAlpha = alpha;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = thickness;
     ctx.beginPath();
-    let lines = 0;
-    for (const { source: a, target: b } of this.edges) {
-      if (a.x < left && b.x < left) continue;
-      if (a.x > right && b.x > right) continue;
-      if (a.y < top && b.y < top) continue;
-      if (a.y > bottom && b.y > bottom) continue;
-      ctx.moveTo(a.x, a.y);
-      ctx.lineTo(b.x, b.y);
-      if (++lines % EDGE_BATCH === 0) {
+    let count = 0;
+    for (const { source, target } of links) {
+      const [x1, y1] = this.at(source);
+      const [x2, y2] = this.at(target);
+      if (Math.max(x1, x2) < 0 || Math.min(x1, x2) > width || Math.max(y1, y2) < 0 || Math.min(y1, y2) > height) continue;
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      if (++count % LINE_BATCH === 0) {
         ctx.stroke();
         ctx.beginPath();
       }
     }
     ctx.stroke();
-    ctx.restore();
-
-    // Nodes.
-    const margin = 20; // more than the biggest node
-    const visible = (n: SimNode) =>
-      n.x > left - margin && n.x < right + margin && n.y > top - margin && n.y < bottom + margin;
-    ctx.fillStyle = this.colors.accent;
-    for (const n of this.nodes) {
-      if (visible(n)) this.dot(n);
-    }
-
-    // Labels for well-connected nodes, or all when zoomed in, as far as there is
-    // room for them.
-    ctx.font = `${12 / this.scale + 2}px -apple-system, sans-serif`;
-    ctx.textAlign = "center";
-    ctx.fillStyle = this.colors.textDim;
-    let labels = 0;
-    for (const n of this.byDegree) {
-      if (labels >= MAX_LABELS || (n.degree < 2 && this.scale <= 1.4)) break;
-      if (n === this.hover || !visible(n)) continue;
-      ctx.fillText(n.label, n.x, n.y - this.radius(n) - 4);
-      labels++;
-    }
-
-    // The one under the pointer goes on top.
-    if (this.hover) {
-      ctx.fillStyle = this.colors.accentHover;
-      this.dot(this.hover);
-      ctx.fillStyle = this.colors.text;
-      ctx.fillText(this.hover.label, this.hover.x, this.hover.y - this.radius(this.hover) - 4);
-    }
-    ctx.restore();
   }
 
-  private dot(n: SimNode): void {
+  private dot(x: number, y: number, r: number): void {
     this.ctx.beginPath();
-    this.ctx.arc(n.x, n.y, this.radius(n), 0, Math.PI * 2);
+    this.ctx.arc(x, y, r, 0, Math.PI * 2);
     this.ctx.fill();
   }
 
-  private loop = (): void => {
-    // Panning, zooming and hovering only redraw: a settled layout stays put.
-    if (this.alpha > COLD) {
-      step(this.nodes, this.edges, this.viewW / 2, this.viewH / 2, this.alpha);
-      this.alpha *= 0.992; // cool down
+  private textWidth(text: string, font: string): number {
+    const key = font + text;
+    let width = this.widths.get(key);
+    if (width === undefined) {
+      this.ctx.font = font;
+      width = this.ctx.measureText(text).width;
+      this.widths.set(key, width);
     }
-    this.draw();
-    // Keep animating while warm or while the user is interacting.
-    if (this.alpha > COLD || this.dragNode) {
-      this.rafId = requestAnimationFrame(this.loop);
-    } else {
-      this.rafId = null;
+    return width;
+  }
+
+  // --- The pointer ----------------------------------------------------------
+
+  private noteAt(x: number, y: number): GraphNote | null {
+    let nearest: GraphNote | null = null;
+    let least = Infinity;
+    for (const note of this.notes) {
+      const [nx, ny] = this.at(note);
+      const distance = Math.hypot(nx - x, ny - y) - this.radius(note);
+      if (distance < Math.min(least, 5)) {
+        least = distance;
+        nearest = note;
+      }
     }
-  };
-
-  private startLoop(): void {
-    if (this.rafId === null) this.rafId = requestAnimationFrame(this.loop);
+    return nearest;
   }
 
-  private stopLoop(): void {
-    if (this.rafId !== null) {
-      cancelAnimationFrame(this.rafId);
-      this.rafId = null;
-    }
+  private zoomAt(x: number, y: number, factor: number): void {
+    const { camera } = this;
+    const scale = Math.min(MAX_SCALE, Math.max(MIN_SCALE, camera.scale * factor));
+    // What is under the pointer stays there.
+    camera.left = x - ((x - camera.left) / camera.scale) * scale;
+    camera.top = y - ((y - camera.top) / camera.scale) * scale;
+    camera.scale = scale;
+    this.isFitting = false;
+    this.start();
   }
 
-  private reheat(): void {
-    this.alpha = Math.max(this.alpha, 0.3);
-    this.startLoop();
-  }
-
-  // --- Geometry / hit-testing --------------------------------------------
-
-  private radius(n: SimNode): number {
-    return 4 + Math.min(10, n.degree * 1.5);
-  }
-
-  private sizeCanvas(): { width: number; height: number } {
-    const dpr = window.devicePixelRatio || 1;
-    const rect = this.canvas.getBoundingClientRect();
-    // Fall back to the viewport if layout hasn't settled yet (rect can be 0
-    // for a frame right after un-hiding).
-    const width = rect.width || window.innerWidth;
-    const height = rect.height || window.innerHeight - 44;
-    this.canvas.width = Math.round(width * dpr);
-    this.canvas.height = Math.round(height * dpr);
-    this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    this.viewW = width;
-    this.viewH = height;
-    return { width, height };
-  }
-
-  private screenToWorld(sx: number, sy: number): { x: number; y: number } {
-    return {
-      x: (sx - this.offsetX) / this.scale,
-      y: (sy - this.offsetY) / this.scale,
+  private bindPointer(): void {
+    const { canvas } = this;
+    let held: { note: GraphNote | null; x: number; y: number; hasMoved: boolean } | null = null;
+    const place = (e: MouseEvent) => {
+      const { left, top } = canvas.getBoundingClientRect();
+      return { x: e.clientX - left, y: e.clientY - top };
     };
-  }
-
-  private nodeAt(sx: number, sy: number): SimNode | null {
-    const { x, y } = this.screenToWorld(sx, sy);
-    // Reverse order so topmost (last-drawn) wins.
-    for (let i = this.nodes.length - 1; i >= 0; i--) {
-      const n = this.nodes[i];
-      const r = this.radius(n) + 3;
-      if ((n.x - x) ** 2 + (n.y - y) ** 2 <= r * r) return n;
-    }
-    return null;
-  }
-
-  // --- Interaction --------------------------------------------------------
-
-  private bindInteractions(): void {
-    const c = this.canvas;
-
-    c.addEventListener("pointerdown", (e) => {
-      c.setPointerCapture(e.pointerId);
-      const { x: sx, y: sy } = this.localPoint(e);
-      this.pointerMoved = false;
-      this.lastPointer = { x: sx, y: sy };
-      const node = this.nodeAt(sx, sy);
-      if (node) {
-        this.dragNode = node;
-        node.fixed = true;
-      } else {
-        this.panning = true;
-      }
-    });
-
-    c.addEventListener("pointermove", (e) => {
-      const { x: sx, y: sy } = this.localPoint(e);
-      const dx = sx - this.lastPointer.x;
-      const dy = sy - this.lastPointer.y;
-      if (Math.abs(dx) + Math.abs(dy) > 2) this.pointerMoved = true;
-
-      if (this.dragNode) {
-        const w = this.screenToWorld(sx, sy);
-        this.dragNode.x = w.x;
-        this.dragNode.y = w.y;
-        this.reheat();
-      } else if (this.panning) {
-        this.offsetX += dx;
-        this.offsetY += dy;
-        this.startLoop();
-      } else {
-        const prev = this.hover;
-        this.hover = this.nodeAt(sx, sy);
-        c.style.cursor = this.hover ? "pointer" : "default";
-        if (prev !== this.hover) this.startLoop();
-      }
-      this.lastPointer = { x: sx, y: sy };
-    });
-
-    const endPointer = (e: PointerEvent) => {
-      const { x: sx, y: sy } = this.localPoint(e);
-      if (this.dragNode) {
-        this.dragNode.fixed = false;
-        // A press without movement = a click → open the note.
-        if (!this.pointerMoved) {
-          const id = this.dragNode.id;
-          this.dragNode = null;
-          this.close();
-          this.cb.onOpenNote(id);
-          return;
-        }
-      } else if (this.panning && !this.pointerMoved) {
-        const node = this.nodeAt(sx, sy);
-        if (node) {
-          this.close();
-          this.cb.onOpenNote(node.id);
-          return;
-        }
-      }
-      this.dragNode = null;
-      this.panning = false;
+    const showCursor = () => {
+      canvas.style.cursor = held?.hasMoved ? "grabbing" : this.hover ? "pointer" : "grab";
     };
-    c.addEventListener("pointerup", endPointer);
-    c.addEventListener("pointercancel", () => {
-      if (this.dragNode) this.dragNode.fixed = false;
-      this.dragNode = null;
-      this.panning = false;
-    });
 
-    c.addEventListener(
+    canvas.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      canvas.setPointerCapture(e.pointerId);
+      const { x, y } = place(e);
+      held = { note: this.noteAt(x, y), x, y, hasMoved: false };
+    });
+    canvas.addEventListener("pointermove", (e) => {
+      const { x, y } = place(e);
+      if (!held) {
+        this.point(this.noteAt(x, y));
+        showCursor();
+        return;
+      }
+      if (!held.hasMoved && Math.hypot(x - held.x, y - held.y) < 4) return; // still a click
+      const { camera } = this;
+      this.isFitting = false;
+      if (held.note) {
+        this.move = null; // the layout takes over from where they are
+        held.note.fixed = true;
+        held.note.x = (x - camera.left) / camera.scale;
+        held.note.y = (y - camera.top) / camera.scale;
+        this.heat = Math.max(this.heat, 0.3);
+      } else {
+        camera.left += x - held.x;
+        camera.top += y - held.y;
+      }
+      held = { note: held.note, x, y, hasMoved: true };
+      showCursor();
+      this.start();
+    });
+    const release = (isClick: boolean) => {
+      const { note, hasMoved } = held ?? {};
+      if (note) note.fixed = false;
+      held = null;
+      showCursor();
+      if (isClick && note && !hasMoved) this.openNote(note);
+    };
+    canvas.addEventListener("pointerup", () => release(true));
+    canvas.addEventListener("pointercancel", () => release(false));
+    canvas.addEventListener("pointerleave", () => {
+      if (!held) this.point(null);
+    });
+    canvas.addEventListener(
       "wheel",
       (e) => {
         e.preventDefault();
-        const { x: sx, y: sy } = this.localPoint(e);
-        const factor = e.deltaY < 0 ? 1.1 : 1 / 1.1;
-        const newScale = Math.min(4, Math.max(MIN_SCALE, this.scale * factor));
-        // Zoom toward the cursor: keep the world point under the cursor fixed.
-        const world = this.screenToWorld(sx, sy);
-        this.scale = newScale;
-        this.offsetX = sx - world.x * this.scale;
-        this.offsetY = sy - world.y * this.scale;
-        this.startLoop();
+        const { x, y } = place(e);
+        // A wheel gives a few big steps, a trackpad many small ones; pinching gives
+        // even smaller ones, with ctrlKey.
+        const lines = e.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16 : 1;
+        const delta = Math.max(-60, Math.min(60, e.deltaY * lines));
+        this.zoomAt(x, y, Math.exp(-delta * (e.ctrlKey ? 0.012 : 0.003)));
       },
       { passive: false },
     );
-
-    document.addEventListener("keydown", (e) => {
-      if (e.key === "Escape" && this.isOpen) this.close();
-    });
-
-    window.addEventListener("resize", () => {
-      if (this.isOpen) {
-        this.sizeCanvas();
-        this.startLoop();
-      }
-    });
   }
+}
 
-  private localPoint(e: PointerEvent | WheelEvent): { x: number; y: number } {
-    const rect = this.canvas.getBoundingClientRect();
-    return { x: e.clientX - rect.left, y: e.clientY - rect.top };
+/** The tags of the notes, the most used first. */
+function tagCounts(notes: GraphNote[]): [tag: string, count: number][] {
+  const counts = new Map<string, { tag: string; count: number }>();
+  for (const { tags } of notes) {
+    for (const tag of tags) {
+      const known = counts.get(tag.toLowerCase());
+      if (known) known.count++;
+      else counts.set(tag.toLowerCase(), { tag, count: 1 });
+    }
   }
+  return [...counts.values()].sort((a, b) => b.count - a.count).map(({ tag, count }) => [tag, count]);
 }
