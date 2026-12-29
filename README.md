@@ -444,7 +444,7 @@ cargo check                # fast Rust compile check (run inside src-tauri/)
 
 | Tab | Setting | Description |
 |-----|---------|-------------|
-| Appearance | Theme | One of 14 built-in palettes (visual swatches). |
+| Appearance | Theme | One of 14 built-in palettes (visual swatches). Dark at first. |
 | Appearance | Custom accent | Override the theme's accent color; clear to revert. |
 | Editor | Font size / family / line height | Typography of notes, while writing and reading (serif / sans / mono). |
 | Editor | Readable line width | Keep notes in a centered column of a comfortable width. |

@@ -134,7 +134,7 @@ export interface Settings {
 /** Defaults — must mirror the Rust `Settings::default()`. */
 export const DEFAULT_SETTINGS: Settings = {
   look: 1,
-  theme: "light",
+  theme: "dark",
   accentColor: null,
   editorFontSize: 18,
   editorFontFamily: "serif",

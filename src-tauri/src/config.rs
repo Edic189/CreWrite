@@ -84,7 +84,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             look: 1,
-            theme: "light".into(),
+            theme: "dark".into(),
             accent_color: None,
             editor_font_size: 18,
             editor_font_family: "serif".into(),
@@ -123,9 +123,6 @@ impl Settings {
             return self;
         }
         let new = Self::default();
-        if self.theme == "dark" {
-            self.theme = new.theme;
-        }
         if self.editor_font_family == "mono" {
             self.editor_font_family = new.editor_font_family;
         }
