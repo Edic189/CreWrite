@@ -36,6 +36,8 @@ test("dates are as short as they can be", () => {
   assert.equal(dateLabel(at(2026, 11, 22), now), "22 December");
   assert.equal(dateLabel(at(2025, 11, 31), at(2026, 0, 1)), "Yesterday");
   assert.equal(dateLabel(at(2025, 5, 1), now), "1 June 2025");
+  assert.equal(dateLabel(at(2025, 5, 1, 9, 5), now, true), "1 June 2025, 09:05");
+  assert.equal(dateLabel(at(2026, 11, 28, 14, 31), now, true), "Yesterday, 14:31");
 });
 
 test("a new note gets a name that is free", () => {

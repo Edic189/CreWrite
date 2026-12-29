@@ -68,21 +68,22 @@ export function folderCounts(notes: NoteInfo[]): Map<string, number> {
   return counts;
 }
 
-/** When a note was changed: the time today, otherwise the day. */
-export function dateLabel(time: number, now: number): string {
+/** When something was changed: the time today, otherwise the day (and the time, if wanted). */
+export function dateLabel(time: number, now: number, withTime = false): string {
   const date = new Date(time);
-  if (isSameDay(time, now)) {
-    return `Today, ${date.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}`;
-  }
+  const clock = date.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+  if (isSameDay(time, now)) return `Today, ${clock}`;
+  const end = withTime ? `, ${clock}` : "";
   const yesterday = new Date(now);
   yesterday.setDate(yesterday.getDate() - 1);
-  if (isSameDay(time, yesterday.getTime())) return "Yesterday";
+  if (isSameDay(time, yesterday.getTime())) return `Yesterday${end}`;
   const isThisYear = date.getFullYear() === new Date(now).getFullYear();
-  return date.toLocaleDateString("en-GB", {
+  const day = date.toLocaleDateString("en-GB", {
     day: "numeric",
     month: "long",
     year: isThisYear ? undefined : "numeric",
   });
+  return day + end;
 }
 
 /** A name for a new note in `dir` that isn't taken. */

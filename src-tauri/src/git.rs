@@ -1,11 +1,15 @@
 //! Optional Git versioning for a vault, via libgit2 (the `git2` crate) — compiled
 //! into the app, so no system `git` binary is required. Deliberately local-only:
-//! init, status (changed-file count + added/removed line counts), commit-all, and
-//! discard (restore the working tree to the last commit). No remotes/network.
+//! init, status (changed-file count + added/removed line counts), commit-all,
+//! discard (restore the working tree to the last commit), and earlier versions
+//! (`history`). No remotes/network.
+
+pub mod history;
 
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
 
-use git2::{DiffOptions, IndexAddOption, Repository, ResetType, Status, StatusOptions};
+use git2::{Commit, IndexAddOption, Repository, ResetType, Status, StatusOptions, Tree};
 use serde::Serialize;
 
 use crate::error::{AppError, AppResult};
@@ -31,29 +35,30 @@ fn git_err(e: git2::Error) -> AppError {
     AppError::Git(e.message().to_string())
 }
 
+fn open(root: &Path) -> AppResult<Repository> {
+    Repository::open(root).map_err(git_err)
+}
+
+/// Held by whatever commits or changes files, so that a timed commit can't come in the
+/// middle of going back to a version.
+fn writing() -> MutexGuard<'static, ()> {
+    static WRITING: Mutex<()> = Mutex::new(());
+    WRITING.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 /// Inspect the vault's Git state. Only the vault's *own* repo counts — we check
 /// for `root/.git` so we don't accidentally report a parent directory's repo.
 pub fn status(root: &Path) -> AppResult<GitStatus> {
     if !root.join(".git").exists() {
         return Ok(GitStatus::default()); // is_repo: false
     }
-    let repo = Repository::open(root).map_err(git_err)?;
+    let repo = open(root)?;
     let has_head = repo.head().is_ok();
 
-    let mut opts = DiffOptions::new();
-    // show_untracked_content makes libgit2 read new files' content so their
-    // lines count as insertions (not just a changed-file entry).
-    opts.include_untracked(true)
-        .recurse_untracked_dirs(true)
-        .show_untracked_content(true);
-
-    // Diff the last commit's tree (or the empty tree, if there are no commits
-    // yet) against the working directory + index = all uncommitted changes.
-    let diff = match repo.head().ok().and_then(|h| h.peel_to_tree().ok()) {
-        Some(tree) => repo.diff_tree_to_workdir_with_index(Some(&tree), Some(&mut opts)),
-        None => repo.diff_tree_to_workdir_with_index(None, Some(&mut opts)),
-    }
-    .map_err(git_err)?;
+    // From the last commit's tree (or from nothing, if there are no commits yet) to the
+    // working directory + index = all uncommitted changes.
+    let tree = repo.head().ok().and_then(|h| h.peel_to_tree().ok());
+    let diff = history::compare(&repo, tree.as_ref(), None)?;
 
     let stats = diff.stats().map_err(git_err)?;
     Ok(GitStatus {
@@ -76,9 +81,14 @@ pub fn init(root: &Path) -> AppResult<()> {
     Ok(())
 }
 
-/// Stage every change (additions, modifications, and deletions) and commit it.
-pub fn commit_all(root: &Path, message: &str) -> AppResult<()> {
-    let repo = Repository::open(root).map_err(git_err)?;
+/// Stage every change (additions, modifications, and deletions) and commit it. The
+/// description may be empty.
+pub fn commit_all(root: &Path, title: &str, description: &str) -> AppResult<()> {
+    let _lock = writing();
+    commit_everything(&open(root)?, format!("{title}\n\n{description}").trim())
+}
+
+fn commit_everything(repo: &Repository, message: &str) -> AppResult<()> {
     let mut index = repo.index().map_err(git_err)?;
     // An empty pathspec matches ALL files in libgit2 (incl. dotfiles like
     // .gitignore, which the "*" glob misses). add_all stages new/modified
@@ -93,15 +103,19 @@ pub fn commit_all(root: &Path, message: &str) -> AppResult<()> {
     let tree = repo
         .find_tree(index.write_tree().map_err(git_err)?)
         .map_err(git_err)?;
+    commit_tree(repo, &tree, message)
+}
+
+/// Make `tree` the next version.
+fn commit_tree(repo: &Repository, tree: &Tree, message: &str) -> AppResult<()> {
     // Use the repo/global git identity if configured, else a CreWrite default.
     let sig = repo
         .signature()
         .or_else(|_| git2::Signature::now("CreWrite", "crewrite@localhost"))
         .map_err(git_err)?;
     let parent = repo.head().ok().and_then(|h| h.peel_to_commit().ok());
-    let parents: Vec<&git2::Commit> = parent.iter().collect();
-
-    repo.commit(Some("HEAD"), &sig, &sig, message, &tree, &parents)
+    let parents: Vec<&Commit> = parent.iter().collect();
+    repo.commit(Some("HEAD"), &sig, &sig, message, tree, &parents)
         .map_err(git_err)?;
     Ok(())
 }
@@ -109,7 +123,7 @@ pub fn commit_all(root: &Path, message: &str) -> AppResult<()> {
 /// Files created since the last commit, vault-relative: what [`discard`] moves to
 /// the Trash. Any type, including ones the app doesn't show (images, PDFs).
 pub fn new_files(root: &Path) -> AppResult<Vec<String>> {
-    let repo = Repository::open(root).map_err(git_err)?;
+    let repo = open(root)?;
     let mut opts = StatusOptions::new();
     opts.include_untracked(true)
         .recurse_untracked_dirs(true)
@@ -132,12 +146,13 @@ pub fn new_files(root: &Path) -> AppResult<Vec<String>> {
 /// are gone for good, so the frontend confirms first. Errors if there is no
 /// commit to restore to.
 pub fn discard(root: &Path) -> AppResult<()> {
+    let _lock = writing();
     discard_with(root, fs_ops::move_to_trash)
 }
 
 /// [`discard`] with a replaceable Trash, so tests don't fill the real one.
 fn discard_with(root: &Path, to_trash: impl Fn(&[PathBuf]) -> AppResult<()>) -> AppResult<()> {
-    let repo = Repository::open(root).map_err(git_err)?;
+    let repo = open(root)?;
     let head_commit = repo
         .head()
         .and_then(|h| h.peel_to_commit())
@@ -157,7 +172,7 @@ fn discard_with(root: &Path, to_trash: impl Fn(&[PathBuf]) -> AppResult<()>) -> 
 mod tests {
     use super::*;
 
-    fn tmp() -> std::path::PathBuf {
+    pub(super) fn tmp() -> std::path::PathBuf {
         use std::sync::atomic::{AtomicU32, Ordering};
         static N: AtomicU32 = AtomicU32::new(0);
         let dir = std::env::temp_dir().join(format!(
@@ -187,7 +202,7 @@ mod tests {
         let root = tmp();
         init(&root).unwrap();
         std::fs::write(root.join("note.md"), "v1").unwrap();
-        commit_all(&root, "first").unwrap();
+        commit_all(&root, "first", "").unwrap();
 
         std::fs::write(root.join("note.md"), "v2").unwrap();
         std::fs::create_dir_all(root.join("slike")).unwrap();
@@ -235,7 +250,7 @@ mod tests {
         assert!(s.added >= 2 && s.files_changed >= 1);
 
         // Commit → clean tree, HEAD exists.
-        commit_all(&root, "first").unwrap();
+        commit_all(&root, "first", "").unwrap();
         let s = status(&root).unwrap();
         assert!(s.has_head);
         assert_eq!((s.files_changed, s.added, s.removed), (0, 0, 0));

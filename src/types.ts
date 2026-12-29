@@ -125,6 +125,8 @@ export interface Settings {
   showMdExtension: boolean;
   gitEnabled: boolean;
   gitAutoCommitMinutes: number;
+  /** Ask for a description when committing, not only for a title. */
+  gitDescription: boolean;
   confirmDiscard: boolean;
   exportFormat: "pdf" | "docx";
   exportCombine: boolean;
@@ -157,6 +159,7 @@ export const DEFAULT_SETTINGS: Settings = {
   showMdExtension: false,
   gitEnabled: true,
   gitAutoCommitMinutes: 0,
+  gitDescription: false,
   confirmDiscard: true,
   exportFormat: "pdf",
   exportCombine: true,
@@ -207,6 +210,52 @@ export interface GitStatus {
   added: number;
   /** Lines deleted since the last commit. */
   removed: number;
+}
+
+/** A version of the vault, and the name a file had in it (null: the whole vault). */
+export interface Place {
+  id: string;
+  path: string | null;
+}
+
+export interface Version extends Place {
+  title: string;
+  description: string;
+  /** When it was committed, in milliseconds since 1970. */
+  time: number;
+  files: number;
+  added: number;
+  removed: number;
+}
+
+export interface History {
+  /** The newest first. */
+  versions: Version[];
+  /** Where the older ones start. */
+  next: Place | null;
+}
+
+/** What changed in a file, in one version. */
+export interface FileChange {
+  path: string;
+  /** The name before, if it was renamed. */
+  oldPath: string | null;
+  kind: "new" | "changed" | "deleted";
+  added: number;
+  removed: number;
+  isText: boolean;
+  /** The changed parts: lines with "+", "-" or " " before each. */
+  parts: [sign: string, text: string][][];
+  /** There are more changed lines than given. */
+  isCut: boolean;
+  /** The version it can be got back from. */
+  source: Place | null;
+}
+
+export interface Changes {
+  files: FileChange[];
+  /** How many more files have changed. */
+  more: number;
 }
 
 /** A tag with its note count. */

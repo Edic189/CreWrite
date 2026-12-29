@@ -11,7 +11,8 @@ export class View {
   private el = make("div", "view", this.side, this.main);
   private before: HTMLElement | null = null;
 
-  constructor(name: string, private onClose: () => void = () => {}) {
+  constructor(name: string, className = "", private onClose: () => void = () => {}) {
+    this.el.className = `view ${className}`;
     this.el.hidden = true;
     this.el.setAttribute("role", "dialog");
     this.el.setAttribute("aria-label", name);

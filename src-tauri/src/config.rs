@@ -70,6 +70,8 @@ pub struct Settings {
     pub git_enabled: bool,
     /// Auto-commit Git changes every N minutes (0 = off).
     pub git_auto_commit_minutes: u32,
+    /// Ask for a description, not only for a title, when committing.
+    pub git_description: bool,
     /// Ask for confirmation before discarding Git changes.
     pub confirm_discard: bool,
     /// Default export format: "pdf" | "docx".
@@ -107,6 +109,7 @@ impl Default for Settings {
             show_md_extension: false,
             git_enabled: true,
             git_auto_commit_minutes: 0,
+            git_description: false,
             confirm_discard: true,
             export_format: "pdf".into(),
             export_combine: true,

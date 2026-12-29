@@ -211,6 +211,10 @@ export const SETTINGS_PAGES: SettingsPage[] = [
             ],
           },
           {
+            kind: "switch", key: "gitDescription", label: "Ask for a description", works: usesGit,
+            help: "Otherwise only for a title. A description can still be added.",
+          },
+          {
             kind: "switch", key: "confirmDiscard", label: "Ask before discarding changes", works: usesGit,
             help: "Discarded edits can't be brought back.",
           },

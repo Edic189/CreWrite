@@ -35,9 +35,11 @@ import {
   type LinkChanges,
   type TextHit,
   type NoteInfo,
+  type Place,
   type Settings,
   type TagCount,
   type VaultInfo,
+  type Version,
 } from "./types";
 import { Editor } from "./ui/editor";
 import { askExport, type ExportContext, type ExportOptions } from "./ui/export";
@@ -52,7 +54,9 @@ import { type ListedNote, NoteList } from "./ui/noteList";
 import { imageName, readBase64 } from "./ui/pasteImages";
 import { quickOpen } from "./ui/quickOpen";
 import { Preview } from "./ui/preview";
-import { GitLine } from "./ui/git";
+import { askCommit } from "./ui/commitDialog";
+import { changedLines, GitLine } from "./ui/git";
+import { HistoryView } from "./ui/history";
 import { SettingsPanel } from "./ui/settings";
 import { TYPEFACES } from "./ui/settingsList";
 import { expandTo, makeDropTarget, renderFolders, sideRow } from "./ui/tree";
@@ -292,6 +296,31 @@ const gitLine = new GitLine(el.btnGit, {
   onInit: () => void gitInitVault(),
   onCommit: () => void gitCommitVault(),
   onDiscard: () => void gitDiscardVault(),
+  onHistory: () => void openHistory(null),
+});
+
+const historyView = new HistoryView({
+  loadVersions: api.gitHistory,
+  loadChanges: api.gitChanges,
+  loadText: (path, version) => (version ? api.gitText(version) : api.readNote(path)),
+  render: api.renderMarkdown,
+  onRestore: (version, to) => void restoreFile(version, to),
+  onDiscard: (version, to) => void discardInFile(version, to),
+  onGoBack: (version, date) => void goBackTo(version, date),
+  onCommit: () => void gitCommitVault(),
+  onDiscardAll: () => void gitDiscardVault(),
+  links: {
+    onOpenPath: (path, place) => {
+      historyView.close();
+      void openLink(path, place);
+    },
+    onOpenExternal: (url) => void openExternal(url),
+    onTag: (tag) => {
+      historyView.close();
+      showLists(true);
+      showView({ kind: "tag", tag });
+    },
+  },
 });
 
 // Auto-commit timer (0 = off). Reconfigured whenever the setting changes.
@@ -346,19 +375,87 @@ async function gitInitVault(): Promise<void> {
 }
 
 async function gitCommitVault(): Promise<void> {
-  const message = await promptText({
-    title: "Commit message",
-    value: `Notes — ${new Date().toLocaleString()}`,
-    confirmLabel: "Commit",
+  await session.save(); // what was just typed belongs to it too
+  await refreshGitStatus();
+  if (!gitLine.status) return;
+  const message = await askCommit({
+    summary: changedLines(gitLine.status),
+    defaultTitle: `Notes — ${new Date().toLocaleString()}`,
+    withDescription: settings.gitDescription,
   });
-  if (!message) return; // cancelled or left empty
+  if (!message) return;
   try {
     setSaveStatus("Committing…");
-    gitLine.render(await api.gitCommit(message));
+    gitLine.render(await api.gitCommit(message.title, message.description));
     setSaveStatus("Committed");
+    await historyView.refresh();
   } catch (err) {
+    historyView.close(); // so that the message is seen
     reportError("gitCommit", err);
   }
+}
+
+/** Show the versions of a note, or of the vault if `note` is null. */
+async function openHistory(note: string | null): Promise<void> {
+  await session.save();
+  await historyView.open(note, note ?? getState().activePath);
+}
+
+/** Change files on the disk with `change`, which resolves to whether it did, and show
+ * them as they are then. */
+async function changeOnDisk(context: string, change: () => Promise<boolean>, done: string): Promise<boolean> {
+  historyView.close();
+  if (!(await leaveNote())) return false;
+  try {
+    // No autosave may land between the change and the reload.
+    const hasChanged = await session.exclusive(async () => {
+      const changed = await change();
+      if (changed) await reloadAfterDiskChange();
+      return changed;
+    });
+    await refreshGitStatus();
+    setSaveStatus(hasChanged ? done : "It is already like that");
+    return hasChanged;
+  } catch (err) {
+    reportError(context, err);
+    return false;
+  }
+}
+
+/** Put a file from an earlier version back. What it holds now becomes a version too. */
+async function restoreFile(version: Place, to: string): Promise<void> {
+  const done = `Restored “${noteName(to)}”. What it was before is in its history`;
+  const isRestored = await changeOnDisk("gitRestore", () => api.gitRestore(version, to, true), done);
+  if (!isRestored || to === getState().activePath || !inTree(getState().tree!, to)) return;
+  await openNote(to);
+  setSaveStatus(done);
+}
+
+/** Drop what was changed in one file since the last commit. */
+async function discardInFile(version: Place, to: string): Promise<void> {
+  if (settings.confirmDiscard) {
+    const ok = await confirmDialog({
+      title: `Discard the changes in “${noteName(to)}”?`,
+      message: "It goes back to the last commit, and the edits made since then are lost for good.",
+      confirmLabel: "Discard changes",
+      danger: true,
+    });
+    if (!ok) return;
+  }
+  await changeOnDisk("gitRestore", () => api.gitRestore(version, to, false), "Changes discarded");
+}
+
+/** Make the whole vault what it was in a version. */
+async function goBackTo(version: Version, date: string): Promise<void> {
+  const ok = await confirmDialog({
+    title: `Go back to “${version.title}”?`,
+    message:
+      `All notes and other files will be what they were then (${date}). What you have now is committed first, ` +
+      "so you can come back to it from the history.",
+    confirmLabel: "Go back",
+  });
+  if (!ok) return;
+  await changeOnDisk("gitGoBack", () => api.gitGoBack(version.id), `Went back to “${version.title}”`);
 }
 
 async function gitDiscardVault(): Promise<void> {
@@ -387,7 +484,9 @@ async function gitDiscardVault(): Promise<void> {
       await reloadAfterDiskChange(); // the working tree changed on disk
     });
     setSaveStatus(created.length > 0 ? `Changes discarded, ${count} moved to Trash` : "Changes discarded");
+    await historyView.refresh();
   } catch (err) {
+    historyView.close();
     reportError("gitDiscard", err);
   }
 }
@@ -1654,6 +1753,7 @@ function noteActions(path: string): MenuItem[] {
       label: "Export to PDF or Word…",
       run: () => void openExport({ activePath: path, selectedDir: parentDir(path) }),
     },
+    ...(gitLine.status?.hasHead ? [{ label: "History", run: () => void openHistory(path) }] : []),
     "line",
     { label: "Delete", danger: true, run: () => void deleteEntry(entry) },
   ];

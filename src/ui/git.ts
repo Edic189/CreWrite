@@ -12,10 +12,13 @@ export interface GitCallbacks {
   onCommit: () => void;
   /** Discard all changes since the last commit. */
   onDiscard: () => void;
+  /** Show the versions of the vault. */
+  onHistory: () => void;
 }
 
 export class GitLine {
-  private status: GitStatus | null = null;
+  /** What was shown last; `null` when there is no line. */
+  status: GitStatus | null = null;
 
   constructor(private button: HTMLButtonElement, private cb: GitCallbacks) {
     button.addEventListener("click", () => openMenu(button, this.items()));
@@ -43,15 +46,23 @@ export class GitLine {
         { label: "Turn on for this vault", run: cb.onInit },
       ];
     }
-    if (!status.filesChanged) return [{ text: "Everything is committed." }];
+    if (!status.filesChanged) {
+      return [{ text: "Everything is committed." }, { label: "History", run: cb.onHistory }];
+    }
     const items: MenuItem[] = [
-      { text: `+${status.added} −${status.removed} lines in ${count(status.filesChanged, "file")}` },
+      { text: changedLines(status) },
       { label: "Commit…", run: cb.onCommit },
+      { label: "Changes and history", run: cb.onHistory },
     ];
     // Without a commit there is nothing to go back to.
-    if (status.hasHead) items.push({ label: "Discard all changes…", danger: true, run: cb.onDiscard });
+    if (status.hasHead) items.push("line", { label: "Discard all changes…", danger: true, run: cb.onDiscard });
     return items;
   }
+}
+
+/** How much has changed since the last commit. */
+export function changedLines(status: GitStatus): string {
+  return `+${status.added} −${status.removed} lines in ${count(status.filesChanged, "file")}`;
 }
 
 function count(number: number, noun: string): string {

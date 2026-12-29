@@ -1990,7 +1990,7 @@ summary.callout-title {
   border-radius: 6px;
   font-size: 13px;
   text-align: center;
-  color: var(--text-dim);
+  color: color-mix(in srgb, var(--text) 25%, var(--text-dim));
 }
 .segments :checked + span {
   background: var(--bg-segment);
@@ -2251,6 +2251,209 @@ summary.callout-title {
 }
 .about-list dd {
   overflow-wrap: anywhere;
+}
+
+/* ---- History ---- */
+.view.history {
+  grid-template-columns: 300px minmax(0, 1fr);
+}
+.history .view-side {
+  background: var(--bg-list);
+}
+.history-scope {
+  margin: 0 4px 12px;
+}
+.history-scope:empty {
+  display: none;
+}
+.history-scope .segments label {
+  flex: 1;
+  min-width: 0;
+}
+.history-scope .segments span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.history-list {
+  gap: 0;
+  margin: 0 -10px;
+}
+.history-list .note-row {
+  flex: none;
+  padding: 11px 20px 12px;
+  text-align: left;
+}
+.link-btn {
+  color: var(--accent);
+  font-size: 13px;
+  cursor: pointer;
+}
+.link-btn:hover {
+  text-decoration: underline;
+}
+.history-more {
+  flex: none;
+  padding: 14px 20px;
+  text-align: left;
+}
+.history-page {
+  max-width: 860px;
+  margin-inline: auto;
+  padding: 34px 40px 64px;
+}
+.history-page .settings-title {
+  margin-bottom: 10px;
+  font-size: 28px;
+  overflow-wrap: anywhere;
+}
+.history-description {
+  margin-bottom: 12px;
+  font-size: 15px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.history-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  margin-bottom: 20px;
+}
+.history-line {
+  flex: 1;
+  font-size: 13.5px;
+  color: var(--text-dim);
+}
+.history-empty {
+  padding: 14px 16px;
+  font-size: 13.5px;
+  color: var(--text-dim);
+}
+.view-main > .history-empty {
+  padding: 40px;
+}
+
+.file {
+  margin-top: 14px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.file-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-height: 48px;
+  padding: 7px 8px 7px 12px;
+  background: var(--bg-list);
+}
+.file.open .file-header {
+  border-bottom: 1px solid var(--border);
+}
+.file:not(.open) .file-body {
+  display: none;
+}
+.file-name {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  font-size: 14px;
+  font-weight: 600;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.file-name .icon {
+  align-self: center;
+  width: 14px;
+  height: 14px;
+}
+.file.open .file-name .icon {
+  transform: rotate(90deg);
+}
+.file-folder,
+.file-state {
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--text-dim);
+}
+.file-state {
+  flex: 1;
+}
+.file-body {
+  padding: 8px 0;
+}
+.file-note {
+  padding: 14px 32px 24px;
+}
+
+/* Lines that were added and removed, and the words that differ in them. */
+.diff-part + .diff-part {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border);
+}
+.diff-line {
+  display: flex;
+  min-height: 1.6em;
+  padding-right: 16px;
+  font: 14.5px/1.6 var(--note-font);
+  color: var(--text-dim);
+  user-select: text;
+}
+.diff-sign {
+  flex: 0 0 36px;
+  text-align: center;
+  font-family: var(--font-mono);
+  user-select: none;
+}
+.diff-text {
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.diff-line:is(.added, .removed) {
+  background: color-mix(in srgb, var(--diff) 13%, var(--bg));
+  color: var(--text);
+}
+.diff-line.added {
+  --diff: #2ba35b;
+}
+.diff-line.removed {
+  --diff: #e0564a;
+}
+.diff-line mark {
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--diff) 38%, var(--bg));
+  color: inherit;
+}
+
+.commit-card {
+  width: min(480px, 92vw);
+}
+.commit-card .modal-message {
+  margin-bottom: 12px;
+}
+.commit-card .modal-input {
+  font-family: var(--font-ui);
+}
+.commit-card textarea {
+  display: block;
+  margin-top: 8px;
+  line-height: 1.5;
+  resize: vertical;
+}
+.commit-card textarea[hidden] {
+  display: none;
+}
+.commit-card .link-btn {
+  margin-top: 10px;
 }
 
 /* ---- Export ---- */

@@ -17,7 +17,7 @@ use crate::compile;
 use crate::config;
 use crate::error::{AppError, AppResult};
 use crate::export;
-use crate::git;
+use crate::git::{self, history, history::{Changes, History, Place}};
 use crate::index::{self, GraphData, NoteInfo, NoteRef, TagCount};
 use crate::markdown::{self, RenderedNote};
 use crate::relink::{self, LinkChanges, OpenNote, Relinked};
@@ -449,14 +449,56 @@ pub async fn git_init(state: State<'_, AppState>) -> AppResult<git::GitStatus> {
     })
 }
 
-/// Stage all changes and commit them with `message`. Returns the new status.
+/// Stage all changes and commit them. Returns the new status.
 #[tauri::command]
-pub async fn git_commit(state: State<'_, AppState>, message: String) -> AppResult<git::GitStatus> {
-    let msg = if message.trim().is_empty() { "Update notes" } else { message.trim() };
+pub async fn git_commit(
+    state: State<'_, AppState>,
+    title: String,
+    description: String,
+) -> AppResult<git::GitStatus> {
+    let title = if title.trim().is_empty() { "Update notes" } else { title.trim() };
     state.with_root(|root| {
-        git::commit_all(root, msg)?;
+        git::commit_all(root, title, description.trim())?;
         git::status(root)
     })
+}
+
+/// Versions of the vault, or of the note `path`; the ones after `from` if it is given.
+#[tauri::command]
+pub async fn git_history(
+    state: State<'_, AppState>,
+    path: Option<String>,
+    from: Option<Place>,
+) -> AppResult<History> {
+    state.with_root(|root| history::history(root, path.as_deref(), from))
+}
+
+/// What changed in a version (`None`: since the last one), or only in the file `path`.
+#[tauri::command]
+pub async fn git_changes(
+    state: State<'_, AppState>,
+    id: Option<String>,
+    path: Option<String>,
+) -> AppResult<Changes> {
+    state.with_root(|root| history::changes(root, id.as_deref(), path.as_deref()))
+}
+
+/// The text of a file in a version.
+#[tauri::command]
+pub async fn git_text(state: State<'_, AppState>, place: Place) -> AppResult<String> {
+    state.with_root(|root| history::text(root, &place))
+}
+
+/// Put a file from a version back as `to`. Returns whether that changed anything.
+#[tauri::command]
+pub async fn git_restore(state: State<'_, AppState>, place: Place, to: String, keep: bool) -> AppResult<bool> {
+    state.with_root(|root| history::restore(root, &place, &to, keep))
+}
+
+/// Make the whole vault what it was in a version. Returns whether that changed anything.
+#[tauri::command]
+pub async fn git_go_back(state: State<'_, AppState>, id: String) -> AppResult<bool> {
+    state.with_root(|root| history::go_back(root, &id))
 }
 
 /// Files created since the last commit, which discarding moves to the Trash.

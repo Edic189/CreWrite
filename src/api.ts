@@ -8,13 +8,16 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   AppInfo,
   ChangeEvent,
+  Changes,
   ExportImages,
   ExportImagesNeeded,
   FileNode,
-  LinkChanges,
   GitStatus,
   GraphData,
+  History,
+  LinkChanges,
   NoteInfo,
+  Place,
   Renamed,
   RenderedNote,
   Settings,
@@ -71,8 +74,35 @@ export function gitInit(): Promise<GitStatus> {
 }
 
 /** Stage all changes and commit them; returns the resulting status. */
-export function gitCommit(message: string): Promise<GitStatus> {
-  return invoke<GitStatus>("git_commit", { message });
+export function gitCommit(title: string, description = ""): Promise<GitStatus> {
+  return invoke<GitStatus>("git_commit", { title, description });
+}
+
+/** Versions of the vault (`path` null) or of a note; the ones after `from`, if given. */
+export function gitHistory(path: string | null, from: Place | null): Promise<History> {
+  return invoke<History>("git_history", { path, from });
+}
+
+/** What changed in a version (null: since the last one), or only in the file `path`. */
+export function gitChanges(id: string | null, path: string | null): Promise<Changes> {
+  return invoke<Changes>("git_changes", { id, path });
+}
+
+/** The text of a file in a version. */
+export function gitText(place: Place): Promise<string> {
+  return invoke<string>("git_text", { place });
+}
+
+/** Put a file from a version back as `to`. With `keep`, what is there now is committed
+ * first. Resolves to whether that changed anything. */
+export function gitRestore(place: Place, to: string, keep: boolean): Promise<boolean> {
+  return invoke<boolean>("git_restore", { place, to, keep });
+}
+
+/** Make the whole vault what it was in a version, after committing what is there now.
+ * Resolves to whether that changed anything. */
+export function gitGoBack(id: string): Promise<boolean> {
+  return invoke<boolean>("git_go_back", { id });
 }
 
 /** Files created since the last commit, which discarding moves to the Trash. */
