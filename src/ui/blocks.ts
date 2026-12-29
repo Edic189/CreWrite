@@ -78,24 +78,58 @@ export function setKind(state: EditorState, kind: LineKind): TransactionSpec | n
   return isAtStart ? { changes, selection: { anchor: first.from + first.insert.length } } : { changes };
 }
 
-/** Put a block in the line of the cursor, which has nothing but the marks of quotes in it.
- * `¦` in `block` is where the cursor goes, or else to the line under it. */
-export function insertBlock(state: EditorState, block: string): TransactionSpec {
+/** Put in a block. It goes in the line of the cursor if that has nothing but the marks of
+ * quotes in it, and otherwise under all of what the cursor is in. `mark` in `block` is where
+ * the cursor goes, or else to the line under it. */
+export function insertBlock(
+  state: EditorState,
+  block: string,
+  mark = "¦",
+): { changes: { from: number; to: number; insert: string }; selection: { anchor: number } } {
   const { doc } = state;
   const line = doc.lineAt(state.selection.main.head);
   const isEmpty = (n: number) => n < 1 || n > doc.lines || /^[\s>]*$/.test(doc.line(n).text);
-  const marks = /^[\s>]*/.exec(line.text)![0];
+  const isInPlace = isEmpty(line.number) && line.from >= textStart(doc);
+  const last = isInPlace ? line : lastLineOf(state, line);
+  const from = isInPlace ? line.from : last.to;
+  const marks = isInPlace ? /^[\s>]*/.exec(line.text)![0] : "";
   const lines = [
-    ...(isEmpty(line.number - 1) ? [] : [marks.trimEnd()]),
+    ...(isInPlace ? (isEmpty(line.number - 1) ? [] : [marks.trimEnd()]) : ["", ""]),
     ...block.split("\n").map((text) => marks + text),
   ].join("\n");
   // There is always a line under it to go on in.
-  const text = line.number < doc.lines && isEmpty(line.number + 1) ? lines : `${lines}\n${marks.trimEnd()}`;
-  const at = text.indexOf("¦");
+  const text = last.number < doc.lines && isEmpty(last.number + 1) ? lines : `${lines}\n${marks.trimEnd()}`;
+  const at = mark ? text.indexOf(mark) : -1;
   return {
-    changes: { from: line.from, to: line.to, insert: text.replace("¦", "") },
-    selection: { anchor: line.from + (at < 0 ? lines.length + 1 : at) },
+    changes: { from, to: last.to, insert: at < 0 ? text : text.slice(0, at) + text.slice(at + mark.length) },
+    selection: { anchor: from + (at < 0 ? lines.length + 1 : at) },
   };
+}
+
+/** The last line of what a line that isn't empty is in: a paragraph, a table, an item with
+ * all that is under it… */
+function lastLineOf(state: EditorState, line: Line): Line {
+  const { doc } = state;
+  const start = textStart(doc);
+  if (line.from < start) return doc.lineAt(start - 1); // of the properties
+  let block = syntaxTree(state).topNode.childAfter(line.from);
+  if (block && /^(Bullet|Ordered)List$/.test(block.name)) block = block.childAfter(line.from) ?? block;
+  let last = block && block.from <= line.to ? doc.lineAt(Math.max(block.to, line.to)) : line;
+  const isEmpty = ({ text }: Line) => text.trim() === "";
+  while (last.number > line.number && isEmpty(last)) last = doc.line(last.number - 1);
+  // It may not be parsed yet.
+  while (!block && last.number < doc.lines && !isEmpty(doc.line(last.number + 1))) last = doc.line(last.number + 1);
+  return last;
+}
+
+/** Take away whole lines, and one of the empty ones around them. */
+export function removeLines({ doc }: EditorState, from: number, to: number): TransactionSpec {
+  const [first, last] = [doc.lineAt(from), doc.lineAt(to)];
+  const isEmpty = (n: number) => n < 1 || n > doc.lines || doc.line(n).text.trim() === "";
+  const isBetween = isEmpty(first.number - 1) && isEmpty(last.number + 1);
+  const end = isBetween && last.number < doc.lines ? doc.line(last.number + 1) : last;
+  if (end.number < doc.lines) return { changes: { from: first.from, to: end.to + 1 }, selection: { anchor: first.from } };
+  return { changes: { from: Math.max(0, first.from - 1), to: end.to }, selection: { anchor: Math.max(0, first.from - 1) } };
 }
 
 export const CALLOUT = "> [!note]\n> ¦";

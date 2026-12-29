@@ -16,6 +16,7 @@ import { KINDS } from "./diagramKinds.ts";
 import { openDoc, replaceDoc } from "./docSwap.ts";
 import { FlowCraft } from "./flowCraft.ts";
 import { iconSvg, type IconName } from "./icons.ts";
+import { inGroups, type MenuItem, openMenu } from "./menu.ts";
 import { MindCraft } from "./mindCraft.ts";
 import { markCode, mermaidCode } from "./mermaidCode.ts";
 import { copyMermaid } from "./mermaidImage.ts";
@@ -49,6 +50,8 @@ export class Designer {
   private canvas: DesignerCanvas;
   private codePane = make("aside", "designer-code");
   private message = make("div", "designer-message");
+  /** Has no size. Lists that a menu leads to open here, where the menu was. */
+  private menuSpot = make("button", "designer-menu-spot");
   private code: EditorView;
   private kinds: HTMLElement;
   private kind: Control<string>;
@@ -63,6 +66,8 @@ export class Designer {
   private writeTimer = 0;
   private drawTimer = 0;
   private messageTimer = 0;
+  /** What each button on the left adds. */
+  private supplies = new Map<Element, Supply>();
   private crafts: Craft<unknown>[];
   /** What can be done with what is drawn now, if it can be changed there. */
   private craft: Craft<unknown> | null = null;
@@ -88,7 +93,7 @@ export class Designer {
       if (!entity) this.select([]);
       else if (!more) this.select([entity]);
       else this.select(this.selection.includes(entity) ? this.selection.filter((other) => other !== entity) : [...this.selection, entity]);
-    });
+    }, (entity, at) => this.openMenu(entity, at));
     this.crafts = [new FlowCraft(this.deskFor()), new MindCraft(this.deskFor()), new SequenceCraft(this.deskFor())];
 
     const button = (icon: IconName, title: string, run: () => void) => {
@@ -135,7 +140,7 @@ export class Designer {
     });
     const copy = make("button", "modal-btn", "Copy");
     copy.title = "Copy the code";
-    copy.addEventListener("click", () => void this.copy(copy, () => navigator.clipboard.writeText(this.source.trimEnd())));
+    copy.addEventListener("click", () => void this.copy(copy, () => this.copyCode()));
     const copyPicture = make("button", "modal-btn", "Copy picture");
     copyPicture.title = "Copy the drawing, to paste it into other programs";
     copyPicture.addEventListener("click", () => void this.copy(copyPicture, () => copyMermaid(this.source)));
@@ -144,7 +149,9 @@ export class Designer {
       mount,
       make("footer", "", copyPicture),
     );
-    this.view.main.append(this.bar, board, this.codePane);
+    this.menuSpot.tabIndex = -1;
+    this.menuSpot.addEventListener("focus", () => this.canvas.el.focus({ preventScroll: true }));
+    this.view.main.append(this.bar, board, this.codePane, this.menuSpot);
 
     this.kind = list(KINDS.map(({ name, source }) => [source, name]), (source) => {
       this.isFirst = true;
@@ -376,13 +383,7 @@ export class Designer {
       this.tools.append(make("span", "designer-hint", craft.hint));
       return;
     }
-    const tools: Tool[] = craft.tools(selection);
-    if (selection.length === 1) {
-      const rename = () => this.canvas.rename(selection[0]);
-      tools.unshift({ label: "Text", title: "Change the text (double-click)", isExtra: true, run: rename });
-    }
-    tools.push({ label: "Delete", title: "Delete (⌫)", isDanger: true, run: () => craft.remove(selection) });
-    for (const { label, title, run, opens, color, icon, isExtra, isDanger } of tools) {
+    for (const { label, title, run, opens, color, icon, isExtra, isDanger } of this.toolsFor(craft)) {
       const el = make("button", "", label);
       el.title = title;
       el.classList.toggle("by-hand", isExtra === true);
@@ -402,11 +403,62 @@ export class Designer {
     }
   }
 
+  /** What can be done with what is chosen. */
+  private toolsFor(craft: Craft<unknown>): Tool[] {
+    const { selection } = this;
+    const rename = () => this.canvas.rename(selection[0]);
+    return [
+      ...(selection.length === 1 ? [{ label: "Text", title: "Change the text (double-click)", isExtra: true, run: rename }] : []),
+      ...craft.tools(selection),
+      { label: "Delete", title: "Delete (⌫)", isDanger: true, run: () => craft.remove(selection) },
+    ];
+  }
+
+  /** The menu of a right click on the drawing: the same as in the bar, and what can be
+   * added there. */
+  private openMenu(entity: Entity | null, at: { x: number; y: number }): void {
+    const { craft } = this;
+    const spot = this.canvas.spotAt(at.x, at.y);
+    if (entity === null) this.select([]);
+    else if (!this.selection.includes(entity)) this.select([entity]);
+
+    const supplies = craft && spot ? [...craft.palette.querySelectorAll(".designer-shape")].map((el) => this.supplies.get(el)!) : [];
+    const added = supplies.filter(({ needsPart }) => !needsPart).map(({ name, put }): MenuItem => ({ label: name, run: () => put(spot) }));
+    const tools = craft && entity !== null ? this.toolsFor(craft) : [];
+    const item = ({ label, title, opens, color, isDanger, run }: Tool): MenuItem => ({
+      label: opens || color !== undefined ? `${label}…` : label,
+      hint: /\((.+)\)$/.exec(title)?.[1],
+      danger: isDanger,
+      run: () => {
+        Object.assign(this.menuSpot.style, { left: `${at.x}px`, top: `${at.y}px` });
+        run(this.menuSpot);
+      },
+    });
+    const copy = (label: string, run: () => Promise<void>): MenuItem => ({
+      label,
+      run: () => void run().then(() => this.tell("Copied."), (error) => this.sayNotCopied(error)),
+    });
+    openMenu(at, inGroups([
+      added.length > 0 ? [{ label: "Add", items: added }] : [],
+      tools.filter(({ isDanger }) => !isDanger).map(item),
+      tools.filter(({ isDanger }) => isDanger).map(item),
+      entity !== null
+        ? []
+        : [
+            { label: "Show everything", run: () => this.canvas.fit() },
+            copy("Copy code", () => this.copyCode()),
+            copy("Copy picture", () => copyMermaid(this.source)),
+          ],
+    ]));
+  }
+
   // --- The shapes on the left -----------------------------------------------
 
   /** Something to click or to drag to its place. */
-  private supplyButton({ name, drawing, preview, put }: Supply): HTMLElement {
+  private supplyButton(supply: Supply): HTMLElement {
+    const { name, drawing, preview, put } = supply;
     const el = shapeButton(name, drawing);
+    this.supplies.set(el, supply);
     el.title = "Click, or drag to where it goes";
     let held: { x: number; y: number; ghost: HTMLElement | null } | null = null;
     let wasDragged = false;
@@ -525,8 +577,16 @@ export class Designer {
       button.textContent = "Copied";
       setTimeout(() => (button.textContent = label), 1500);
     } catch (error) {
-      console.error("[designer] copy", error);
-      this.tell("This couldn't be copied.");
+      this.sayNotCopied(error);
     }
+  }
+
+  private copyCode(): Promise<void> {
+    return navigator.clipboard.writeText(this.source.trimEnd());
+  }
+
+  private sayNotCopied(error: unknown): void {
+    console.error("[designer] copy", error);
+    this.tell("This couldn't be copied.");
   }
 }

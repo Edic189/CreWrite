@@ -43,6 +43,7 @@ export class MindCraft implements Craft<MindEdit> {
       desk.supply({
         name,
         drawing,
+        needsPart: true,
         preview: (spot) => ({ aimed: spot.entity }),
         put: (spot) => {
           const [chosen] = desk.selection.length === 1 ? desk.selection : [];
@@ -172,10 +173,10 @@ export class MindCraft implements Craft<MindEdit> {
     const isOne = selection.length === 1;
     const isMiddle = selection.includes(topicEntity(0));
     const tools: Tool[] = [{ label: "Shape", title: "Change the shape", opens: true, run: (el) => this.openShapes(el, selection) }];
-    if (isOne) tools.push({ label: "Add under it", title: "Tab", isExtra: true, run: () => this.addTo(entity) });
+    if (isOne) tools.push({ label: "Add under it", title: "Add an idea (Tab)", isExtra: true, run: () => this.addTo(entity) });
     if (isOne && !isMiddle) {
       tools.push(
-        { label: "Add next to it", title: "Enter", isExtra: true, run: () => this.follow(entity) },
+        { label: "Add next to it", title: "Add an idea (Enter)", isExtra: true, run: () => this.follow(entity) },
         { label: "Move", title: "Then click what it is to go under", icon: "arrow", run: () => desk.link(entity) },
       );
     }

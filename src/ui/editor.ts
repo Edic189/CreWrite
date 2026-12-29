@@ -50,11 +50,13 @@ import { findHeading, headingText } from "./headings";
 import { lineNumbers } from "./lineNumbers";
 import { isInCode, linkText } from "./blocks";
 import { cursor } from "./cursorPlaces";
+import { editorMenu } from "./editorMenu";
 import { designDiagram } from "./liveDiagrams";
 import { liveView, notesChanged } from "./liveView";
-import { openMenu } from "./menu";
+import { inGroups, openMenu } from "./menu";
 import { noteSyntax, textStart } from "./noteSyntax";
 import { imagesIn } from "./pasteImages";
+import { isMenuClick } from "./platform";
 import { selectionBar } from "./selectionBar";
 import { slashSource } from "./slashMenu";
 import { tableActions } from "./tables";
@@ -261,6 +263,8 @@ function tagSource(getTags: () => string[]) {
 
 export class Editor {
   private view: EditorView;
+  /** Make the selected text a link, or change the one that the cursor is in. */
+  private link: Command;
   private editable = new Compartment();
   private wrap = new Compartment();
   private spell = new Compartment();
@@ -283,14 +287,14 @@ export class Editor {
 
   /** `scroller` is what scrolls the note that `mount` is in. */
   constructor(mount: HTMLElement, private scroller: HTMLElement, private cb: EditorCallbacks) {
-    const link: Command = (view) => {
+    const link: Command = (this.link = (view) => {
       const spec = linkText(view.state, (name) => cb.getLinkTargets().includes(name));
       if (!spec) return false;
       view.dispatch(spec, { userEvent: "input", scrollIntoView: true });
       const { main } = view.state.selection;
       const isStarted = main.empty && view.state.sliceDoc(main.head - 2, main.head + 2) === "[[]]";
       return isStarted ? startCompletion(view) : true;
-    };
+    });
     const markdownShortcuts: KeyBinding[] = [
       { key: "Mod-b", run: toggleWrap("**") },
       { key: "Mod-i", run: toggleWrap("*") },
@@ -315,8 +319,9 @@ export class Editor {
         dropCursor(),
         Prec.highest(
           EditorView.domEventHandlers({
-            mousedown: (_event, view) => {
+            mousedown: (event, view) => {
               if (!view.hasFocus) this.focus(); // or the note would move from under the pointer
+              return isMenuClick(event); // the menu says where the cursor goes
             },
           }),
         ),
@@ -343,7 +348,7 @@ export class Editor {
         appTheme,
         placeholder("Start writing…"),
         autocompletion({
-          override: [wikilinkSource(cb.getLinkTargets), tagSource(cb.getTags), slashSource(() => this.pickImages(), () => cb.onDesign(new DiagramPlace(this.view, null)))],
+          override: [wikilinkSource(cb.getLinkTargets), tagSource(cb.getTags), slashSource(() => this.pickImages(), () => this.designNew())],
           icons: false,
         }),
         this.editable.of(EditorView.editable.of(false)),
@@ -374,6 +379,25 @@ export class Editor {
         }),
       ],
     });
+  }
+
+  /** Open the menu for what was right-clicked, in the text or beside it. */
+  openMenu(event: MouseEvent): void {
+    event.preventDefault();
+    if (!this.view.state.facet(EditorView.editable)) return;
+    const items = editorMenu(this.view, event, {
+      onFollow: this.cb.onFollow,
+      link: this.link,
+      designLine: (line) => this.designLine(line),
+      design: () => this.designNew(),
+      pickImages: () => this.pickImages(),
+    });
+    openMenu({ x: event.clientX, y: event.clientY }, items);
+  }
+
+  /** Design a diagram for where the cursor is. */
+  private designNew(): void {
+    this.cb.onDesign(new DiagramPlace(this.view, null));
   }
 
   /** Have the user choose images, which are then as if they were pasted. */
@@ -500,7 +524,7 @@ export class Editor {
       onFollow,
       notePath: getPath,
       onTableMenu: (view, button) => {
-        openMenu(button, tableActions(view).flatMap((group, i) => (i > 0 ? ["line" as const, ...group] : group)));
+        openMenu(button, inGroups(tableActions(view)));
       },
     });
   }
@@ -674,6 +698,12 @@ export class Editor {
     for (let node: SyntaxNode | null = inside; node; node = node.parent) {
       if (node.name === "FencedCode") return this.designLine(state.doc.lineAt(node.from).number - 1);
     }
+  }
+
+  /** Put the cursor at the end of a line (from 0). */
+  goToLine(line: number): void {
+    const { doc } = this.view.state;
+    this.view.dispatch({ selection: { anchor: doc.line(Math.min(line + 1, doc.lines)).to }, scrollIntoView: true });
   }
 
   /** Focus the editor where it is scrolled to. */

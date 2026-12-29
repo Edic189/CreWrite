@@ -122,7 +122,7 @@ export const SETTINGS_PAGES: SettingsPage[] = [
           { kind: "switch", key: "autoPair", label: "Close brackets and quotes", help: "Type one, and the other is added." },
           {
             kind: "switch", key: "spellcheck", label: "Check spelling",
-            help: "Underlines words that the system's dictionary doesn't know.",
+            help: "Underlines words that the system's dictionary doesn't know. Right-click one with Shift held for others.",
           },
         ],
       },

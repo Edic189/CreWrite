@@ -99,18 +99,9 @@ export class DiagramPlace {
 
   private insert(block: string): void {
     const { view } = this;
-    const { doc, selection } = view.state;
-    const line = doc.lineAt(selection.main.head);
-    const annotations = isolateHistory.of("before");
-    if (line.text.trim() === "") {
-      view.dispatch({ ...insertBlock(view.state, block), annotations, scrollIntoView: true, filter: false });
-      this.from = view.state.doc.toString().indexOf(block, line.from);
-    } else {
-      // There was something else written in its place.
-      const text = `\n\n${block}\n`;
-      view.dispatch({ changes: { from: doc.length, insert: text }, annotations, filter: false });
-      this.from = doc.length + 2;
-    }
+    const { changes, selection } = insertBlock(view.state, block, "");
+    view.dispatch({ changes, selection, annotations: isolateHistory.of("before"), scrollIntoView: true, filter: false });
+    this.from = changes.from + changes.insert.indexOf(block);
     this.block = block;
     this.doc = view.state.doc;
   }

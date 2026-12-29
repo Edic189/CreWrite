@@ -114,7 +114,8 @@ takes the opposite stance:
   in its menu.
 - **Rename** a note by editing its title, and a folder from its menu.
 - **Menus** — right-click a note or a folder, or use the `…` above the note, for
-  everything that can be done with it.
+  everything that can be done with it. A right click works in the text, in the graph and
+  on the drawing of a diagram too.
 - **Back and forward** through the notes you had open.
 - **Delete to the OS Trash** (recoverable from Finder/Explorer) — never a silent
   permanent delete.
@@ -160,6 +161,10 @@ takes the opposite stance:
 - **`/` menu** — type `/` on an empty line for headings, lists, a table, a callout, code,
   a diagram, a formula, properties and more, or `/` and a letter within text for a link,
   an image, a formula or the date.
+- **Right-click menu** — put in a diagram, a table, an image and the like under the
+  paragraph you clicked; turn a line into a heading or a list; format, cut, copy and
+  paste. On a link, a diagram, a formula, an image or a table it has what can be done with
+  that. With `Shift` the system's menu opens, which also knows how a word is spelled.
 - **Bar for selected text** — bold, italic, strikethrough, highlight, code, link, and the
   kind of the line.
 - **`==highlighted text==`**, also when reading and in Word exports.
@@ -378,6 +383,8 @@ CreWrite/
 │       ├── noteImage.ts     # Where an image in a note is loaded from
 │       ├── blocks.ts        # Commands: kinds of lines, new blocks, links
 │       ├── slashMenu.ts     # The menu that "/" opens
+│       ├── editorMenu.ts    # The menu of a right click in the text
+│       ├── contextMenu.ts   # Right clicks elsewhere, with clipboard.ts
 │       ├── selectionBar.ts  # The bar above selected text
 │       ├── noteSyntax.ts    # [[links]], #tags and ==highlights== for its parser
 │       ├── formulaSyntax.ts # Formulas for its parser (math.rs has the same rules)
@@ -434,6 +441,7 @@ CreWrite/
         ├── git.rs           # Commits and discards, with the built-in libgit2
         ├── git/history.rs   # Versions, and going back to them
         ├── config.rs        # Settings + recent vaults (config.json)
+        ├── paste.rs         # Pastes from a menu on macOS, as ⌘V does
         ├── quit.rs          # Saves the open note before macOS quits the app
         └── watcher.rs       # Filesystem change events
 ```

@@ -41,6 +41,7 @@ import {
   type Version,
 } from "./types";
 import { Editor } from "./ui/editor";
+import { bindContextMenus } from "./ui/contextMenu";
 import { askExport, type ExportContext, type ExportOptions } from "./ui/export";
 import { Designer } from "./ui/designer";
 import { KINDS } from "./ui/diagramKinds";
@@ -50,12 +51,13 @@ import { newNames, renamedHeadings, type Renaming } from "./ui/headingNames";
 import { iconSvg } from "./ui/icons";
 import { glyphToPngBase64 } from "./ui/glyphImage";
 import { Mentions } from "./ui/mentions";
-import { type MenuItem, openMenu } from "./ui/menu";
+import { inGroups, type MenuItem, openMenu } from "./ui/menu";
 import { drawFormula } from "./ui/formulaImage";
 import { drawMermaid } from "./ui/mermaidImage";
 import { confirmDialog, promptText } from "./ui/modal";
 import { type ListedNote, NoteList } from "./ui/noteList";
 import { imageName, readBase64 } from "./ui/pasteImages";
+import { isMac, keys } from "./ui/platform";
 import { quickOpen } from "./ui/quickOpen";
 import { Preview } from "./ui/preview";
 import { askCommit } from "./ui/commitDialog";
@@ -84,10 +86,6 @@ function debounce<A extends unknown[]>(
 // ---------------------------------------------------------------------------
 // Shell markup
 // ---------------------------------------------------------------------------
-
-const isMac = /Mac/.test(navigator.platform);
-/** How a shortcut is written here: "N" is ⌘N or Ctrl+N. */
-const keys = (key: string) => (isMac ? `⌘${key}` : `Ctrl+${key}`);
 
 const app = document.querySelector<HTMLDivElement>("#app")!;
 app.innerHTML = `
@@ -289,6 +287,7 @@ const noteList = new NoteList(el.noteList, {
 
 const graph = new GraphView({
   onOpenNote: (path) => void openNote(path),
+  onShowNear: (path) => void openGraph(path),
 });
 
 const designer = new Designer();
@@ -1977,6 +1976,42 @@ el.btnMore.addEventListener("click", () => {
   if (activePath) openMenu(el.btnMore, noteActions(activePath));
 });
 makeDropTarget(el.foldersScroll, "", (from) => void moveEntry(from, ""));
+
+// Right clicks. A note or a folder in the lists has its own menu (see `onMenu`).
+bindContextMenus();
+const newNoteItem: MenuItem = { label: "New note", hint: keys("N"), run: () => void newNote() };
+/** Have a right click on `area`, where nothing in it has a menu of its own, open one. */
+function onRightClick(area: HTMLElement, open: (e: MouseEvent) => void): void {
+  area.addEventListener("contextmenu", (e) => {
+    if (e.defaultPrevented || !getState().vaultRoot) return;
+    e.preventDefault();
+    open(e);
+  });
+}
+onRightClick(el.noteList, (e) => openMenu({ x: e.clientX, y: e.clientY }, [newNoteItem]));
+onRightClick(el.foldersScroll, (e) => {
+  openMenu({ x: e.clientX, y: e.clientY }, [newNoteItem, { label: "New folder…", run: () => void newFolder() }]);
+});
+el.noteScroll.addEventListener("contextmenu", (e) => {
+  const { activePath } = getState();
+  const target = e.target as Element;
+  if (!activePath || el.inlineTitle.contains(target) || el.mentions.contains(target)) return;
+  if (!previewMode) {
+    editor.openMenu(e);
+    return;
+  }
+  e.preventDefault();
+  const { items, line } = preview.clicked(target);
+  const write: MenuItem = {
+    label: "Write here",
+    hint: keys("E"),
+    run: () => {
+      togglePreview();
+      if (line !== null) editor.goToLine(line);
+    },
+  };
+  openMenu({ x: e.clientX, y: e.clientY }, inGroups([items, [write], items.length > 0 ? [] : noteActions(activePath)]));
+});
 
 /** Show or hide the folders and the list of notes. */
 function showLists(visible: boolean): void {

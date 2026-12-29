@@ -5,6 +5,7 @@
 import { make } from "./controls.ts";
 import type { Craft, Entity, Part, Preview, Spot } from "./craft.ts";
 import { iconSvg } from "./icons.ts";
+import { isMenuClick } from "./platform.ts";
 
 /** What the canvas asks of the kind of diagram that is on it. */
 type Drawn = Pick<
@@ -14,6 +15,9 @@ type Drawn = Pick<
 
 /** Something was clicked: only it is chosen now, or, with `more`, it too. */
 type OnSelect = (entity: Entity | null, more: boolean) => void;
+
+/** Something was right-clicked, at a place in the window. */
+type OnMenu = (entity: Entity | null, at: { x: number; y: number }) => void;
 
 /** Clicks and drags are told apart by how far the pointer went (px). */
 export const CLICK = 4;
@@ -55,7 +59,7 @@ export class DesignerCanvas {
   /** What waits for the click on what it is to be joined with. */
   private linking: Entity | null = null;
 
-  constructor(private onSelect: OnSelect) {
+  constructor(private onSelect: OnSelect, private onMenu: OnMenu) {
     this.el.tabIndex = 0;
     this.el.setAttribute("role", "application");
     this.el.setAttribute("aria-label", "Drawing of the diagram");
@@ -452,7 +456,7 @@ export class DesignerCanvas {
     let held: Held | null = null;
 
     el.addEventListener("pointerdown", (e) => {
-      if (e.button !== 0 || this.field?.box.contains(e.target as Node)) return;
+      if (e.button !== 0 || isMenuClick(e) || this.field?.box.contains(e.target as Node)) return;
       e.preventDefault(); // or texts in the drawing would get selected
       el.focus({ preventScroll: true });
       this.endRename(true);
@@ -512,6 +516,15 @@ export class DesignerCanvas {
     };
     el.addEventListener("pointerup", (e) => release(e, true));
     el.addEventListener("pointercancel", (e) => release(e, false));
+    el.addEventListener("contextmenu", (e) => {
+      if (this.field?.box.contains(e.target as Node)) return; // that is text
+      e.preventDefault();
+      el.focus({ preventScroll: true });
+      this.endRename(true);
+      this.stopLinking();
+      const isPlus = this.plus.contains(e.target as Element);
+      this.onMenu(isPlus ? this.selection[0] : this.entityAt(e.clientX, e.clientY), { x: e.clientX, y: e.clientY });
+    });
     el.addEventListener("dblclick", (e) => {
       const entity = this.entityAt(e.clientX, e.clientY);
       if (entity && !this.plus.contains(e.target as Node)) this.rename(entity);

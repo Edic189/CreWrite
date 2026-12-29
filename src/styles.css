@@ -963,6 +963,15 @@ button {
 .menu-hint {
   color: var(--text-dim);
 }
+.menu-more {
+  display: flex;
+  margin-right: -4px;
+  color: var(--text-dim);
+}
+.menu-more svg {
+  width: 14px;
+  height: 14px;
+}
 /* What can be done to the selected text, above it. */
 .cm-selection-bar {
   display: flex;
@@ -2874,6 +2883,15 @@ summary.callout-title {
   z-index: 5;
   color: var(--accent);
   transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+.designer-menu-spot {
+  position: fixed;
+  width: 0;
+  height: 0;
+  padding: 0;
+  border: 0;
+  opacity: 0;
   pointer-events: none;
 }
 .designer-message {

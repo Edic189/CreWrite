@@ -83,6 +83,15 @@ test("a new diagram goes where the cursor is, with room around it", () => {
   assert.equal(other.text, `One\nTwo\n\n${block(source)}\n`);
 });
 
+test("a new diagram isn't taken for the same one above it", () => {
+  const source = "flowchart TD\n  A --> B";
+  const note = new Note(`${block(source)}\n\nTwo`, 5);
+  const place = new DiagramPlace(note, null);
+  place.write(source);
+  place.write("pie ¦");
+  assert.equal(note.text, `${block(source)}\n\n${block("pie ¦")}\n\nTwo`);
+});
+
 test("the code can't end its block, and what was around the source stays", () => {
   const note = new Note("~~~mermaid {.wide}\npie\n~~~\n");
   const place = note.place(1);

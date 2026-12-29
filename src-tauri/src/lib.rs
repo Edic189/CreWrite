@@ -15,6 +15,8 @@ mod index;
 mod markdown;
 mod math;
 #[cfg(target_os = "macos")]
+mod paste;
+#[cfg(target_os = "macos")]
 mod quit;
 mod relink;
 mod search;
@@ -93,6 +95,7 @@ pub fn run() {
             commands::git_discard,
             commands::close_acknowledged,
             commands::decline_quit,
+            commands::paste,
         ])
         .setup(|_app| {
             #[cfg(target_os = "macos")]

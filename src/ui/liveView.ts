@@ -17,6 +17,7 @@ import { displayFormulaOf, FormulaWidget } from "./liveFormulas.ts";
 import { imageOf, ImageWidget } from "./liveImages.ts";
 import { textStart } from "./noteSyntax.ts";
 import { drawProperty } from "./properties.ts";
+import { isMac, isMenuClick } from "./platform.ts";
 import { drawTable, type OpenTableMenu, tableCells } from "./tables.ts";
 
 export interface LiveOptions {
@@ -35,7 +36,6 @@ export interface LiveOptions {
 export const notesChanged = StateEffect.define<null>();
 
 const BULLETS = 3;
-const isMac = /Mac/.test(navigator.platform);
 
 /** The box of a task in place of `- [ ]`. */
 class TaskBox extends WidgetType {
@@ -425,7 +425,7 @@ export function drawNote(
 }
 
 /** The link or tag at a place, as it is written. */
-function linkAt(state: EditorState, at: number): Span | null {
+export function linkAt(state: EditorState, at: number): SyntaxNode | null {
   const isLink = /^(Link|WikiLink|Autolink|URL|Hashtag)$/;
   let found: SyntaxNode | null = null;
   // The outermost one: the address in "<https://…>" is a link too.
@@ -466,7 +466,7 @@ export function liveView(options: LiveOptions): Extension {
 
     press(event: MouseEvent, view: EditorView): void {
       this.pressed = null;
-      if (event.button !== 0 || (isMac && event.ctrlKey)) return; // it's for a menu
+      if (event.button !== 0 || isMenuClick(event)) return;
       this.hold(view);
       const target = event.target instanceof Element ? event.target.closest(".cm-link, .cm-tag") : null;
       const link = target && linkAt(view.state, view.posAtDOM(target));
@@ -510,7 +510,7 @@ export function liveView(options: LiveOptions): Extension {
       event.preventDefault();
       // The cursor stays where it was, and the link as it was.
       view.dispatch({ selection: pressed.selection });
-      if (!toFootnote(view, pressed.source)) onFollow(pressed.source);
+      followLink(view, pressed.source, onFollow);
       return true;
     }
   }
@@ -530,6 +530,11 @@ export function liveView(options: LiveOptions): Extension {
   // Below the colours of the syntax, or those would cut the boxes at the start of a line.
   if (options.showMarkup) return [cursorPlaces, Prec.low(plugin)];
   return [cursorPlaces, Prec.low(plugin), liveBlocks, tableCells, EditorView.editorAttributes.of({ class: "cm-drawn" })];
+}
+
+/** Go where a link or a tag leads. */
+export function followLink(view: EditorView, source: string, onFollow: (source: string) => void): void {
+  if (!toFootnote(view, source)) onFollow(source);
 }
 
 /** Go to the text of a footnote, if `source` is a link to one. */

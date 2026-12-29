@@ -311,6 +311,11 @@ export function closeAcknowledged(): Promise<void> {
   return invoke<void>("close_acknowledged");
 }
 
+/** Paste as ⌘V does. False where only the page itself can. */
+export function paste(): Promise<boolean> {
+  return invoke<boolean>("paste");
+}
+
 /** Tell macOS not to wait for the app to quit: the user has to decide first. */
 export function declineQuit(): Promise<void> {
   return invoke<void>("decline_quit");

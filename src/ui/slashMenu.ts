@@ -22,15 +22,15 @@ import {
 } from "./blocks.ts";
 import { textStart } from "./noteSyntax.ts";
 
-interface Entry {
+export interface Entry {
   label: string;
   /** How it's written. */
   detail?: string;
   /** Other words to find it by. */
   words?: string;
   change?: (state: EditorState) => TransactionSpec | null;
-  /** What to do after that. */
-  run?: (view: EditorView) => void;
+  /** What to do after that, if anything was changed, or instead. */
+  run?: (view: EditorView, isChanged: boolean) => void;
 }
 
 const kind = (label: string, to: LineKind, detail: string, words?: string): Entry => ({
@@ -54,8 +54,8 @@ const KINDS = [
   kind("Numbered list", "number", "1.", "ordered"),
   kind("Task", "task", "- [ ]", "todo checkbox"),
 ];
+const QUOTE = kind("Quote", "quote", ">");
 const BLOCKS = [
-  kind("Quote", "quote", ">"),
   block("Callout", CALLOUT, "> [!note]", "note box warning tip"),
   block("Table", TABLE),
   block("Code block", CODE, "```"),
@@ -65,14 +65,14 @@ const BLOCKS = [
 
 /** A diagram is put together on its own page, but for one in a quote. */
 const diagram = (design: () => void): Entry => {
-  const isInQuote = ({ doc, selection }: EditorState) => doc.lineAt(selection.main.head).text.includes(">");
+  const isInQuote = ({ doc, selection }: EditorState) => /^[\s>]*>[\s>]*$/.test(doc.lineAt(selection.main.head).text);
   return {
     label: "Diagram",
     detail: "```mermaid",
     words: "mermaid chart flowchart mindmap",
     change: (state) => (isInQuote(state) ? insertBlock(state, DIAGRAM) : null),
-    run: ({ state }) => {
-      if (state.doc.lineAt(state.selection.main.head).text.trim() === "") design();
+    run: (_view, isChanged) => {
+      if (!isChanged) design();
     },
   };
 };
@@ -89,18 +89,37 @@ function inline(pickImages: () => void): Entry[] {
 
 const PROPERTIES: Entry = { label: "Properties", detail: "---", words: "tags frontmatter", change: addProperties };
 
+/** What can be put in where the cursor is, or under what that is in: whole blocks, and what
+ * fits within a line if that is text. */
+export function insertEntries(state: EditorState, isText: boolean, pickImages: () => void, design: () => void): Entry[][] {
+  return [
+    [diagram(design), ...BLOCKS],
+    isText ? inline(pickImages) : [],
+    textStart(state.doc) === 0 ? [PROPERTIES] : [],
+  ];
+}
+
+/** Put it in. */
+export function insertEntry(view: EditorView, { change, run }: Entry): void {
+  const spec = change?.(view.state) ?? null;
+  // It may go right under a table, which isn't in its cells.
+  if (spec) view.dispatch({ ...spec, userEvent: "input.block", scrollIntoView: true, filter: false });
+  run?.(view, spec !== null);
+}
+
 /** Do what was chosen in place of the "/" and the letters after it, as one step. */
 function choose(view: EditorView, { change, run }: Entry, from: number, to: number): void {
   const { state } = view;
   const removed = state.update({ changes: { from, to }, selection: { anchor: from }, filter: false });
-  const changed = removed.state.update(change?.(removed.state) ?? {}, { filter: false });
+  const spec = change?.(removed.state) ?? null;
+  const changed = removed.state.update(spec ?? {}, { filter: false });
   view.dispatch({
     changes: removed.changes.compose(changed.changes),
     selection: changed.newSelection,
     userEvent: "input.block",
     scrollIntoView: true,
   });
-  run?.(view);
+  run?.(view, spec !== null);
 }
 
 /** Completion source for the menu. */
@@ -119,7 +138,7 @@ export function slashSource(pickImages: () => void, design: () => void) {
     const isEmpty = isAtStart && pos === line.to;
     const entries = [
       ...(isAtStart || isInItem ? KINDS : []),
-      ...(isEmpty ? [...BLOCKS, diagram(design)] : []),
+      ...(isEmpty ? [QUOTE, ...BLOCKS, diagram(design)] : []),
       ...inline(pickImages),
       ...(isEmpty && textStart(state.doc) === 0 ? [PROPERTIES] : []),
     ];

@@ -649,6 +649,18 @@ pub async fn decline_quit() -> AppResult<()> {
     Ok(())
 }
 
+/// Paste in the page, for a menu of the app. Returns false where only the page itself can.
+#[tauri::command]
+pub async fn paste(window: tauri::WebviewWindow) -> bool {
+    #[cfg(target_os = "macos")]
+    return crate::paste::paste(&window);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = window;
+        false
+    }
+}
+
 /// Whether the frontend has taken over a requested window close.
 #[derive(Default)]
 pub struct PendingClose {

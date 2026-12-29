@@ -11,8 +11,12 @@ import { calloutLook } from "./callouts";
 import { diagramError, drawDiagram, isLightTheme } from "./diagram";
 import { showFormula } from "./formula";
 import { findHeading } from "./headings";
+import { copyText } from "./clipboard";
+import { copyItem, selectedText } from "./contextMenu";
 import { editButton } from "./liveDiagrams";
 import { ascending, lineAt, type LinePlace, topOf } from "./lineMap";
+import type { MenuItem } from "./menu";
+import { copyMermaid } from "./mermaidImage";
 import { decodePart, showImage } from "./noteImage";
 
 export interface PreviewCallbacks {
@@ -33,26 +37,12 @@ export interface PreviewCallbacks {
   hasDiagram?: (line: number) => boolean;
 }
 
-/** Copy text to the clipboard, with a fallback for older webviews. */
-async function copyText(text: string): Promise<boolean> {
-  try {
-    await navigator.clipboard.writeText(text);
-    return true;
-  } catch {
-    try {
-      const ta = document.createElement("textarea");
-      ta.value = text;
-      ta.style.position = "fixed";
-      ta.style.opacity = "0";
-      document.body.appendChild(ta);
-      ta.select();
-      const ok = document.execCommand("copy");
-      ta.remove();
-      return ok;
-    } catch {
-      return false;
-    }
-  }
+/** What was right-clicked. */
+export interface Clicked {
+  /** What can be done with it. */
+  items: MenuItem[];
+  /** The line of the source (from 0) that it starts in, if that's known. */
+  line: number | null;
 }
 
 /** The text of a heading, with its formulas as they are written. */
@@ -261,6 +251,37 @@ export class Preview {
 
   // --- Click handling -----------------------------------------------------
 
+  /** What there is where `target` was right-clicked. */
+  clicked(target: Element): Clicked {
+    const items: MenuItem[] = selectedText(target) ? [copyItem()] : [];
+    const copy = (label: string, text: string) => items.push({ label, run: () => void copyText(text) });
+    const link = target.closest<HTMLElement>("a, span.tag");
+    if (link && this.bodyEl.contains(link)) {
+      const label = link.dataset.tag ? `Show notes with #${link.dataset.tag}` : "Open link";
+      items.push({ label, run: () => void this.followLink(link, this.path) });
+      const address = link.getAttribute("href") ?? "";
+      if (/^(https?|mailto):/i.test(address)) copy("Copy address", address);
+    }
+
+    const place = target.closest<HTMLElement>("[data-lines]");
+    const line = place ? parseInt(place.dataset.lines!, 10) : null;
+    const { onDesign, hasDiagram } = this.cb;
+    const diagram = target.closest<HTMLElement>(".mermaid-rendered")?.dataset.source;
+    if (diagram !== undefined) {
+      if (onDesign && line !== null && hasDiagram?.(line)) items.push({ label: "Edit diagram…", run: () => onDesign(line) });
+      copy("Copy code", diagram);
+      items.push({
+        label: "Copy picture",
+        run: () => void copyMermaid(diagram).catch((error) => console.error("[preview] copy", error)),
+      });
+    }
+    const code = target.closest(".code-block")?.querySelector("pre")?.textContent;
+    if (code) copy("Copy code", code);
+    const formula = target.closest<HTMLElement>(".math")?.dataset.source;
+    if (formula) copy("Copy formula", formula);
+    return { items, line };
+  }
+
   /** Do what a click on the first link or tag in `html` would, in the note at `path`. */
   follow(html: string, path: string): void {
     const template = document.createElement("template");
@@ -320,6 +341,7 @@ export class Preview {
       const figure = document.createElement("div");
       figure.className = "mermaid-rendered";
       if (host.dataset.lines) figure.dataset.lines = host.dataset.lines;
+      figure.dataset.source = code.textContent ?? "";
       try {
         figure.innerHTML = await drawDiagram(code.textContent ?? "", isLightTheme());
         host.replaceWith(figure);

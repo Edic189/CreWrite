@@ -276,7 +276,7 @@ function keepInCells(tr: Transaction): Transaction | TransactionSpec[] {
 }
 
 /** Where in the text of a cell the pointer is. Null when it isn't over one. */
-function posInCell(view: EditorView, { target, clientX, clientY }: MouseEvent): number | null {
+export function posInCell(view: EditorView, { target, clientX, clientY }: MouseEvent): number | null {
   const drawn = target instanceof Element ? target.closest(".cm-cell") : null;
   if (!drawn || !view.contentDOM.contains(drawn)) return null;
   // What is between the cells has no width, so the place alone doesn't say which it is.

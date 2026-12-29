@@ -75,6 +75,8 @@ export interface Supply {
   preview: (spot: Spot) => Preview;
   /** Without a place it goes to what is chosen. */
   put: (spot: Spot | null) => void;
+  /** It goes with a part of the diagram, so an empty place says nothing. */
+  needsPart?: boolean;
 }
 
 /** What a craft can use of the page. */

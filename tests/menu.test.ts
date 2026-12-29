@@ -51,6 +51,43 @@ test("closes without choosing", () => {
   assert.deepEqual(chosen, []);
 });
 
+test("a row can open more of them", () => {
+  const chosen: string[] = [];
+  const item = (label: string) => ({ label, run: () => chosen.push(label) });
+  const open = () => openMenu({ x: 10, y: 10 }, [item("Paste"), { label: "Insert", items: [item("Diagram"), { label: "More", items: [item("Table")] }] }]);
+  const count = () => fakeDocument.body.children.length;
+
+  open();
+  ["ArrowDown", "ArrowRight"].forEach(press); // nothing to open there
+  assert.equal(count(), 1);
+  ["ArrowDown", "ArrowRight"].forEach(press);
+  assert.equal(count(), 2);
+  press("ArrowLeft");
+  assert.equal(count(), 1);
+  ["Enter", "Enter"].forEach(press);
+  assert.deepEqual([chosen, isOpen()], [["Diagram"], false]);
+
+  open();
+  ["ArrowUp", "ArrowRight", "ArrowDown", "ArrowRight"].forEach(press);
+  assert.equal(count(), 3);
+  press("ArrowLeft");
+  press("ArrowUp");
+  press("Enter");
+  assert.deepEqual([chosen, isOpen()], [["Diagram", "Diagram"], false]);
+
+  open();
+  byText("Insert")!.click();
+  assert.equal(count(), 2);
+  byText("Diagram")!.fire("pointerdown"); // it is a part of the menu
+  byText("Diagram")!.click();
+  assert.deepEqual([chosen.length, isOpen()], [3, false]);
+
+  open();
+  byText("Insert")!.click();
+  fakeDocument.fire("pointerdown");
+  assert.ok(!isOpen());
+});
+
 test("a second click on its button closes it", () => {
   const button = newElement();
   open(button);

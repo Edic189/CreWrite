@@ -11,7 +11,9 @@ import { make, segments, settingRow, switchControl } from "./controls.ts";
 import { arrange, COLD, COOLING, step } from "./graphLayout.ts";
 import { around, type Camera, fit, type GraphNote, graphNotes, type Link, linksAmong, TakenPlaces } from "./graphModel.ts";
 import { iconSvg } from "./icons.ts";
+import { openMenu } from "./menu.ts";
 import { noteMatcher } from "./noteMatch.ts";
+import { isMenuClick } from "./platform.ts";
 import { sideRow } from "./tree.ts";
 import { View } from "./view.ts";
 
@@ -40,6 +42,8 @@ type Place = { x: number; y: number };
 
 export interface GraphCallbacks {
   onOpenNote: (path: string) => void;
+  /** Show only what is around this note. */
+  onShowNear: (path: string) => void;
 }
 
 export class GraphView {
@@ -113,10 +117,7 @@ export class GraphView {
       "div",
       "graph-controls",
       button("minus", "Zoom out", () => zoom(1 / 1.3)),
-      button("fit", "Show everything", () => {
-        this.isFitting = true;
-        this.start();
-      }),
+      button("fit", "Show everything", () => this.showAll()),
       button("plus", "Zoom in", () => zoom(1.3)),
     );
     this.view.main.append(this.canvas, this.status, controls);
@@ -150,6 +151,24 @@ export class GraphView {
     this.renderScope();
     this.renderLists();
     this.choose(true);
+  }
+
+  private openMenu(note: GraphNote | null, at: { x: number; y: number }): void {
+    if (!note) {
+      openMenu(at, [{ label: "Show everything", run: () => this.showAll() }]);
+      return;
+    }
+    const isNear = this.steps > 0 && note === this.open_;
+    openMenu(at, [
+      { label: "Open", run: () => this.openNote(note) },
+      ...(isNear || !note.linked.size ? [] : [{ label: "Show what is around it", run: () => this.cb.onShowNear(note.path) }]),
+    ]);
+  }
+
+  /** Have all of it in the window. */
+  private showAll(): void {
+    this.isFitting = true;
+    this.start();
   }
 
   private stop(): void {
@@ -528,7 +547,7 @@ export class GraphView {
     };
 
     canvas.addEventListener("pointerdown", (e) => {
-      if (e.button !== 0) return;
+      if (e.button !== 0 || isMenuClick(e)) return;
       canvas.setPointerCapture(e.pointerId);
       const { x, y } = place(e);
       held = { note: this.noteAt(x, y), x, y, hasMoved: false };
@@ -564,6 +583,11 @@ export class GraphView {
       showCursor();
       if (isClick && note && !hasMoved) this.openNote(note);
     };
+    canvas.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      const { x, y } = place(e);
+      this.openMenu(this.noteAt(x, y), { x: e.clientX, y: e.clientY });
+    });
     canvas.addEventListener("pointerup", () => release(true));
     canvas.addEventListener("pointercancel", () => release(false));
     canvas.addEventListener("pointerleave", () => {
