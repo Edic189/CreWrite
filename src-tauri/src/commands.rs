@@ -430,6 +430,16 @@ pub async fn close_acknowledged(pending: State<'_, PendingClose>) -> AppResult<(
     Ok(())
 }
 
+/// The open note can't be saved, so the user is being asked what to do. macOS
+/// must not wait for that: it would hold up logging out, and in the end the
+/// window closes by itself if they choose to leave.
+#[tauri::command]
+pub async fn decline_quit() -> AppResult<()> {
+    #[cfg(target_os = "macos")]
+    crate::quit::answer(false);
+    Ok(())
+}
+
 /// Whether the frontend has taken over a requested window close.
 #[derive(Default)]
 pub struct PendingClose {

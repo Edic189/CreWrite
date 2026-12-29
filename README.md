@@ -119,7 +119,7 @@ takes the opposite stance:
 ### Export & compile
 - **Built-in export to DOCX and PDF** — fully compiled into the app, **no Pandoc or
   any external tool required**. DOCX is generated with [`docx-rs`] and PDF with
-  [`genpdf`] (fonts embedded).
+  [`genpdf`] (only the fonts a note uses are embedded).
 - **Formatting carries over** — headings, bold/italic, nested lists, blockquotes, code
   blocks, real **tables** (bordered, with a bold header), **task-list checkboxes**
   (☐ / ☑), and emoji. In Word, headings, lists and links are Word's own; in PDF, a
@@ -252,6 +252,7 @@ CreWrite/
         ├── export/          # Markdown → DOCX / PDF
         ├── compile.rs       # Concatenate a folder into one file
         ├── config.rs        # Settings + recent vaults (config.json)
+        ├── quit.rs          # Saves the open note before macOS quits the app
         └── watcher.rs       # Filesystem change events
 ```
 

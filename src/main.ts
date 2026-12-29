@@ -1519,24 +1519,29 @@ document.addEventListener("visibilitychange", () => {
 });
 window.addEventListener("beforeunload", () => void session.save());
 
-// The reliable quit path (⌘Q and the window's close button): Rust defers the
-// close and emits this; we save, then close for real via destroy(). If the note
-// can't be saved, leaveNote() asks, and the user can stay.
-let closing = false;
+// The reliable quit path (⌘Q, the Dock, logging out, the close button): Rust
+// defers the close and emits this; we save, then close for real via destroy().
+// If the note can't be saved, leaveNote() asks, and the user can stay.
+let closing: "no" | "saving" | "asking" = "no";
 void api.onBeforeClose(async () => {
   void api.closeAcknowledged();
-  if (closing) return; // already saving or asking
-  closing = true;
+  if (closing === "asking") void api.declineQuit();
+  if (closing !== "no") return;
+  closing = "saving";
   try {
     let safe = true; // an unexpected failure must not trap the user in the app
     try {
+      if (!(await session.leave())) {
+        closing = "asking";
+        void api.declineQuit();
+      }
       safe = await leaveNote();
     } catch (err) {
       console.error("[beforeClose]", err);
     }
     if (safe) await getCurrentWindow().destroy();
   } finally {
-    closing = false;
+    closing = "no";
   }
 });
 

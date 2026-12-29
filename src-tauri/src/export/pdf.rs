@@ -4,7 +4,8 @@
 //! line (a long URL), and can't mix pictures into text. So text is laid out here
 //! by [`Text`]; `genpdf` does pages and tables.
 
-use std::collections::HashMap;
+use std::cell::{OnceCell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use genpdf::elements::{FrameCellDecorator, LinearLayout, TableLayout};
@@ -13,6 +14,7 @@ use genpdf::render::Area;
 use genpdf::style::{Color, Style};
 use genpdf::{Context, Element, Margins, Position, RenderResult, Scale, Size};
 use image::{DynamicImage, GenericImageView};
+use printpdf::BuiltinFont;
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::blocks::{Block, Row, Span};
@@ -31,17 +33,19 @@ const GLYPH_HEIGHT: f64 = 1.25;
 const GLYPH_BELOW_BASELINE: f64 = 0.25;
 
 pub fn render(blocks: &[Block], images: &Images) -> AppResult<Vec<u8>> {
-    let mut doc = genpdf::Document::new(font_family()?);
+    let writer = Writer::new(decode_all(&images.glyphs), decode_all(&images.diagrams))?;
+    let layout = writer.layout(blocks, false, false)?;
+
+    let used = writer.used.borrow();
+    let mut doc = genpdf::Document::new(font_family(|face| used.contains(&face))?);
+    if used.contains(&Face::Code) {
+        let _ = writer.code_font.set(doc.add_font_family(code_font_family(true)?));
+    }
     doc.set_minimal_conformance();
     let mut deco = genpdf::SimplePageDecorator::new();
     deco.set_margins(18);
     doc.set_page_decorator(deco);
-
-    let writer = Writer {
-        glyphs: decode_all(&images.glyphs),
-        diagrams: decode_all(&images.diagrams),
-    };
-    doc.push(writer.layout(blocks, false, false)?);
+    doc.push(layout);
 
     let mut buf = Vec::new();
     doc.render(&mut buf)
@@ -49,16 +53,49 @@ pub fn render(blocks: &[Block], images: &Images) -> AppResult<Vec<u8>> {
     Ok(buf)
 }
 
-fn font_family() -> AppResult<FontFamily<FontData>> {
-    let load = |bytes: &'static [u8]| -> AppResult<FontData> {
-        FontData::new(bytes.to_vec(), None)
-            .map_err(|e| AppError::Export(format!("font load failed: {e}")))
+/// One of the embedded fonts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Face {
+    Regular,
+    Bold,
+    Italic,
+    BoldItalic,
+    Code,
+}
+
+/// Load a font. `embed`: put it in the PDF. The library adds every font it knows
+/// to the file, at 350 KB each, so one that isn't used gets the name of a font
+/// that PDF readers have themselves.
+fn load_font(face: Face, embed: bool) -> AppResult<FontData> {
+    let bytes: &[u8] = match face {
+        Face::Regular => include_bytes!("../../assets/fonts/DejaVuSans.ttf"),
+        Face::Bold => include_bytes!("../../assets/fonts/DejaVuSans-Bold.ttf"),
+        Face::Italic => include_bytes!("../../assets/fonts/DejaVuSans-Oblique.ttf"),
+        Face::BoldItalic => include_bytes!("../../assets/fonts/DejaVuSans-BoldOblique.ttf"),
+        Face::Code => include_bytes!("../../assets/fonts/DejaVuSansMono.ttf"),
     };
+    FontData::new(bytes.to_vec(), (!embed).then_some(BuiltinFont::Helvetica))
+        .map_err(|e| AppError::Export(format!("font load failed: {e}")))
+}
+
+/// The fonts for text. The regular one is always embedded.
+fn font_family(used: impl Fn(Face) -> bool) -> AppResult<FontFamily<FontData>> {
     Ok(FontFamily {
-        regular: load(include_bytes!("../../assets/fonts/DejaVuSans.ttf"))?,
-        bold: load(include_bytes!("../../assets/fonts/DejaVuSans-Bold.ttf"))?,
-        italic: load(include_bytes!("../../assets/fonts/DejaVuSans-Oblique.ttf"))?,
-        bold_italic: load(include_bytes!("../../assets/fonts/DejaVuSans-BoldOblique.ttf"))?,
+        regular: load_font(Face::Regular, true)?,
+        bold: load_font(Face::Bold, used(Face::Bold))?,
+        italic: load_font(Face::Italic, used(Face::Italic))?,
+        bold_italic: load_font(Face::BoldItalic, used(Face::BoldItalic))?,
+    })
+}
+
+/// The font for code. It has only the regular form.
+fn code_font_family(embed: bool) -> AppResult<FontFamily<FontData>> {
+    let unused = load_font(Face::Code, false)?;
+    Ok(FontFamily {
+        regular: load_font(Face::Code, embed)?,
+        bold: unused.clone(),
+        italic: unused.clone(),
+        bold_italic: unused,
     })
 }
 
@@ -87,7 +124,7 @@ pub struct GlyphScanner {
 
 impl GlyphScanner {
     pub fn new() -> AppResult<Self> {
-        Ok(Self { fonts: FontCache::new(font_family()?) })
+        Ok(Self { fonts: FontCache::new(font_family(|_| false)?) })
     }
 
     pub fn missing<'a>(&'a self, text: &'a str) -> impl Iterator<Item = &'a str> {
@@ -123,25 +160,47 @@ fn needs_picture(fonts: &FontCache, grapheme: &str) -> bool {
 
 #[derive(Clone, Copy, PartialEq)]
 struct Look {
-    bold: bool,
-    italic: bool,
+    face: Face,
     strike: bool,
     color: Option<(u8, u8, u8)>,
 }
 
-impl Look {
-    fn style(&self, size: u8) -> Style {
+/// The code font as it is known to the document, which it is added to only after
+/// the text for it is ready.
+type CodeFont = Rc<OnceCell<FontFamily<Font>>>;
+
+/// The fonts, for measuring and writing text.
+struct Fonts<'a> {
+    cache: &'a FontCache,
+    code: Option<FontFamily<Font>>,
+}
+
+impl Fonts<'_> {
+    fn style(&self, look: Look, size: u8) -> Style {
         let mut style = Style::new().with_font_size(size);
-        if self.bold {
-            style.set_bold();
+        match look.face {
+            Face::Regular => {}
+            Face::Bold => style.set_bold(),
+            Face::Italic => style.set_italic(),
+            Face::BoldItalic => {
+                style.set_bold();
+                style.set_italic();
+            }
+            Face::Code => {
+                if let Some(code) = self.code {
+                    style.set_font_family(code);
+                }
+            }
         }
-        if self.italic {
-            style.set_italic();
-        }
-        if let Some((r, g, b)) = self.color {
+        if let Some((r, g, b)) = look.color {
             style.set_color(Color::Rgb(r, g, b));
         }
         style
+    }
+
+    /// Width of `text`, in mm.
+    fn width(&self, text: &str, look: Look, size: u8) -> f64 {
+        f64::from(self.style(look, size).str_width(self.cache, text))
     }
 }
 
@@ -170,6 +229,7 @@ struct Text {
     lines: Option<std::vec::IntoIter<Line>>,
     next: Option<Line>,
     size: u8,
+    code_font: CodeFont,
     /// Space before and after, in mm.
     above: f64,
     below: f64,
@@ -182,7 +242,7 @@ impl Element for Text {
         area: Area<'_>,
         _style: Style,
     ) -> Result<RenderResult, genpdf::error::Error> {
-        let fonts = &context.font_cache;
+        let fonts = &Fonts { cache: &context.font_cache, code: self.code_font.get().copied() };
         if self.lines.is_none() {
             let words = std::mem::take(&mut self.words);
             let mut lines = wrap(fonts, words, self.size, f64::from(area.size().width)).into_iter();
@@ -190,7 +250,7 @@ impl Element for Text {
             self.lines = Some(lines);
         }
 
-        let regular = fonts.default_font_family().regular;
+        let regular = context.font_cache.default_font_family().regular;
         let glyph_height = f64::from(regular.glyph_height(self.size));
         let line_height = f64::from(regular.get_line_height(self.size)) * LINE_SPACING;
         let height = f64::from(area.size().height);
@@ -218,7 +278,7 @@ impl Element for Text {
 }
 
 fn draw_line(
-    fonts: &FontCache,
+    fonts: &Fonts<'_>,
     area: &Area<'_>,
     line: Line,
     y: f64,
@@ -245,10 +305,10 @@ fn draw_line(
     for (x, piece) in runs {
         match piece {
             Piece::Text(text, look) => {
-                let style = look.style(size);
-                area.print_str(fonts, Position::new(x, y), style, &text)?;
+                let style = fonts.style(look, size);
+                area.print_str(fonts.cache, Position::new(x, y), style, &text)?;
                 if look.strike {
-                    let end = x + f64::from(style.str_width(fonts, text.trim_end()));
+                    let end = x + fonts.width(text.trim_end(), look, size);
                     let middle = baseline - 0.28 * em;
                     area.draw_line(vec![Position::new(x, middle), Position::new(end, middle)], style);
                 }
@@ -266,9 +326,9 @@ fn draw_line(
 /// Break `words` into lines at most `width` mm wide. A word that doesn't fit on a
 /// line of its own is broken wherever the line ends. There is always a line, so
 /// an empty paragraph takes up space.
-fn wrap(fonts: &FontCache, words: Vec<Word>, size: u8, width: f64) -> Vec<Line> {
+fn wrap(fonts: &Fonts<'_>, words: Vec<Word>, size: u8, width: f64) -> Vec<Line> {
     let piece_width = |piece: &Piece| match piece {
-        Piece::Text(text, look) => f64::from(look.style(size).str_width(fonts, text)),
+        Piece::Text(text, look) => fonts.width(text, *look, size),
         Piece::Picture(picture) => {
             GLYPH_HEIGHT * f64::from(size) * MM_PER_POINT * f64::from(picture.width())
                 / f64::from(picture.height())
@@ -284,7 +344,7 @@ fn wrap(fonts: &FontCache, words: Vec<Word>, size: u8, width: f64) -> Vec<Line> 
         let spaces = match word.pieces.last() {
             Some(Piece::Text(text, look)) => {
                 let trailing = &text[text.trim_end_matches(' ').len()..];
-                f64::from(look.style(size).str_width(fonts, trailing))
+                fonts.width(trailing, *look, size)
             }
             _ => 0.0,
         };
@@ -332,7 +392,7 @@ fn wrap(fonts: &FontCache, words: Vec<Word>, size: u8, width: f64) -> Vec<Line> 
 
 /// Collects styled text into [`Word`]s.
 struct WordBuilder<'a> {
-    pictures: &'a Pictures,
+    writer: &'a Writer,
     words: Vec<Word>,
     /// The last word has its trailing space: what follows starts a new one.
     ended: bool,
@@ -347,7 +407,11 @@ impl WordBuilder<'_> {
         self.words.last_mut().expect("just added")
     }
 
-    fn append(&mut self, text: &str, look: Look) {
+    fn append(&mut self, text: &str, mut look: Look) {
+        if look.face == Face::Code && !self.writer.can_show_as_code(text) {
+            look.face = Face::Regular;
+        }
+        self.writer.used.borrow_mut().insert(look.face);
         let word = self.word();
         match word.pieces.last_mut() {
             Some(Piece::Text(last, last_look)) if *last_look == look => last.push_str(text),
@@ -369,7 +433,7 @@ impl WordBuilder<'_> {
                     self.ended = true;
                 }
                 _ => {
-                    if let Some(picture) = self.pictures.get(grapheme) {
+                    if let Some(picture) = self.writer.glyphs.get(grapheme) {
                         // Lines may break around pictures: Chinese has no spaces.
                         let picture = picture.clone();
                         self.word().pieces.push(Piece::Picture(picture));
@@ -391,16 +455,41 @@ impl WordBuilder<'_> {
 struct Writer {
     glyphs: Pictures,
     diagrams: Pictures,
+    /// The fonts that the text so far needs.
+    used: RefCell<HashSet<Face>>,
+    code_font: CodeFont,
+    /// Only to look up which characters the code font has.
+    code_glyphs: FontCache,
 }
 
 impl Writer {
+    fn new(glyphs: Pictures, diagrams: Pictures) -> AppResult<Self> {
+        Ok(Self {
+            glyphs,
+            diagrams,
+            used: RefCell::default(),
+            code_font: CodeFont::default(),
+            code_glyphs: FontCache::new(code_font_family(false)?),
+        })
+    }
+
+    fn can_show_as_code(&self, text: &str) -> bool {
+        let font = self.code_glyphs.default_font_family().regular;
+        text.is_ascii() || text.chars().all(|c| has_glyph(&self.code_glyphs, font, c))
+    }
+
     fn text(&self, spans: &[Span], size: u8, heading: bool, quote: bool) -> Text {
         let mut words =
-            WordBuilder { pictures: &self.glyphs, words: Vec::new(), ended: false };
+            WordBuilder { writer: self, words: Vec::new(), ended: false };
         for (i, span) in spans.iter().enumerate() {
             let look = Look {
-                bold: span.bold || heading,
-                italic: span.italic || quote,
+                face: match (span.bold || heading, span.italic || quote) {
+                    _ if span.code => Face::Code,
+                    (true, true) => Face::BoldItalic,
+                    (true, false) => Face::Bold,
+                    (false, true) => Face::Italic,
+                    (false, false) => Face::Regular,
+                },
                 strike: span.strike,
                 color: match (&span.link, span.code) {
                     (Some(_), _) => Some(LINK_BLUE),
@@ -424,7 +513,15 @@ impl Writer {
                 words.push(&format!(" ({address})"), Look { color: Some(GREY), ..look });
             }
         }
-        Text { words: words.words, lines: None, next: None, size, above: 0.0, below: 0.0 }
+        Text {
+            words: words.words,
+            lines: None,
+            next: None,
+            size,
+            code_font: self.code_font.clone(),
+            above: 0.0,
+            below: 0.0,
+        }
     }
 
     /// `inner` is for blocks within a list or quote, which are set closer.
@@ -657,23 +754,19 @@ impl Element for Picture {
 mod tests {
     use super::*;
 
-    fn fonts() -> FontCache {
-        FontCache::new(font_family().unwrap())
-    }
-
     /// Lines of text as laid out `width` mm wide; pictures show as "@".
     fn lines(spans: &[Span], width: f64) -> Vec<String> {
         let glyph = DynamicImage::new_rgb8(10, 10);
-        let writer = Writer {
-            glyphs: [("🎉".to_string(), Rc::new(glyph))].into(),
-            diagrams: Pictures::new(),
-        };
+        let glyphs = [("🎉".to_string(), Rc::new(glyph))].into();
+        let writer = Writer::new(glyphs, Pictures::new()).unwrap();
         let words = writer.text(spans, BODY_SIZE, false, false).words;
-        let fonts = fonts();
+        let mut cache = FontCache::new(font_family(|_| false).unwrap());
+        let code = cache.add_font_family(code_font_family(false).unwrap());
+        let fonts = Fonts { cache: &cache, code: Some(code) };
         let out = wrap(&fonts, words, BODY_SIZE, width);
         for line in &out {
             if let Some((x, Piece::Text(text, look))) = line.last() {
-                let end = x + f64::from(look.style(BODY_SIZE).str_width(&fonts, text.trim_end()));
+                let end = x + fonts.width(text.trim_end(), *look, BODY_SIZE);
                 // Even the narrowest column gets a character per line.
                 assert!(end <= width + 0.001 || line.len() <= 2 && text.trim_end().len() <= 1);
             }
@@ -739,13 +832,59 @@ mod tests {
                 Ok(result)
             }
         }
-        let writer = Writer { glyphs: Pictures::new(), diagrams: Pictures::new() };
+        let writer = Writer::new(Pictures::new(), Pictures::new()).unwrap();
         let mut inner = LinearLayout::vertical();
         inner.push(Text { below: 1.5, ..writer.text(&[span("item")], BODY_SIZE, false, false) });
         let mark = Some(writer.text(&[span("•")], BODY_SIZE, false, false));
-        let mut doc = genpdf::Document::new(font_family().unwrap());
+        let mut doc = genpdf::Document::new(font_family(|_| true).unwrap());
         doc.push(PageEnd(Indented { inner, left: 6.0, bar: false, mark }));
         doc.render(&mut Vec::new()).unwrap();
+    }
+
+    #[test]
+    fn only_the_fonts_in_use_are_in_the_file() {
+        let fonts_in = |md: &str| {
+            let blocks = crate::export::blocks::to_blocks(md);
+            let pdf = render(&blocks, &Images::default()).unwrap();
+            // Fonts are named in the file even when they aren't in it.
+            pdf.windows(9).filter(|w| w == b"FontFile2").count()
+        };
+        assert_eq!(fonts_in("obično"), 1);
+        assert_eq!(fonts_in("`kod` ovdje"), 2);
+        assert_eq!(fonts_in("# Naslov\n\ntekst"), 2);
+        assert_eq!(fonts_in("# *N*\n\n**b** *i* `k`\n\n| a |\n|---|\n| b |"), 5);
+    }
+
+    #[test]
+    fn code_lines_up_in_columns() {
+        let writer = Writer::new(Pictures::new(), Pictures::new()).unwrap();
+        let code = |text: &str| Span { code: true, ..span(text) };
+        let mut cache = FontCache::new(font_family(|_| false).unwrap());
+        let family = cache.add_font_family(code_font_family(false).unwrap());
+        let fonts = Fonts { cache: &cache, code: Some(family) };
+        let width = |text: &str| {
+            let words = writer.text(&[code(text)], CODE_SIZE, false, false).words;
+            let pieces = words.iter().flat_map(|word| &word.pieces);
+            pieces.map(|piece| match piece {
+                Piece::Text(text, look) => fonts.width(text, *look, CODE_SIZE),
+                Piece::Picture(_) => 0.0,
+            }).sum::<f64>()
+        };
+        assert!((width("iiii  |") - width("WWčž  |")).abs() < 0.001);
+        assert!((width("├── a.rs") - width("│   mmmm")).abs() < 0.001);
+        // What only the text font has is written in that one.
+        let words = writer.text(&[code("a א")], CODE_SIZE, false, false).words;
+        let faces: Vec<Face> = words
+            .iter()
+            .flat_map(|word| &word.pieces)
+            .filter_map(|piece| match piece {
+                Piece::Text(_, look) => Some(look.face),
+                Piece::Picture(_) => None,
+            })
+            .collect();
+        assert_eq!(faces, [Face::Code, Face::Regular]);
+        // 80 characters fit next to the margin of a code block.
+        assert!(width(&"x".repeat(80)) <= 210.0 - 2.0 * 18.0 - 4.0 + 0.5);
     }
 
     #[test]

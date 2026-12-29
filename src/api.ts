@@ -227,3 +227,8 @@ export function onBeforeClose(handler: () => void | Promise<void>): Promise<Unli
 export function closeAcknowledged(): Promise<void> {
   return invoke<void>("close_acknowledged");
 }
+
+/** Tell macOS not to wait for the app to quit: the user has to decide first. */
+export function declineQuit(): Promise<void> {
+  return invoke<void>("decline_quit");
+}

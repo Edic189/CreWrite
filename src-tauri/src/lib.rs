@@ -11,6 +11,8 @@ mod export;
 mod git;
 mod index;
 mod markdown;
+#[cfg(target_os = "macos")]
+mod quit;
 mod state;
 mod vault;
 mod watcher;
@@ -21,46 +23,13 @@ use commands::PendingClose;
 use state::AppState;
 use tauri::{Emitter, Manager};
 
-/// The default macOS menu, except that Quit (⌘Q) closes the window like the red
-/// button does. The system's own Quit ends the process on the spot, without
-/// giving the frontend a chance to save the open note.
-#[cfg(target_os = "macos")]
-fn macos_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
-    use tauri::menu::{Menu, MenuItem};
-
-    let menu = Menu::default(app)?;
-    if let Some(app_menu) = menu.items()?.first().and_then(|item| item.as_submenu()) {
-        // Quit is the last item of the app menu.
-        if let Some(last) = app_menu.items()?.len().checked_sub(1) {
-            app_menu.remove_at(last)?;
-        }
-        let title = format!("Quit {}", app.package_info().name);
-        app_menu.append(&MenuItem::with_id(app, QUIT_ID, title, true, Some("Cmd+Q"))?)?;
-    }
-    Ok(menu)
-}
-
-#[cfg(target_os = "macos")]
-const QUIT_ID: &str = "save-and-quit";
-
 /// Build and run the Tauri application.
 ///
 /// # Panics
 /// Panics only on unrecoverable startup failure (e.g. a malformed
 /// `tauri.conf.json`), which is a developer error rather than runtime state.
 pub fn run() {
-    let builder = tauri::Builder::default();
-
-    #[cfg(target_os = "macos")]
-    let builder = builder.menu(macos_menu).on_menu_event(|app, event| {
-        if event.id() == QUIT_ID {
-            for window in app.webview_windows().values() {
-                let _ = window.close(); // the app exits with its last window
-            }
-        }
-    });
-
-    builder
+    tauri::Builder::default()
         // Native dialogs (folder picker for vault selection).
         .plugin(tauri_plugin_dialog::init())
         // Open external links (http/mailto) in the system browser.
@@ -100,7 +69,15 @@ pub fn run() {
             commands::git_new_files,
             commands::git_discard,
             commands::close_acknowledged,
+            commands::decline_quit,
         ])
+        .setup(|_app| {
+            #[cfg(target_os = "macos")]
+            if !quit::install(_app.handle()) {
+                eprintln!("[crewrite] macOS won't wait for a save before quitting");
+            }
+            Ok(())
+        })
         // Save-before-quit: don't let the window close until the frontend has
         // flushed any pending (debounced) edit. We prevent the close, ask the
         // frontend to save, and it then calls `destroy()` to close for real.
@@ -121,6 +98,12 @@ pub fn run() {
                 });
             }
         })
-        .run(tauri::generate_context!())
-        .expect("error while running CreWrite");
+        .build(tauri::generate_context!())
+        .expect("error while running CreWrite")
+        .run(|_app, _event| {
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::ExitRequested { .. } = _event {
+                quit::answer(true); // the last window has closed
+            }
+        });
 }

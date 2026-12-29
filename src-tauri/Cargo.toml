@@ -29,6 +29,7 @@ trash = "5"
 # Built-in export (compiled in — no external tools): Markdown → DOCX / PDF.
 docx-rs = "0.4"
 genpdf = { version = "0.2", features = ["images"] }
+printpdf = "0.3" # the version genpdf uses
 # Embed rasterized Mermaid diagrams (PNGs produced in the webview) into exports.
 # Pinned to genpdf's `image` version so `Image::from_dynamic_image` types match.
 image = "0.23"
@@ -45,6 +46,13 @@ icu_normalizer = { version = "2", default-features = false, features = ["compile
 # In-app vault versioning. Vendored libgit2 (compiled in — no system `git`
 # needed); local-only, so ssh/https/openssl features are disabled.
 git2 = { version = "0.19", default-features = false, features = ["vendored-libgit2"] }
+
+# Saving before macOS quits the app (all of these are already part of Tauri).
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFRunLoop", "block2"] }
+block2 = "0.6"
 
 [features]
 # Default keeps a small footprint; add e.g. devtools in dev profiles as needed.
