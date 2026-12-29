@@ -7,6 +7,8 @@ interface MenuAction {
   /** Shown at the end of the row, like a keyboard shortcut. */
   hint?: string;
   danger?: boolean;
+  /** One of several that can be on. */
+  isOn?: boolean;
   run: () => void;
 }
 
@@ -111,7 +113,8 @@ export function openMenu(anchor: Anchor, items: MenuItem[]): void {
 
   const draw = (items: MenuItem[], depth: number): Level => {
     const level: Level = { box: document.createElement("div"), rows: [], selected: -1 };
-    level.box.className = "menu";
+    const hasChecks = items.some((item) => typeof item === "object" && "isOn" in item && item.isOn !== undefined);
+    level.box.className = hasChecks ? "menu menu-checks" : "menu";
     level.box.setAttribute("role", "menu");
     level.box.addEventListener("mousedown", (e) => e.preventDefault()); // the cursor stays in the text
     for (const item of items) {
@@ -129,6 +132,11 @@ export function openMenu(anchor: Anchor, items: MenuItem[]): void {
       const isSubmenu = "items" in item;
       row.className = !isSubmenu && item.danger ? "menu-item danger" : "menu-item";
       row.setAttribute("role", "menuitem");
+      if (!isSubmenu && item.isOn !== undefined) {
+        row.classList.add("menu-check");
+        row.setAttribute("role", "menuitemcheckbox");
+        row.setAttribute("aria-checked", String(item.isOn));
+      }
       const label = document.createElement("span");
       label.textContent = item.label;
       row.append(label);

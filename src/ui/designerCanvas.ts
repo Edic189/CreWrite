@@ -10,7 +10,7 @@ import { isMenuClick } from "./platform.ts";
 /** What the canvas asks of the kind of diagram that is on it. */
 type Drawn = Pick<
   Craft<never>,
-  "partsOf" | "textOf" | "plusAt" | "plusTitle" | "addTo" | "drag" | "drop" | "join" | "write" | "neighbour"
+  "partsOf" | "textOf" | "plusAt" | "plusTitle" | "addTo" | "drag" | "drop" | "join" | "write" | "rename" | "neighbour"
 >;
 
 /** Something was clicked: only it is chosen now, or, with `more`, it too. */
@@ -321,6 +321,10 @@ export class DesignerCanvas {
   rename(entity: Entity, start?: string): void {
     this.endRename(true);
     const { craft } = this;
+    if (craft?.rename) {
+      craft.rename(entity, start);
+      return;
+    }
     if (!craft || !this.parts.has(entity)) return;
     const text = craft.textOf(entity);
     const box = make("textarea", "designer-field");

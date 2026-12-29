@@ -1,8 +1,11 @@
 // Mermaid diagrams as SVG. Mermaid is large, so it is loaded with the first of them.
 
-import type { MermaidConfig } from "mermaid";
+import type { Mermaid, MermaidConfig } from "mermaid";
 
+import { axisFor, type GanttModel, keptModel } from "./diagramModels.ts";
 import { THEMES } from "./settingsList.ts";
+
+const GANTT_WIDTH = 800;
 
 let count = 0;
 let last: Promise<unknown> = Promise.resolve();
@@ -13,15 +16,28 @@ interface Drawn {
   id: string;
 }
 
+let loaded: Promise<Mermaid> | undefined;
+
+function load(): Promise<Mermaid> {
+  loaded ??= import("mermaid").then(({ default: mermaid }) => {
+    mermaid.initialize({ startOnLoad: false }); // before that it knows no diagrams
+    return mermaid;
+  });
+  return loaded;
+}
+
 /** Draw `source` with these settings, or throw. Mermaid has its settings in one place for
  * all, so it is one diagram after the other. */
 function render(source: string, config: MermaidConfig): Promise<Drawn> {
   const drawn = last.then(async () => {
-    const mermaid = (await import("mermaid")).default;
+    const mermaid = await load();
+    // By itself a chart is as wide as the window, and its texts get tiny in a note.
+    const gantt = { useWidth: GANTT_WIDTH, ...(/^\s*gantt\b/m.test(source) ? await axisOf(source) : {}) };
     mermaid.initialize({
       startOnLoad: false,
       securityLevel: "strict",
       suppressErrorRendering: true, // or a failed diagram stays on the page
+      gantt,
       ...config,
     });
     const id = newId();
@@ -31,16 +47,28 @@ function render(source: string, config: MermaidConfig): Promise<Drawn> {
   return drawn;
 }
 
+async function axisOf(source: string): Promise<ReturnType<typeof axisFor>> {
+  try {
+    const { type, db } = await read(source);
+    return type === "gantt" ? axisFor(db as GanttModel) : {};
+  } catch {
+    return {}; // drawing it says why
+  }
+}
+
+async function read(source: string): Promise<{ type: string; db: unknown }> {
+  const mermaid = await load();
+  const { type, db } = await mermaid.mermaidAPI.getDiagramFromText(source);
+  return { type, db: keptModel(type, db) };
+}
+
 const newId = () => `diagram-${count++}-`;
 
 /** What Mermaid reads in `source`: its kind, and its own model of it. Throws if it can't. */
-export function readDiagram(source: string): Promise<{ type: string; db: unknown }> {
-  const read = last.then(async () => {
-    const mermaid = (await import("mermaid")).default;
-    return await mermaid.mermaidAPI.getDiagramFromText(source);
-  });
-  last = read.catch(() => {});
-  return read;
+export function readDiagram(source: string): ReturnType<typeof read> {
+  const model = last.then(() => read(source));
+  last = model.catch(() => {});
+  return model;
 }
 
 export async function renderDiagram(source: string, config: MermaidConfig): Promise<string> {
@@ -86,6 +114,9 @@ const DARK: MermaidConfig = {
     noteBkgColor: "#4a4530",
     noteBorderColor: "#6d6646",
     noteTextColor: "#f0ead2",
+    // Every other part of a gantt chart is on a light olive green.
+    sectionBkgColor: "#8d93a1",
+    sectionBkgColor2: "#8d93a1",
   },
 };
 

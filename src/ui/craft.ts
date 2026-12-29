@@ -2,6 +2,8 @@
 // kind of them. The page and its canvas are the same for all; what can be done with a
 // flowchart is in `flowCraft.ts`, with a mind map in `mindCraft.ts`, and so on.
 
+import type { MenuItem } from "./menu.ts";
+
 /** A part of a diagram that can be chosen, like `node:A` or `event:3`. */
 export type Entity = string;
 
@@ -82,8 +84,9 @@ export interface Supply {
 /** What a craft can use of the page. */
 export interface Desk<Edit> {
   readonly selection: Entity[];
-  /** Change the diagram, and go on with what is new in it. */
-  apply(edit: Edit, next?: (created: Entity[]) => void): void;
+  /** Change the diagram, and go on with what is new in it. `left` is for when it stays as
+   * it was: because it can't be so, or because it says the same already. */
+  apply(edit: Edit, next?: (created: Entity[]) => void, left?: (isRefused: boolean) => void): void;
   select(entities: Entity[]): void;
   /** Have the text of a part written. */
   rename(entity: Entity): void;
@@ -101,6 +104,18 @@ export interface Span {
   end: number;
 }
 
+/** A table under the drawing that says the same, and takes what is written. */
+export interface Table {
+  readonly el: HTMLElement;
+  /** The part that is being written in. */
+  readonly current: Entity | null;
+  /** A part can be here and not on the drawing, like a section without anything in it. */
+  has(entity: Entity): boolean;
+  select(entities: Entity[]): void;
+  /** What can be added at a part, or at the end. */
+  adding(at: Entity | null): MenuItem[];
+}
+
 export interface Craft<Edit> {
   /** What is on the left of the page. */
   readonly palette: HTMLElement;
@@ -109,6 +124,7 @@ export interface Craft<Edit> {
   readonly plusTitle: string;
   /** Parts are named by their order, so after an undo a name can mean another one. */
   readonly isNumbered: boolean;
+  readonly table?: Table;
 
   /** Whether it is for this kind, as Mermaid calls it. */
   fits(type: string): boolean;
@@ -137,6 +153,11 @@ export interface Craft<Edit> {
   /** What was clicked after `Desk.link`. */
   join(from: Entity, spot: Spot): void;
   write(entity: Entity, text: string): void;
+  /** Have the text of a part written, if not on the drawing. With `start`, that takes the
+   * place of what is there. */
+  rename?(entity: Entity, start?: string): void;
+  /** Take what is being written there. */
+  flush?(): void;
   remove(selection: Entity[]): void;
   /** Whether it had a use for the key. */
   onKey(e: KeyboardEvent, selection: Entity[]): boolean;

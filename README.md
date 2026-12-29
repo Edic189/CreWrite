@@ -153,6 +153,9 @@ takes the opposite stance:
   - **Sequence diagrams** — drag from one participant's line to another's for a message, at
     the height where it happens, and drag messages up or down. `Tab` adds the answer.
     Notes, loops, alternatives and numbers are there too.
+  - **Gantt charts, timelines and pies** — written in a table under the drawing. `Enter`
+    goes to the next row or adds one, and rows are dragged into another order. A task
+    starts on a date or after others, picked by name, and takes “5 days” or “2 weeks”.
   - Other kinds start from an example and are changed in the code, with the drawing beside
     it.
 - **Formulas, drawn as you write them** — LaTeX between `$` signs in text (`$a^2$`), or
@@ -374,6 +377,10 @@ CreWrite/
 │       ├── flowModel.ts     # Checks them against what Mermaid reads
 │       ├── mindCraft.ts     # Mind maps on the drawing, with mindmap.ts for the code
 │       ├── sequenceCraft.ts # Sequence diagrams, with sequence.ts for the code
+│       ├── sheetCraft.ts    # Those with a table: gantt.ts, timeline.ts and pie.ts
+│       ├── sheetView.ts     # The table: writing, adding and moving rows
+│       ├── sheet.ts         # What a table is, for all three
+│       ├── diagramModels.ts # What Mermaid reads in them
 │       ├── plainText.ts     # Texts in the code with as few special signs as can be
 │       ├── mermaidCode.ts   # The code beside the drawing
 │       ├── diagramKinds.ts  # What a new diagram can start as

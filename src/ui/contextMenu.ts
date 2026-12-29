@@ -29,7 +29,7 @@ export function selectedText(target: Element): string {
 
 export const copyItem = (): MenuItem => ({ label: "Copy", hint: keys("C"), run: () => take("copy") });
 
-function fieldItems(field: HTMLElement): MenuItem[] {
+export function fieldItems(field: HTMLElement): MenuItem[] {
   const isInput = field instanceof HTMLInputElement;
   if (isInput && !/^(text|search|number|email|url)$/.test(field.type)) return [];
   const isText = isInput || field instanceof HTMLTextAreaElement;

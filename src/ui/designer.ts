@@ -3,13 +3,14 @@
 // is of. What is done on the drawing changes the code, and Mermaid draws that anew.
 //
 // What can be done on the drawing depends on the kind of diagram, and is in the craft of
-// each (`craft.ts`). A kind without one is changed in the code.
+// each (`craft.ts`). Some have a table under it to write in. A kind without a craft is
+// changed in the code.
 
 import { redo, redoDepth, undo, undoDepth } from "@codemirror/commands";
 import { EditorView } from "@codemirror/view";
 
 import { type Control, list, make } from "./controls.ts";
-import type { Craft, Desk, Entity, Spot, Supply, Tool } from "./craft.ts";
+import type { Craft, Desk, Entity, Spot, Supply, Table, Tool } from "./craft.ts";
 import { CLICK, DesignerCanvas } from "./designerCanvas.ts";
 import { diagramError, drawDiagram, isLightTheme, readDiagram } from "./diagram.ts";
 import { KINDS } from "./diagramKinds.ts";
@@ -22,6 +23,7 @@ import { markCode, mermaidCode } from "./mermaidCode.ts";
 import { copyMermaid } from "./mermaidImage.ts";
 import { SequenceCraft } from "./sequenceCraft.ts";
 import { drawingOf, shapeButton } from "./shapes.ts";
+import { SheetCraft, SHEETS } from "./sheetCraft.ts";
 import { View } from "./view.ts";
 
 /** Where a diagram comes from and goes to. */
@@ -48,6 +50,8 @@ export class Designer {
   /** Those "by-hand" are for what the drawing also takes directly. */
   private tools = make("div", "designer-tools");
   private canvas: DesignerCanvas;
+  /** Where the table is, for those that have one. */
+  private tableSpot = make("div", "designer-table");
   private codePane = make("aside", "designer-code");
   private message = make("div", "designer-message");
   /** Has no size. Lists that a menu leads to open here, where the menu was. */
@@ -94,7 +98,7 @@ export class Designer {
       else if (!more) this.select([entity]);
       else this.select(this.selection.includes(entity) ? this.selection.filter((other) => other !== entity) : [...this.selection, entity]);
     }, (entity, at) => this.openMenu(entity, at));
-    this.crafts = [new FlowCraft(this.deskFor()), new MindCraft(this.deskFor()), new SequenceCraft(this.deskFor())];
+    this.crafts = [new FlowCraft(this.deskFor()), new MindCraft(this.deskFor()), new SequenceCraft(this.deskFor()), ...SHEETS.map((look) => new SheetCraft(this.deskFor(), look))];
 
     const button = (icon: IconName, title: string, run: () => void) => {
       const el = make("button", "icon-btn");
@@ -151,7 +155,7 @@ export class Designer {
     );
     this.menuSpot.tabIndex = -1;
     this.menuSpot.addEventListener("focus", () => this.canvas.el.focus({ preventScroll: true }));
-    this.view.main.append(this.bar, board, this.codePane, this.menuSpot);
+    this.view.main.append(this.bar, make("div", "designer-middle", board, this.tableSpot), this.codePane, this.menuSpot);
 
     this.kind = list(KINDS.map(({ name, source }) => [source, name]), (source) => {
       this.isFirst = true;
@@ -185,7 +189,7 @@ export class Designer {
       get selection() {
         return page.selection;
       },
-      apply: (edit, next) => this.apply(edit, next),
+      apply: (edit, next, left) => this.apply(edit, next, left),
       select: (entities) => this.select(entities),
       rename: (entity) => this.canvas.rename(entity),
       link: (from) => {
@@ -206,6 +210,7 @@ export class Designer {
     this.craft = null;
     this.selection = [];
     this.canvas.clear();
+    this.tableSpot.hidden = true;
     this.tell(null);
     this.kinds.hidden = !design.isNew;
     this.kind.set(design.source);
@@ -235,9 +240,15 @@ export class Designer {
 
   /** The same, with what is still being written and done. */
   async flush(): Promise<void> {
-    this.canvas.endRename(true);
+    this.settle();
     await this.changes;
     this.write();
+  }
+
+  /** Take what is being written on the drawing or in the table. */
+  private settle(): void {
+    this.canvas.endRename(true);
+    this.craft?.flush?.();
   }
 
   /** The page was closed. */
@@ -285,6 +296,7 @@ export class Designer {
     } catch (error) {
       if (!isCurrent()) return;
       this.canvas.el.classList.add("broken"); // the last one that could be drawn
+      this.tableSpot.inert = true;
       this.craft = null;
       if (this.isFirst) this.showCode(true);
       this.renderTools();
@@ -296,6 +308,7 @@ export class Designer {
     this.craft = craft;
     if (this.isFirst && !craft) this.showCode(true); // there is no other way to change it
     this.canvas.el.classList.remove("broken");
+    this.showTable(craft?.table);
     this.canvas.show(markup, craft);
     if (this.message.classList.contains("lasting")) this.tell(null);
     for (const other of this.crafts) other.palette.hidden = other !== craft;
@@ -304,31 +317,49 @@ export class Designer {
       ? "There is something in this diagram that can only be changed in the code. The drawing follows it."
       : "Change this kind of diagram in the code on the right. The drawing follows it.";
     this.kinds.hidden = !this.design?.isNew || !KINDS.some(({ source }) => source === this.source);
-    this.select(this.selection.filter((entity) => this.canvas.has(entity)));
+    const { current } = craft?.table ?? {};
+    const chosen = this.selection.filter((entity) => this.isThere(entity));
+    this.select(chosen.length === 0 && current ? [current] : chosen);
     if (craft?.isNumbered && this.code.hasFocus) this.selectAtCursor(); // the numbers may be others now
   }
 
-  /** Change the diagram by something done on the drawing. */
-  private apply(edit: unknown, next?: (created: Entity[]) => void): void {
+  private showTable(table: Table | undefined): void {
+    this.tableSpot.hidden = !table;
+    this.tableSpot.inert = false;
+    if (table && this.tableSpot.firstChild !== table.el) this.tableSpot.replaceChildren(table.el);
+  }
+
+  /** Whether a part is on the drawing or in the table. */
+  private isThere(entity: Entity): boolean {
+    return this.canvas.has(entity) || this.craft?.table?.has(entity) === true;
+  }
+
+  /** Change the diagram by something done on the drawing or in the table. */
+  private apply(edit: unknown, next?: (created: Entity[]) => void, left?: (isRefused: boolean) => void): void {
     this.changes = this.changes.then(async () => {
       try {
-        await this.carryOut(edit, next);
+        await this.carryOut(edit, next, left);
       } catch (error) {
         console.error("[designer]", error);
         this.tell("This can only be changed in the code.");
+        left?.(true);
       }
     });
   }
 
-  private async carryOut(edit: unknown, next?: (created: Entity[]) => void): Promise<void> {
+  private async carryOut(edit: unknown, next?: (created: Entity[]) => void, left?: (isRefused: boolean) => void): Promise<void> {
     const { source, craft } = this;
     if (!craft) return;
     const changed = craft.change(source, edit);
     if ("problem" in changed) {
       this.tell(changed.problem);
+      left?.(true);
       return;
     }
-    if (changed.code === source) return;
+    if (changed.code === source) {
+      left?.(false);
+      return;
+    }
     // Mermaid has the last word: whether it can read it, and whether nothing else changed.
     const [before, after] = [(await readDiagram(source)).db, (await readDiagram(changed.code)).db];
     if (!craft.isAsMeant(source, edit, before, after, changed.created)) throw new Error(`more would change: ${JSON.stringify(edit)}`);
@@ -345,8 +376,11 @@ export class Designer {
 
   private travel(isForward: boolean): void {
     this.canvas.endRename(false);
-    if (this.craft?.isNumbered) this.selection = [];
-    (isForward ? redo : undo)(this.code);
+    // What was written last may still be on its way into the code.
+    void this.changes.then(() => {
+      if (this.craft?.isNumbered) this.selection = [];
+      (isForward ? redo : undo)(this.code);
+    });
   }
 
   // --- What is chosen -------------------------------------------------------
@@ -354,6 +388,7 @@ export class Designer {
   private select(entities: Entity[]): void {
     this.selection = entities;
     this.canvas.select(entities);
+    this.craft?.table?.select(entities);
     this.renderTools();
     const spans = entities.flatMap((entity) => this.craft?.spansOf(entity) ?? []);
     this.isSelecting = true;
@@ -369,7 +404,7 @@ export class Designer {
     const { craft, code } = this;
     if (this.isSelecting || !craft || code.state.doc.toString() !== this.drawn) return;
     const entity = craft.entityAt(code.state.selection.main.head);
-    this.select(entity && this.canvas.has(entity) ? [entity] : []);
+    this.select(entity && this.isThere(entity) ? [entity] : []);
   }
 
   /** The bar over the drawing: what can be done with what is chosen. */
@@ -396,7 +431,7 @@ export class Designer {
       if (opens || icon) el.insertAdjacentHTML("beforeend", iconSvg(icon ?? "down"));
       if (opens) el.setAttribute("aria-haspopup", "true");
       el.addEventListener("click", () => {
-        this.canvas.endRename(true);
+        this.settle();
         run(el);
       });
       this.tools.append(el);
@@ -423,7 +458,10 @@ export class Designer {
     else if (!this.selection.includes(entity)) this.select([entity]);
 
     const supplies = craft && spot ? [...craft.palette.querySelectorAll(".designer-shape")].map((el) => this.supplies.get(el)!) : [];
-    const added = supplies.filter(({ needsPart }) => !needsPart).map(({ name, put }): MenuItem => ({ label: name, run: () => put(spot) }));
+    const added = [
+      ...supplies.filter(({ needsPart }) => !needsPart).map(({ name, put }): MenuItem => ({ label: name, run: () => put(spot) })),
+      ...(craft?.table?.adding(entity) ?? []),
+    ];
     const tools = craft && entity !== null ? this.toolsFor(craft) : [];
     const item = ({ label, title, opens, color, isDanger, run }: Tool): MenuItem => ({
       label: opens || color !== undefined ? `${label}…` : label,
@@ -528,7 +566,7 @@ export class Designer {
     }
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
       e.preventDefault();
-      this.write();
+      void this.flush();
       return;
     }
     if (isInCode || this.onUndoKey(e)) return;
@@ -540,7 +578,7 @@ export class Designer {
     if (craft.onKey(e, selection)) {
       // that was for this kind
     } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "a") {
-      this.select(craft.everything().filter((entity) => this.canvas.has(entity)));
+      this.select(craft.everything().filter((entity) => this.isThere(entity)));
     } else if (e.metaKey || e.ctrlKey || e.altKey) return;
     else if (e.key.startsWith("Arrow")) {
       const next = this.canvas.neighbour(entity, e.key);
