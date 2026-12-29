@@ -44,19 +44,22 @@ export interface LinkChanges {
   files: Record<string, string>;
 }
 
+/** What happened to the links when something was renamed. Mirrors `Relinked` in Rust. */
+export interface Relinked {
+  /** How many notes had links updated on disk. */
+  updated: number;
+  /** Notes with links to update that couldn't be written. */
+  failed: string[];
+  /** The new name can't be written in a link, so some links are broken now. */
+  unlinkable: boolean;
+  /** What to change in the open note, if anything. */
+  openLinks: LinkChanges | null;
+}
+
 /** Result of renaming or moving something. Mirrors `Renamed` in Rust. */
 export interface Renamed {
   tree: FileNode;
-  links: {
-    /** How many notes had links updated on disk. */
-    updated: number;
-    /** Notes with links to update that couldn't be written. */
-    failed: string[];
-    /** The new name can't be written in a link, so some links are broken now. */
-    unlinkable: boolean;
-    /** What to change in the open note, if anything. */
-    openLinks: LinkChanges | null;
-  };
+  links: Relinked;
 }
 
 /** Everything needed to render a freshly-opened vault. */

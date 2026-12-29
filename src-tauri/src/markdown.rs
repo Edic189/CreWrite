@@ -416,18 +416,63 @@ pub fn retarget_links(
     content: &str,
     mut new_target: impl FnMut(Target) -> Option<String>,
 ) -> Option<String> {
+    edit_links(content, |link| match link {
+        Link::Url(url) => new_target(Target::File(url.target.as_deref()?)).map(|new| (url.path.clone(), new)),
+        Link::Wiki(inner) => {
+            let (target, _) = wikilink_parts(inner);
+            let name = inner[target.clone()].replace('\\', "/");
+            let new = (!name.is_empty()).then(|| new_target(Target::Name(&name))).flatten()?;
+            Some((target, new))
+        }
+    })
+}
+
+/// Give each link in a note the heading that `new_heading` returns for what it leads to
+/// (None is the note itself) and its present heading, if any. None if that changes
+/// nothing.
+pub fn rename_headings(
+    content: &str,
+    mut new_heading: impl FnMut(Option<Target>, &str) -> Option<String>,
+) -> Option<String> {
+    edit_links(content, |link| match link {
+        Link::Url(url) => {
+            let (range, heading) = url.heading.as_ref()?;
+            new_heading(url.target.as_deref().map(Target::File), heading).map(|new| (range.clone(), new))
+        }
+        Link::Wiki(inner) => {
+            let (target, heading) = wikilink_parts(inner);
+            let heading = heading?;
+            let name = inner[target].replace('\\', "/");
+            let target = (!name.is_empty()).then_some(Target::Name(&name));
+            new_heading(target, &inner[heading.clone()]).map(|new| (heading, new))
+        }
+    })
+}
+
+/// A link as it is written.
+enum Link<'a> {
+    Url(&'a WrittenUrl),
+    /// What is between the brackets of a wikilink.
+    Wiki(&'a str),
+}
+
+/// Change the part of each link that `edit` returns, if any, to the text it returns.
+fn edit_links(
+    content: &str,
+    mut edit: impl FnMut(Link) -> Option<(Range<usize>, String)>,
+) -> Option<String> {
     let mut changed = false;
 
     let body = body_without_frontmatter(content);
     let frontmatter = &content[..content.len() - body.len()];
     let mut body = body.to_string();
-    let mut places = file_link_places(&body);
-    places.sort_by_key(|(range, _)| std::cmp::Reverse(range.start));
-    places.dedup();
-    for (range, target) in places {
-        if let Some(new) = new_target(Target::File(&target)) {
+    let mut urls = written_urls(&body);
+    urls.sort_by_key(|url| std::cmp::Reverse(url.path.start));
+    urls.dedup();
+    for url in &urls {
+        if let Some((range, new)) = edit(Link::Url(url)) {
             changed = true;
-            let in_brackets = body[..range.start].ends_with('<');
+            let in_brackets = body[..url.path.start].ends_with('<');
             body.replace_range(range, &encode_path(&new, in_brackets));
         }
     }
@@ -435,26 +480,12 @@ pub fn retarget_links(
     let mut replace = |text: &str, in_frontmatter: bool| {
         WIKILINK_RE
             .replace_all(text, |caps: &regex::Captures| {
-                let inner = &caps[1];
-                let end = inner.find(['|', '#', '^']).unwrap_or(inner.len());
-                // In a table, the `|` before the alias is written `\|`.
-                let part = if inner[end..].starts_with('|') {
-                    inner[..end].strip_suffix('\\').unwrap_or(&inner[..end])
-                } else {
-                    &inner[..end]
-                };
-                let target = part.trim();
-                let new = (!target.is_empty())
-                    .then(|| new_target(Target::Name(&target.replace('\\', "/"))))
-                    .flatten()
-                    // There, a link is inside a quoted string.
-                    .filter(|new| !in_frontmatter || !new.contains(['"', '\'']));
-                match new {
-                    Some(new) => {
+                // In the frontmatter, a link is inside a quoted string.
+                let is_fine = |new: &str| !in_frontmatter || !new.contains(['"', '\'']);
+                match edit(Link::Wiki(&caps[1])).filter(|(_, new)| is_fine(new)) {
+                    Some((range, new)) => {
                         changed = true;
-                        let start = part.len() - part.trim_start().len();
-                        let rest = &inner[start + target.len()..];
-                        format!("[[{}{new}{rest}]]", &inner[..start])
+                        format!("[[{}{new}{}]]", &caps[1][..range.start], &caps[1][range.end..])
                     }
                     None => caps[0].to_string(),
                 }
@@ -467,20 +498,52 @@ pub fn retarget_links(
     changed.then(|| frontmatter + &body)
 }
 
-/// Where in `body` the targets of Markdown links to files, and of images, are written
-/// (without the heading), and what they are.
-fn file_link_places(body: &str) -> Vec<(Range<usize>, String)> {
-    let mut places = Vec::new();
+/// Where in the inner text of a wikilink its target is, and its heading if it has one.
+fn wikilink_parts(inner: &str) -> (Range<usize>, Option<Range<usize>>) {
+    let trimmed = |range: Range<usize>| {
+        let text = &inner[range.clone()];
+        let start = range.start + (text.len() - text.trim_start().len());
+        start..start + text.trim().len()
+    };
+    let end = match inner.find('|') {
+        // In a table, the `|` before the alias is written `\|`.
+        Some(at) => at - usize::from(inner[..at].ends_with('\\')),
+        None => inner.len(),
+    };
+    let target_end = inner[..end].find(['#', '^']).unwrap_or(end);
+    let has_heading = inner[target_end..end].starts_with('#');
+    let heading = has_heading.then(|| trimmed(target_end + 1..end));
+    (trimmed(0..target_end), heading.filter(|heading| !heading.is_empty()))
+}
+
+/// The URL of a Markdown link to a file or a heading, or of an image, as it is written.
+#[derive(PartialEq)]
+struct WrittenUrl {
+    /// Where the path is, without the heading.
+    path: Range<usize>,
+    /// See [`file_target`]. None for a link within the note.
+    target: Option<String>,
+    /// Where the heading is, if there is one, and what it is.
+    heading: Option<(Range<usize>, String)>,
+}
+
+fn written_urls(body: &str) -> Vec<WrittenUrl> {
+    let mut urls = Vec::new();
     let mut add = |start: usize, dest_url: &str| {
-        let Some(target) = file_target(LinkType::Inline, dest_url) else { return };
+        let target = file_target(LinkType::Inline, dest_url);
+        if target.is_none() && !dest_url.starts_with('#') {
+            return;
+        }
         let Some(range) = written_url(body, start) else { return };
         let url = &body[range.clone()];
         // The heading starts at "#", which can be written "&#35;" too.
-        let heading = url.match_indices('#').find_map(|(at, _)| match url[..at].strip_suffix('&') {
-            Some(before) => url[at..].starts_with("#35;").then_some(before.len()),
-            None => Some(at),
+        let sign = url.match_indices('#').find_map(|(at, _)| match url[..at].strip_suffix('&') {
+            Some(before) => url[at..].starts_with("#35;").then_some(before.len()..at + 4),
+            None => Some(at..at + 1),
         });
-        let path = &url[..heading.unwrap_or(url.len())];
+        let sign = sign.unwrap_or(url.len()..url.len());
+        let (path, heading) = (&url[..sign.start], &url[sign.end..]);
+        let (dest_path, dest_heading) = dest_url.split_once('#').unwrap_or((dest_url, ""));
         // Make sure these are it, as the parser reads them.
         let (open, close) = if body[..range.start].ends_with('<') { ("<", ">") } else { ("", " ") };
         let reads_as = |written: &str, want: &str| {
@@ -490,13 +553,19 @@ fn file_link_places(body: &str) -> Vec<(Range<usize>, String)> {
             });
             is_it
         };
-        if reads_as(url, dest_url) && reads_as(path, dest_url.split('#').next().unwrap_or("")) {
-            places.push((range.start..range.start + path.len(), target));
+        if !reads_as(url, dest_url) || !reads_as(path, dest_path) {
+            return;
         }
+        let place = range.start + sign.end..range.end;
+        let heading = (!heading.is_empty() && reads_as(heading, dest_heading))
+            .then(|| percent_decode_str(dest_heading).decode_utf8().ok())
+            .flatten()
+            .map(|heading| (place, heading.into_owned()));
+        urls.push(WrittenUrl { path: range.start..range.start + path.len(), target, heading });
     };
 
     let parts = find_parts(body);
-    for link in parts.file_links.iter().chain(&parts.images) {
+    for link in parts.file_links.iter().chain(&parts.images).chain(&parts.own_links) {
         if let Some(text_end) = link.text_end {
             if let Some(at) = body[text_end..link.range.end].find("](") {
                 add(text_end + at + 2, &link.dest_url);
@@ -504,7 +573,7 @@ fn file_link_places(body: &str) -> Vec<(Range<usize>, String)> {
         }
     }
     if !body.contains("]:") {
-        return places;
+        return urls;
     }
     let events = Parser::new_ext(body, gfm_options()).into_offset_iter();
     for (_, def) in events.reference_definitions().iter() {
@@ -519,7 +588,7 @@ fn file_link_places(body: &str) -> Vec<(Range<usize>, String)> {
             add(def.span.start + at + 2, &def.dest);
         }
     }
-    places
+    urls
 }
 
 /// Where the URL is in `body`, after the `(` or `:` that ends at `start`.
@@ -615,6 +684,8 @@ struct Parts {
     file_links: Vec<FileLink>,
     /// The images from files (`![x](y.png)`).
     images: Vec<FileLink>,
+    /// The Markdown links to headings of the same note, with an empty target.
+    own_links: Vec<FileLink>,
 }
 
 struct FileLink {
@@ -632,10 +703,11 @@ fn find_parts(body: &str) -> Parts {
         events.reference_definitions().iter().map(|(_, def)| def.span.clone()).collect();
     let mut file_links: Vec<FileLink> = Vec::new();
     let mut images: Vec<FileLink> = Vec::new();
+    let mut own_links: Vec<FileLink> = Vec::new();
 
     for (event, range) in events {
         // What is within the last link or image moves the end of its text.
-        for last in [file_links.last_mut(), images.last_mut()].into_iter().flatten() {
+        for last in [file_links.last_mut(), images.last_mut(), own_links.last_mut()].into_iter().flatten() {
             if let FileLink { range: link, text_end: Some(end), .. } = last {
                 if range.start > link.start && range.end < link.end {
                     *end = range.end.max(*end);
@@ -663,8 +735,11 @@ fn find_parts(body: &str) -> Parts {
                 }
                 _ => WIKILINK_RE.find(&body[range.clone()]).is_some_and(|m| m.start() == 0),
             };
-            if let Some(target) = file_target(*link_type, dest_url).filter(|_| !is_wikilink) {
-                file_links.push(FileLink {
+            let is_own = dest_url.starts_with('#');
+            let target = if is_own { Some(String::new()) } else { file_target(*link_type, dest_url) };
+            if let Some(target) = target.filter(|_| !is_wikilink) {
+                let links = if is_own { &mut own_links } else { &mut file_links };
+                links.push(FileLink {
                     target,
                     dest_url: dest_url.to_string(),
                     text_end: (*link_type == LinkType::Inline).then_some(range.start + 1),
@@ -702,7 +777,7 @@ fn find_parts(body: &str) -> Parts {
         }
     }
     ranges.sort_by_key(|range| range.start);
-    Parts { literal: ranges, file_links, images }
+    Parts { literal: ranges, file_links, images, own_links }
 }
 
 /// Transform one chunk of text: replace wikilinks/tags with inline HTML,

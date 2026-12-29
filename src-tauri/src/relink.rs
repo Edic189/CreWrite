@@ -125,6 +125,99 @@ pub fn rename(root: &Path, from: &str, to: &str, open: Option<&OpenNote>) -> App
     Ok(out)
 }
 
+/// A link leads to `note`, from the note at `from`. `target` is None if it is the same note.
+fn leads_to(note: &str, from: &str, target: Option<Target>, notes: &Resolver) -> bool {
+    match target {
+        None => from == note,
+        Some(Target::Name(name)) => notes.resolve(name).as_deref() == Some(note),
+        Some(Target::File(file)) => notes.follow(from, file).is_some_and(|(there, _)| there == note),
+    }
+}
+
+/// What the links to headings of `note` call them, once for each link.
+pub fn heading_links(root: &Path, note: &str, open: Option<&OpenNote>) -> AppResult<Vec<String>> {
+    let mut found = Vec::new();
+    in_all_notes(root, open, |path, content, notes| {
+        markdown::rename_headings(content, |target, heading| {
+            if leads_to(note, path, target, notes) {
+                found.push(heading.to_string());
+            }
+            None
+        });
+    })?;
+    Ok(found)
+}
+
+/// Change what the links to headings of `note` call them, old → new, except in the open
+/// note, whose text the editor has.
+pub fn rename_headings(
+    root: &Path,
+    note: &str,
+    names: &HashMap<String, String>,
+    open: Option<&str>,
+) -> AppResult<Relinked> {
+    let mut out = Relinked::default();
+    in_all_notes(root, None, |path, content, notes| {
+        if open == Some(path) {
+            return;
+        }
+        let Some(updated) = with_new_headings(content, path, note, names, notes) else { return };
+        if fs_ops::save_note(root, path, &updated, content).is_ok() {
+            out.updated += 1;
+        } else {
+            out.failed.push(path.to_string());
+        }
+    })?;
+    Ok(out)
+}
+
+/// [`rename_headings`] for the text of the open note.
+pub fn rename_headings_in(
+    root: &Path,
+    open: &OpenNote,
+    note: &str,
+    names: &HashMap<String, String>,
+) -> AppResult<Option<String>> {
+    let paths = tree::collect_readable_files(root)?;
+    let notes = Resolver::new(paths.iter().map(String::as_str));
+    Ok(with_new_headings(&open.content, &open.path, note, names, &notes))
+}
+
+fn with_new_headings(
+    content: &str,
+    path: &str,
+    note: &str,
+    names: &HashMap<String, String>,
+    notes: &Resolver,
+) -> Option<String> {
+    markdown::rename_headings(content, |target, heading| {
+        names.get(heading).filter(|_| leads_to(note, path, target, notes)).cloned()
+    })
+}
+
+/// Call `look` with the path and text of each note that can have a link to a heading.
+fn in_all_notes(
+    root: &Path,
+    open: Option<&OpenNote>,
+    mut look: impl FnMut(&str, &str, &Resolver),
+) -> AppResult<()> {
+    let paths = tree::collect_readable_files(root)?;
+    let notes = Resolver::new(paths.iter().map(String::as_str));
+    for path in &paths {
+        let content = match open.filter(|note| note.path == *path) {
+            Some(note) => note.content.clone(),
+            None => match std::fs::read_to_string(root.join(path)) {
+                Ok(content) => content,
+                Err(_) => continue, // not text, or not readable
+            },
+        };
+        if content.contains('#') && ["[[", "](", "]:"].iter().any(|link| content.contains(link)) {
+            look(path, &content, &notes);
+        }
+    }
+    Ok(())
+}
+
 /// Where `path` is after `from` (a note, or a folder it may be in) became `to`.
 fn moved(path: &str, from: &str, to: &str) -> String {
     match path.strip_prefix(from) {
@@ -280,6 +373,49 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn links_follow_a_renamed_heading() {
+        let vault = Vault::new(&[
+            ("Čaj.md", "[[#Kako se kuha|x]] [tu](#kako-se-kuha) [[#^a]]\n\n## Kako se kuha\n"),
+            ("a.md", "[[Čaj#Kako se kuha]] [[ Čaj # Kako se kuha |x]] ![[Čaj#Kako se kuha]] [[Čaj#Drugo]] [[Čaj]]\r\n"),
+            ("b.md", "| [[Čaj#Kako se kuha\\|x]] |\n|---|\n\n`[[Čaj#Kako se kuha]]` [[Kava#Kako se kuha]] [[#Kako se kuha]]"),
+            ("m/c.md", "[a](../%C4%8Caj.md#kako-se-kuha) [b](<../Čaj.md#Kako se kuha>) [c](../Čaj#Kako%20se%20kuha \"t\")\n\n[d]: ../Čaj.md#kako-se-kuha\n"),
+            ("d.md", "---\nrelated: \"[[Čaj#Kako se kuha]]\"\n---\n[x](https://a.hr/Čaj.md#kako-se-kuha) # [[Čaj^Kako se kuha]]"),
+            ("Kava.md", "## Kako se kuha"),
+        ]);
+        let found = heading_links(&vault.0, "Čaj.md", None).unwrap();
+        let count = |name: &str| found.iter().filter(|heading| *heading == name).count();
+        assert_eq!((count("Kako se kuha"), count("kako-se-kuha"), count("Drugo"), count("^a")), (8, 3, 1, 1));
+        assert_eq!(found.len(), 13);
+
+        let names = HashMap::from([
+            ("Kako se kuha".to_string(), "Priprema (nova)".to_string()),
+            ("kako-se-kuha".to_string(), "priprema-nova".to_string()),
+        ]);
+        let out = rename_headings(&vault.0, "Čaj.md", &names, Some("a.md")).unwrap();
+        assert_eq!((out.updated, out.failed.len()), (4, 0));
+        assert_eq!(vault.read("Čaj.md"), "[[#Priprema (nova)|x]] [tu](#priprema-nova) [[#^a]]\n\n## Kako se kuha\n");
+        assert!(vault.read("a.md").starts_with("[[Čaj#Kako se kuha]]"), "the editor has it");
+        assert_eq!(
+            vault.read("b.md"),
+            "| [[Čaj#Priprema (nova)\\|x]] |\n|---|\n\n`[[Čaj#Kako se kuha]]` [[Kava#Kako se kuha]] [[#Kako se kuha]]"
+        );
+        assert_eq!(
+            vault.read("m/c.md"),
+            "[a](../%C4%8Caj.md#priprema-nova) [b](<../Čaj.md#Priprema (nova)>) [c](../Čaj#Priprema%20%28nova%29 \"t\")\n\n[d]: ../Čaj.md#priprema-nova\n"
+        );
+        assert_eq!(
+            vault.read("d.md"),
+            "---\nrelated: \"[[Čaj#Priprema (nova)]]\"\n---\n[x](https://a.hr/Čaj.md#kako-se-kuha) # [[Čaj^Kako se kuha]]"
+        );
+
+        let open = OpenNote { path: "a.md".into(), content: vault.read("a.md") };
+        assert_eq!(
+            rename_headings_in(&vault.0, &open, "Čaj.md", &names).unwrap().unwrap(),
+            "[[Čaj#Priprema (nova)]] [[ Čaj # Priprema (nova) |x]] ![[Čaj#Priprema (nova)]] [[Čaj#Drugo]] [[Čaj]]\r\n"
+        );
     }
 
     #[test]

@@ -32,7 +32,7 @@ import {
   type Drawing,
   type ExportImages,
   type FileNode,
-  type LinkChanges,
+  type Relinked,
   type TextHit,
   type NoteInfo,
   type Place,
@@ -44,6 +44,7 @@ import {
 import { Editor } from "./ui/editor";
 import { askExport, type ExportContext, type ExportOptions } from "./ui/export";
 import { GraphView } from "./ui/graph";
+import { newNames, renamedHeadings, type Renaming } from "./ui/headingNames";
 import { iconSvg } from "./ui/icons";
 import { glyphToPngBase64 } from "./ui/glyphImage";
 import { Mentions } from "./ui/mentions";
@@ -136,6 +137,11 @@ app.innerHTML = `
         <button class="modal-btn" id="conflict-disk" title="Load the file's version and drop your edits">Use theirs</button>
         <button class="modal-btn primary" id="conflict-both" title="Load the file's version and save yours as a copy next to it">Keep both</button>
       </div>
+      <div class="notice-bar" id="stale-links" role="status" hidden>
+        <span class="notice-text" id="stale-links-text"></span>
+        <button class="modal-btn" id="stale-links-leave">Leave them</button>
+        <button class="modal-btn primary" id="stale-links-update">Update links</button>
+      </div>
       <div class="note-scroll" id="note-scroll">
         <article class="note" id="note" hidden>
           <textarea
@@ -184,6 +190,10 @@ const el = {
   btnPreview: byId<HTMLButtonElement>("btn-preview"),
   btnMore: byId<HTMLButtonElement>("btn-more"),
   conflictBar: byId("conflict-bar"),
+  staleLinks: byId("stale-links"),
+  staleLinksText: byId("stale-links-text"),
+  staleLinksLeave: byId("stale-links-leave"),
+  staleLinksUpdate: byId("stale-links-update"),
   conflictMine: byId("conflict-mine"),
   conflictDisk: byId("conflict-disk"),
   conflictBoth: byId("conflict-both"),
@@ -213,6 +223,7 @@ const editor = new Editor(el.editorMount, el.noteScroll, {
   onFollow: (source) => void followLink(source),
   getPath: () => getState().activePath ?? "",
   onImages: (images) => void insertImages(images),
+  onHeadingsRenamed: (renaming) => void findStaleLinks(renaming),
 });
 
 // Owns saving the open note: autosave, leaving a note, and outside changes.
@@ -737,12 +748,19 @@ async function renameOnDisk(from: string, to: string): Promise<void> {
     if (view.kind === "folder") view = { kind: "folder", path: movedPath(view.path, from, to) };
     recentNotes = recentNotes.map((path) => movedPath(path, from, to));
     trail.moved(from, to);
-    if (links.openLinks && (await retargetOpenNote(links.openLinks))) {
+    if (staleLinks) staleLinks.path = movedPath(staleLinks.path, from, to);
+    const { openLinks } = links;
+    if (openLinks && (await changeOpenNote((content) => api.retargetLinks(content, openLinks)))) {
       links.updated++;
     }
     return links;
   });
+  await showRelinked(links, "Renamed");
+}
 
+/** Show what the change of the links has changed, and say how it went. `done` is what else
+ * was done. */
+async function showRelinked(links: Relinked, done?: string): Promise<void> {
   void updatePreview(); // links may lead elsewhere now
   await loadNotes();
   const saved = await session.save(); // before the message below, or it's replaced
@@ -750,22 +768,87 @@ async function renameOnDisk(from: string, to: string): Promise<void> {
   if (links.failed.length > 0) {
     reportError("rename", {
       kind: "Io",
-      message: `Renamed, but links couldn't be updated in ${links.failed.join(", ")}`,
+      message: `${done ? `${done}, but links` : "Links"} couldn't be updated in ${links.failed.join(", ")}`,
     });
   } else if (links.unlinkable) {
-    setSaveStatus("Renamed, but links to it are broken: a link can't contain # ^ [ ] |");
+    setSaveStatus(`${done}, but links to it are broken: a link can't contain # ^ [ ] |`);
   } else if (saved === "saved") {
-    setSaveStatus(links.updated ? `Renamed · links updated in ${notes(links.updated)}` : "Renamed");
+    const updated = links.updated > 0 && `inks updated in ${notes(links.updated)}`;
+    setSaveStatus(updated ? (done ? `${done} · l${updated}` : `L${updated}`) : done ?? "Saved");
   }
 }
 
-/** Update the links in the open note's text, saved or not. False if there was
- * nothing to change, or another note was opened meanwhile. */
-async function retargetOpenNote(links: LinkChanges): Promise<boolean> {
+/** Links that still use the old names of headings of the note at `path`, and what they
+ * should become. */
+let staleLinks: { path: string; names: Record<string, string>; renaming: Renaming } | null = null;
+let staleRequest = 0;
+
+/** Headings of the open note got other names. If there are links to them, offer to update
+ * those: it changes other notes, so it isn't done without asking. */
+async function findStaleLinks(renaming: Renaming | null): Promise<void> {
+  const request = ++staleRequest;
+  const { activePath: path } = getState();
+  if (!renaming || !path) {
+    showStaleLinks(null);
+    return;
+  }
+  try {
+    const found = await api.headingLinks(path, { path, content: editor.getContent() });
+    if (request !== staleRequest) return;
+    const names = newNames(found, renaming);
+    const count = found.filter((name) => names.has(name)).length;
+    showStaleLinks(count > 0 ? { path, names: Object.fromEntries(names), renaming } : null, count);
+    if (count === 0) editor.settleHeadings(renaming);
+  } catch (err) {
+    reportError("findStaleLinks", err);
+  }
+}
+
+function showStaleLinks(stale: typeof staleLinks, count = 0): void {
+  staleLinks = stale;
+  el.staleLinks.hidden = stale === null;
+  if (!stale) return;
+  const renamed = renamedHeadings(stale.renaming);
+  const what =
+    renamed.length === 1
+      ? `The heading “${renamed[0].from}” is now “${renamed[0].to}”.`
+      : `${renamed.length} headings have other names now.`;
+  const whose = renamed.length === 1 ? "its old name" : "their old names";
+  el.staleLinksText.textContent = `${what} ${count === 1 ? "1 link still uses" : `${count} links still use`} ${whose}.`;
+}
+
+/** Close the offer to update links, and don't make it again. */
+function leaveStaleLinks(): void {
+  staleRequest++;
+  if (staleLinks) editor.settleHeadings(staleLinks.renaming);
+  showStaleLinks(null);
+}
+
+async function updateStaleLinks(): Promise<void> {
+  if (!staleLinks) return;
+  const { path, names } = staleLinks;
+  leaveStaleLinks();
+  try {
+    const links = await session.exclusive(async () => {
+      const open = getState().activePath;
+      const links = await api.renameHeadings(path, names, open);
+      const change = (content: string) => api.renameHeadingsIn(path, names, { path: open!, content });
+      if (open && (await changeOpenNote(change))) links.updated++;
+      return links;
+    });
+    await showRelinked(links);
+  } catch (err) {
+    reportError("updateStaleLinks", err);
+  }
+}
+
+/** Change the open note's text, saved or not. False if there was nothing to change, or
+ * another note was opened meanwhile. */
+async function changeOpenNote(change: (content: string) => Promise<string>): Promise<boolean> {
   const { activePath } = getState();
   for (;;) {
     const current = editor.getContent();
-    const updated = await api.retargetLinks(current, links);
+    const updated = await change(current);
     if (getState().activePath !== activePath) return false;
     if (editor.getContent() !== current) continue; // typed meanwhile
     if (updated === current) return false;
@@ -1214,6 +1297,7 @@ async function toggleTask(index: number): Promise<void> {
 function applyVault(info: VaultInfo): void {
   closeActiveNote();
   setState({ vaultRoot: info.root, tree: info.tree });
+  leaveStaleLinks();
   recentNotes = [];
   trail.clear();
   notes = [];
@@ -1368,6 +1452,7 @@ function showNote(isOpen: boolean): void {
  * decides, so a broken note can't trap them.
  */
 async function leaveNote(): Promise<boolean> {
+  editor.lookAtHeadings();
   if (await session.leave()) return true;
   const { activePath, savedContent } = getState();
   if (!activePath) return true;
@@ -1923,6 +2008,8 @@ el.note.addEventListener("mousedown", (e) => {
 });
 
 // Changed-on-disk bar.
+el.staleLinksLeave.addEventListener("click", leaveStaleLinks);
+el.staleLinksUpdate.addEventListener("click", () => void updateStaleLinks());
 el.conflictMine.addEventListener("click", () => void session.keepMine());
 el.conflictDisk.addEventListener("click", () => {
   void session.useDisk(false).then((ok) => ok && setSaveStatus("Loaded from disk"));

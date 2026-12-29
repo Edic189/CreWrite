@@ -123,6 +123,7 @@ takes the opposite stance:
   accents (`zc` finds *Zeleni čaj*). It offers the last notes first, and can create one.
 - **Links follow** — renaming or moving a note or folder updates the links to it, both
   `[[wikilinks]]` and Markdown links. A note that moves keeps its images.
+  When a heading gets another name, CreWrite offers to update the links to it.
 - **Live external-change sync** — a Rust file watcher keeps the lists, index, and open
   note in sync when files change on disk. If a note changes while you're editing it,
   CreWrite pauses autosave and lets you keep your version, the other one, or both.
@@ -343,6 +344,7 @@ CreWrite/
 │       ├── lineNumbers.ts   # Line numbers in the margin
 │       ├── pasteImages.ts   # Images pasted or dropped into a note
 │       ├── headings.ts      # Which heading a link names
+│       ├── headingNames.ts  # Which headings were renamed, and links to them
 │       ├── docSwap.ts       # Keeps the undo history of notes apart
 │       ├── lineMap.ts       # Source lines ⇄ places in the preview
 │       ├── quickOpen.ts     # ⌘O, with noteMatch.ts for finding the notes

@@ -175,6 +175,42 @@ pub async fn retarget_links(
     Ok(updated.unwrap_or(content))
 }
 
+/// What the links to headings of the note at `path` call them, once for each link.
+#[tauri::command]
+pub async fn heading_links(
+    state: State<'_, AppState>,
+    path: String,
+    open: Option<OpenNote>,
+) -> AppResult<Vec<String>> {
+    state.with_root(|root| relink::heading_links(root, &path, open.as_ref()))
+}
+
+/// Change what the links to headings of a note call them (`names`: old → new), except in
+/// the open note. That one is for the frontend to update (`rename_headings_in`).
+#[tauri::command]
+pub async fn rename_headings(
+    state: State<'_, AppState>,
+    path: String,
+    names: HashMap<String, String>,
+    open: Option<String>,
+) -> AppResult<Relinked> {
+    let links = state.with_root(|root| relink::rename_headings(root, &path, &names, open.as_deref()))?;
+    state.refresh_index()?;
+    Ok(links)
+}
+
+/// The text of the open note with the changes of `rename_headings`.
+#[tauri::command]
+pub async fn rename_headings_in(
+    state: State<'_, AppState>,
+    path: String,
+    names: HashMap<String, String>,
+    open: OpenNote,
+) -> AppResult<String> {
+    let updated = state.with_root(|root| relink::rename_headings_in(root, &open, &path, &names))?;
+    Ok(updated.unwrap_or(open.content))
+}
+
 /// Delete a note or folder.
 #[tauri::command]
 pub async fn delete_entry(state: State<'_, AppState>, path: String) -> AppResult<tree::FileNode> {

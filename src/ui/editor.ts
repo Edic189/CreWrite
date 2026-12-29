@@ -42,9 +42,11 @@ import {
 import { tags as t } from "@lezer/highlight";
 
 import { openDoc, replaceDoc, resettableHistory, usesCrlf } from "./docSwap";
-import { findHeading, type Heading } from "./headings";
+import { followHeadings, type PlacedHeading, type Renaming } from "./headingNames";
+import { findHeading, headingText } from "./headings";
 import { lineNumbers } from "./lineNumbers";
 import { isInCode, linkText } from "./blocks";
+import { cursor } from "./cursorPlaces";
 import { liveView, notesChanged } from "./liveView";
 import { openMenu } from "./menu";
 import { noteSyntax, textStart } from "./noteSyntax";
@@ -73,6 +75,9 @@ export interface EditorCallbacks {
   getPath: () => string;
   /** Images were pasted, or dropped where the cursor now is. */
   onImages: (images: File[]) => void;
+  /** Headings got other names, and the cursor has left them. None if they have their old
+   * names again. */
+  onHeadingsRenamed: (renaming: Renaming | null) => void;
 }
 
 // The app's colours (CSS variables resolve at render time). The editor is as high as
@@ -262,6 +267,13 @@ export class Editor {
   private crlf = false;
   private debounceTimer: number | null = null;
   private debounceMs = 600;
+  /** The headings that the names in `onHeadingsRenamed` are compared with. */
+  private headings: PlacedHeading[] = [];
+  /** What they were when they were last looked at, and the renaming that was found then. */
+  private seen: PlacedHeading[] = [];
+  private renaming: Renaming | null = null;
+  /** The text was changed since. */
+  private isEdited = false;
 
   /** `scroller` is what scrolls the note that `mount` is in. */
   constructor(mount: HTMLElement, private scroller: HTMLElement, private cb: EditorCallbacks) {
@@ -342,6 +354,16 @@ export class Editor {
             this.cb.onInput();
             this.scheduleChange();
           }
+          const { startState, state, changes, docChanged } = update;
+          if (docChanged) {
+            this.isEdited = true;
+            for (const heading of new Set([...this.headings, ...this.seen])) {
+              heading.from = changes.mapPos(heading.from, 1);
+            }
+          }
+          const lineOf = ({ doc, selection }: EditorState) => doc.lineAt(selection.main.head).number;
+          const hasLeft = lineOf(startState) !== lineOf(state) || !state.field(cursor).isWriting;
+          if (this.isEdited && hasLeft && !this.loading) this.lookAtHeadings();
         }),
       ],
     });
@@ -369,6 +391,7 @@ export class Editor {
     // In the text, or the `---` before the properties would show.
     this.view.dispatch({ selection: { anchor: textStart(this.view.state.doc) } });
     this.loading = false;
+    this.startHeadings();
   }
 
   /** Change the text of the note that's already open (undo still works). */
@@ -378,6 +401,41 @@ export class Editor {
     this.cancelDebounce();
     replaceDoc(this.view, content);
     this.loading = false;
+    this.startHeadings();
+  }
+
+  /** Take the headings as they are, with the names that they have. */
+  private startHeadings(): void {
+    this.headings = this.seen = this.readHeadings() ?? [];
+    this.renaming = null;
+    this.isEdited = false;
+  }
+
+  /** Whether headings got other names. The cursor is leaving them, or the whole note. */
+  lookAtHeadings(): void {
+    const after = this.isEdited && this.readHeadings();
+    if (!after) return;
+    this.isEdited = false;
+    const now = followHeadings(this.headings, after);
+    const isRenamed = this.headings.some(({ text }, i) => (after[now[i]]?.text ?? text) !== text);
+    const isKnown = JSON.stringify(after.map(({ text }) => text)) === JSON.stringify(this.renaming?.after.map(({ text }) => text));
+    this.seen = after;
+    if (isRenamed) {
+      if (isKnown) return;
+      this.renaming = { before: this.headings, after, now };
+      this.cb.onHeadingsRenamed(this.renaming);
+      return;
+    }
+    this.headings = after;
+    if (this.renaming) this.cb.onHeadingsRenamed(null);
+    this.renaming = null;
+  }
+
+  /** Nothing is to be done about a renaming (any more). */
+  settleHeadings(renaming: Renaming): void {
+    if (this.renaming !== renaming) return; // it's about another note, or there is a later one
+    this.headings = this.seen;
+    this.renaming = null;
   }
 
   /** Clear and disable the editor (no note open). */
@@ -386,6 +444,7 @@ export class Editor {
     this.cancelDebounce();
     openDoc(this.view, "", [this.editable.reconfigure(EditorView.editable.of(false))]);
     this.loading = false;
+    this.startHeadings();
   }
 
   getContent(): string {
@@ -549,17 +608,29 @@ export class Editor {
   }
 
   private findHeading(name: string): number | undefined {
+    const headings = this.readHeadings() ?? [];
+    return headings[findHeading(headings, name)]?.to;
+  }
+
+  /** The headings of the note, or null if it takes too long. */
+  private readHeadings(): PlacedHeading[] | null {
     const { state } = this.view;
-    const headings: (Heading & { at: number })[] = [];
-    ensureSyntaxTree(state, state.doc.length, 1000)?.iterate({
-      enter: ({ name: type, from }) => {
-        const level = Number(/^(?:ATX|Setext)Heading(\d)$/.exec(type)?.[1]);
-        if (!level) return;
-        const { text, to } = state.doc.lineAt(from);
-        headings.push({ level, text: text.replace(/\]\([^)]*\)/g, ""), at: to });
+    const tree = ensureSyntaxTree(state, state.doc.length, 1000);
+    if (!tree) return null;
+    const start = textStart(state.doc);
+    const headings: PlacedHeading[] = [];
+    tree.iterate({
+      enter: ({ name, from }) => {
+        const level = Number(/^(?:ATX|Setext)Heading(\d)$/.exec(name)?.[1]);
+        if (level && from >= start) {
+          const line = state.doc.lineAt(from);
+          headings.push({ level, text: headingText(line.text), from: line.from, to: line.to });
+        }
+        // Headings are in nothing else.
+        return /^(Document|Blockquote|BulletList|OrderedList|ListItem)$/.test(name);
       },
     });
-    return headings[findHeading(headings, name)]?.at;
+    return headings;
   }
 
   private findBlock(name: string): number | undefined {

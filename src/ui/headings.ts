@@ -6,6 +6,16 @@ export interface Heading {
   text: string;
 }
 
+/** The text of a heading from its line in the source, without the markup. */
+export function headingText(line: string): string {
+  return line
+    .replace(/^[\s>]*(?:[-*+]\s+|\d+[.)]\s+)?#{1,6}(?:\s+|$)|\s#+\s*$/g, "")
+    .replace(/!?\[\[(?:[^\]|]*\|)?([^\]]*)\]\]/g, "$1")
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/\*\*|__|~~|==|`|\*/g, "")
+    .trim();
+}
+
 /** `text` as headings are compared: only its letters and digits. The same heading
  * is "Kako se kuha?" in Obsidian's links and "kako-se-kuha" in GitHub's. */
 function key(text: string): string {

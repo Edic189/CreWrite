@@ -713,7 +713,8 @@ button {
 }
 
 /* Shown when the open note was changed on disk during unsaved edits. */
-.conflict-bar {
+.conflict-bar,
+.notice-bar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -722,10 +723,18 @@ button {
   background: color-mix(in srgb, var(--error) 14%, var(--bg));
   font-size: 13px;
 }
-.conflict-bar[hidden] {
+.notice-bar {
+  background: var(--pre-bg);
+}
+.conflict-bar[hidden],
+.notice-bar[hidden] {
   display: none;
 }
-.conflict-text {
+.notice-text {
+  overflow-wrap: anywhere;
+}
+.conflict-text,
+.notice-text {
   flex: 1 1 260px;
 }
 

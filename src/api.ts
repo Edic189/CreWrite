@@ -18,6 +18,7 @@ import type {
   LinkChanges,
   NoteInfo,
   Place,
+  Relinked,
   Renamed,
   RenderedNote,
   Settings,
@@ -211,6 +212,25 @@ export function searchNotes(query: string): Promise<TextHit[]> {
 /** Make the changes that `renameEntry` gave for the links in the open note. */
 export function retargetLinks(content: string, links: LinkChanges): Promise<string> {
   return invoke<string>("retarget_links", { content, links });
+}
+
+/** What the links to headings of the note at `path` call them, once for each link. */
+export function headingLinks(path: string, open: { path: string; content: string }): Promise<string[]> {
+  return invoke<string[]>("heading_links", { path, open });
+}
+
+/** Change what the links to headings of a note call them, except in the `open` note. */
+export function renameHeadings(path: string, names: Record<string, string>, open: string | null): Promise<Relinked> {
+  return invoke<Relinked>("rename_headings", { path, names, open });
+}
+
+/** The text of the open note with the same changes. */
+export function renameHeadingsIn(
+  path: string,
+  names: Record<string, string>,
+  open: { path: string; content: string },
+): Promise<string> {
+  return invoke<string>("rename_headings_in", { path, names, open });
 }
 
 /**
