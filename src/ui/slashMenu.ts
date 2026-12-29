@@ -1,0 +1,118 @@
+// The menu that opens when "/" is typed: blocks at the start of a line, and what goes
+// within text after a space.
+
+import { type Completion, type CompletionContext, type CompletionResult, startCompletion } from "@codemirror/autocomplete";
+import type { EditorState, TransactionSpec } from "@codemirror/state";
+import type { EditorView } from "@codemirror/view";
+
+import {
+  addProperties,
+  CALLOUT,
+  CODE,
+  insertBlock,
+  insertText,
+  isInText,
+  isoDate,
+  type LineKind,
+  RULE,
+  setKind,
+  TABLE,
+} from "./blocks.ts";
+import { textStart } from "./noteSyntax.ts";
+
+interface Entry {
+  label: string;
+  /** How it's written. */
+  detail?: string;
+  /** Other words to find it by. */
+  words?: string;
+  change?: (state: EditorState) => TransactionSpec | null;
+  /** What to do after that. */
+  run?: (view: EditorView) => void;
+}
+
+const kind = (label: string, to: LineKind, detail: string, words?: string): Entry => ({
+  label,
+  detail,
+  words,
+  change: (state) => setKind(state, to),
+});
+const block = (label: string, text: string, detail?: string, words?: string): Entry => ({
+  label,
+  detail,
+  words,
+  change: (state) => insertBlock(state, text),
+});
+
+const KINDS = [
+  kind("Heading 1", "h1", "#", "title"),
+  kind("Heading 2", "h2", "##", "title"),
+  kind("Heading 3", "h3", "###", "title"),
+  kind("Bulleted list", "bullet", "-", "unordered"),
+  kind("Numbered list", "number", "1.", "ordered"),
+  kind("Task", "task", "- [ ]", "todo checkbox"),
+];
+const BLOCKS = [
+  kind("Quote", "quote", ">"),
+  block("Callout", CALLOUT, "> [!note]", "note box warning tip"),
+  block("Table", TABLE),
+  block("Code block", CODE, "```"),
+  block("Divider", RULE, "---", "line rule"),
+];
+
+/** What fits within a line. */
+function inline(pickImages: () => void): Entry[] {
+  return [
+    { label: "Link to note", detail: "[[", change: (state) => insertText(state, "[[¦]]"), run: startCompletion },
+    { label: "Image…", words: "picture photo", run: pickImages },
+    { label: "Today's date", words: "now day", change: (state) => insertText(state, isoDate(new Date())) },
+  ];
+}
+
+const PROPERTIES: Entry = { label: "Properties", detail: "---", words: "tags frontmatter", change: addProperties };
+
+/** Do what was chosen in place of the "/" and the letters after it, as one step. */
+function choose(view: EditorView, { change, run }: Entry, from: number, to: number): void {
+  const { state } = view;
+  const removed = state.update({ changes: { from, to }, selection: { anchor: from }, filter: false });
+  const changed = removed.state.update(change?.(removed.state) ?? {}, { filter: false });
+  view.dispatch({
+    changes: removed.changes.compose(changed.changes),
+    selection: changed.newSelection,
+    userEvent: "input.block",
+    scrollIntoView: true,
+  });
+  run?.(view);
+}
+
+/** Completion source for the menu. */
+export function slashSource(pickImages: () => void) {
+  return ({ state, pos }: CompletionContext): CompletionResult | null => {
+    const line = state.doc.lineAt(pos);
+    const [, before, typed] = /^(.*?)\/([\p{L}\d ]{0,20})$/u.exec(state.sliceDoc(line.from, pos)) ?? [];
+    if (typed === undefined || !/(^|\s)$/.test(before) || pos < textStart(state.doc)) return null;
+    const isAtStart = /^[\s>]*$/.test(before);
+    const isInItem = /^[\s>]*([-*+]|\d+[.)])\s+(\[[ xX]\]\s+)?$/.test(before);
+    const slash = line.from + before.length;
+    // Within text "/" is mostly just that: "and / or". So there it takes a letter too.
+    if (!isAtStart && !isInItem && !/^\p{L}/u.test(typed)) return null;
+    if (!isInText(state, pos)) return null;
+
+    const isEmpty = isAtStart && pos === line.to;
+    const entries = [
+      ...(isAtStart || isInItem ? KINDS : []),
+      ...(isEmpty ? BLOCKS : []),
+      ...inline(pickImages),
+      ...(isEmpty && textStart(state.doc) === 0 ? [PROPERTIES] : []),
+    ];
+    const wanted = typed.toLowerCase();
+    const isWanted = ({ label, words = "" }: Entry) =>
+      `${label} ${words}`.toLowerCase().split(/[\s-]+/).some((_, i, all) => all.slice(i).join(" ").startsWith(wanted));
+    const options: Completion[] = entries.filter(isWanted).map((entry) => ({
+      label: entry.label,
+      detail: entry.detail,
+      apply: (view, _completion, _from, to) => choose(view, entry, slash, to),
+    }));
+    return options.length > 0 ? { from: slash + 1, options, filter: false } : null;
+  };
+}

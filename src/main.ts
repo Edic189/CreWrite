@@ -206,6 +206,7 @@ const editor = new Editor(el.editorMount, el.noteScroll, {
   getTags: () => tags.map(({ tag }) => tag),
   isMissing: (target) => known !== null && !known.has(linkKey(target)),
   onFollow: (source) => void followLink(source),
+  getPath: () => getState().activePath ?? "",
   onImages: (images) => void insertImages(images),
 });
 

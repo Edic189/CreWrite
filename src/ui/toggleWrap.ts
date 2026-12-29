@@ -1,4 +1,5 @@
-// ⌘B / ⌘I: put Markdown markers around each selection, or take them away.
+// Put Markdown markers (`**`, `*`, `~~`, `==`, `` ` ``) around each selection, or take
+// them away.
 
 import { EditorSelection, type SelectionRange, type Text, type TransactionSpec } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
@@ -12,8 +13,8 @@ function runLength(doc: Text, pos: number, char: string, dir: 1 | -1): number {
   return end < 0 ? chars.length : end;
 }
 
-/** Does a run of `length` asterisks include this marker? `**` is bold only, and
- * `***` is bold and italic. */
+/** Does a run of `length` characters include this marker? `**` is bold only, and `***`
+ * is bold and italic. */
 function includes(length: number, marker: string): boolean {
   return marker.length === 2 ? length >= 2 : length % 2 === 1;
 }
@@ -58,7 +59,7 @@ function toggleRange(doc: Text, range: SelectionRange, marker: string) {
   };
 }
 
-/** A command that toggles `marker` (`**` or `*`) on each selection. */
+/** A command that toggles `marker` on each selection. */
 export function toggleWrap(marker: string) {
   return (view: Pick<EditorView, "state" | "dispatch">): boolean => {
     const { state } = view;

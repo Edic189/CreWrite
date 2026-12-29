@@ -13,6 +13,7 @@ import {
   type Completion,
   type CompletionContext,
   type CompletionResult,
+  startCompletion,
 } from "@codemirror/autocomplete";
 import { defaultKeymap, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
@@ -25,7 +26,7 @@ import {
   syntaxHighlighting,
 } from "@codemirror/language";
 import { highlightSelectionMatches, searchKeymap } from "@codemirror/search";
-import { Compartment, EditorSelection, EditorState } from "@codemirror/state";
+import { Compartment, EditorSelection, EditorState, Prec } from "@codemirror/state";
 import {
   drawSelection,
   dropCursor,
@@ -33,6 +34,7 @@ import {
   highlightActiveLine,
   keymap,
   placeholder,
+  type Command,
   type KeyBinding,
 } from "@codemirror/view";
 import { tags as t } from "@lezer/highlight";
@@ -40,9 +42,14 @@ import { tags as t } from "@lezer/highlight";
 import { openDoc, replaceDoc, resettableHistory, usesCrlf } from "./docSwap";
 import { findHeading, type Heading } from "./headings";
 import { lineNumbers } from "./lineNumbers";
+import { linkText } from "./blocks";
 import { liveView, notesChanged } from "./liveView";
-import { noteSyntax } from "./noteSyntax";
+import { openMenu } from "./menu";
+import { noteSyntax, textStart } from "./noteSyntax";
 import { imagesIn } from "./pasteImages";
+import { selectionBar } from "./selectionBar";
+import { slashSource } from "./slashMenu";
+import { tableActions } from "./tables";
 import { toggleWrap } from "./toggleWrap";
 
 export interface EditorCallbacks {
@@ -60,6 +67,8 @@ export interface EditorCallbacks {
   isMissing: (target: string) => boolean;
   /** A link or a tag was clicked. `source` is how it is written. */
   onFollow: (source: string) => void;
+  /** The path of the open note. */
+  getPath: () => string;
   /** Images were pasted, or dropped where the cursor now is. */
   onImages: (images: File[]) => void;
 }
@@ -74,10 +83,10 @@ const appTheme = EditorView.theme(
       fontFamily: "var(--note-font)",
       fontSize: "var(--note-font-size)",
       lineHeight: "var(--note-line-height)",
-      padding: "0",
+      padding: "0 2px", // room for the cursor at the start of a line
       caretColor: "var(--accent)",
     },
-    ".cm-line": { padding: "0 2px" },
+    ".cm-line": { padding: "0" },
     ".cm-scroller": { fontFamily: "var(--note-font)" },
     ".cm-gutters": { backgroundColor: "var(--bg)", border: "none" },
     ".cm-cursor, .cm-dropCursor": { borderLeftColor: "var(--accent)" },
@@ -155,16 +164,37 @@ const appTheme = EditorView.theme(
       backgroundColor: "var(--bg-hover)",
       color: "var(--text)",
     },
+    // Like the other menus (see `.menu` in styles.css).
     ".cm-tooltip": {
-      backgroundColor: "var(--bg-sidebar)",
-      border: "1px solid var(--border)",
+      border: "none",
+      borderRadius: "8px",
+      backgroundColor: "var(--bg)",
+      boxShadow: "0 0 0 1px var(--border), var(--shadow)",
       color: "var(--text)",
     },
-    ".cm-tooltip-autocomplete > ul > li": { padding: "3px 8px" },
-    ".cm-tooltip-autocomplete > ul > li[aria-selected]": {
-      backgroundColor: "var(--bg-active)",
+    ".cm-tooltip.cm-tooltip-autocomplete > ul": {
+      minWidth: "216px",
+      maxHeight: "332px",
+      padding: "6px",
+      fontFamily: "var(--font-ui)",
+      fontSize: "14px",
+    },
+    ".cm-tooltip.cm-tooltip-autocomplete > ul > li": {
+      display: "flex",
+      alignItems: "center",
+      justifyContent: "space-between",
+      gap: "16px",
+      height: "32px",
+      padding: "0 10px",
+      borderRadius: "6px",
+    },
+    ".cm-tooltip.cm-tooltip-autocomplete > ul > li[aria-selected]": {
+      backgroundColor: "var(--bg-hover)",
       color: "var(--text)",
     },
+    ".cm-completionLabel": { overflow: "hidden", textOverflow: "ellipsis" },
+    ".cm-completionMatchedText": { textDecoration: "none", fontWeight: "600" },
+    ".cm-completionDetail": { margin: "0", fontStyle: "normal", color: "var(--text-dim)" },
   },
   { dark: true },
 );
@@ -175,7 +205,6 @@ const appHighlight = HighlightStyle.define([
   { tag: t.strong, fontWeight: "700" },
   { tag: t.emphasis, fontStyle: "italic" },
   { tag: t.strikethrough, textDecoration: "line-through" },
-  { tag: t.quote, color: "var(--text-dim)" },
   { tag: t.contentSeparator, color: "var(--text-dim)" },
   // Dim the markup characters themselves (#, **, -, > …).
   { tag: [t.processingInstruction, t.meta, t.punctuation, t.url], color: "var(--text-dim)" },
@@ -234,9 +263,18 @@ export class Editor {
 
   /** `scroller` is what scrolls the note that `mount` is in. */
   constructor(mount: HTMLElement, private scroller: HTMLElement, private cb: EditorCallbacks) {
+    const link: Command = (view) => {
+      const spec = linkText(view.state, (name) => cb.getLinkTargets().includes(name));
+      if (!spec) return false;
+      view.dispatch(spec, { userEvent: "input", scrollIntoView: true });
+      const { main } = view.state.selection;
+      const isStarted = main.empty && view.state.sliceDoc(main.head - 2, main.head + 2) === "[[]]";
+      return isStarted ? startCompletion(view) : true;
+    };
     const markdownShortcuts: KeyBinding[] = [
       { key: "Mod-b", run: toggleWrap("**") },
       { key: "Mod-i", run: toggleWrap("*") },
+      { key: "Mod-k", preventDefault: true, run: link },
       {
         key: "Mod-s",
         preventDefault: true,
@@ -255,6 +293,13 @@ export class Editor {
         resettableHistory(),
         drawSelection(),
         dropCursor(),
+        Prec.highest(
+          EditorView.domEventHandlers({
+            mousedown: (_event, view) => {
+              if (!view.hasFocus) this.focus(); // or the note would move from under the pointer
+            },
+          }),
+        ),
         EditorView.domEventHandlers({
           paste: (event) => this.takeImages(event.clipboardData),
           drop: (event, view) => {
@@ -272,11 +317,13 @@ export class Editor {
         this.tab.of([EditorState.tabSize.of(4), indentUnit.of("    ")]),
         markdown({ base: markdownLanguage, codeLanguages: languages, extensions: noteSyntax }),
         this.live.of(this.liveView(false)),
+        selectionBar(link),
         syntaxHighlighting(appHighlight),
         appTheme,
         placeholder("Start writing…"),
         autocompletion({
-          override: [wikilinkSource(cb.getLinkTargets), tagSource(cb.getTags)],
+          override: [wikilinkSource(cb.getLinkTargets), tagSource(cb.getTags), slashSource(() => this.pickImages())],
+          icons: false,
         }),
         this.editable.of(EditorView.editable.of(false)),
         keymap.of([
@@ -298,12 +345,27 @@ export class Editor {
     });
   }
 
+  /** Have the user choose images, which are then as if they were pasted. */
+  private pickImages(): void {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = "image/*";
+    input.multiple = true;
+    input.addEventListener("change", () => {
+      this.view.focus();
+      if (input.files?.length) this.cb.onImages([...input.files]);
+    });
+    input.click();
+  }
+
   /** Open a note: load its content with a fresh undo history, enable editing. */
   setContent(content: string): void {
     this.loading = true;
     this.crlf = usesCrlf(content);
     this.cancelDebounce();
     openDoc(this.view, content, [this.editable.reconfigure(EditorView.editable.of(true))]);
+    // In the text, or the `---` before the properties would show.
+    this.view.dispatch({ selection: { anchor: textStart(this.view.state.doc) } });
     this.loading = false;
   }
 
@@ -363,8 +425,16 @@ export class Editor {
   }
 
   private liveView(showMarkup: boolean) {
-    const { isMissing, onFollow } = this.cb;
-    return liveView({ showMarkup, isMissing, onFollow });
+    const { isMissing, onFollow, getPath } = this.cb;
+    return liveView({
+      showMarkup,
+      isMissing,
+      onFollow,
+      notePath: getPath,
+      onTableMenu: (view, button) => {
+        openMenu(button, tableActions(view).flatMap((group, i) => (i > 0 ? ["line" as const, ...group] : group)));
+      },
+    });
   }
 
   /** Look again at which links lead to a note. */

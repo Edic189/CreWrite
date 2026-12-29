@@ -3,6 +3,7 @@
 //! `main.rs` is a thin shim that calls [`run`]. Keeping the app in a library
 //! crate is the Tauri v2 convention and lets the modules be unit-tested.
 
+mod callouts;
 mod commands;
 mod compile;
 mod config;

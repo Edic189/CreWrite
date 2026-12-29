@@ -3,10 +3,10 @@
 use std::sync::LazyLock;
 
 use percent_encoding::percent_decode_str;
-use pulldown_cmark::{CodeBlockKind, Event, LinkType, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{Alignment, BlockQuoteKind, CodeBlockKind, Event, LinkType, Options, Parser, Tag, TagEnd};
 use regex::Regex;
 
-use crate::{highlight, markdown};
+use crate::{callouts, highlight, markdown};
 
 /// Quotes and lists nested deeper than this keep their text but add no level.
 const MAX_DEPTH: usize = 24;
@@ -61,9 +61,12 @@ pub enum Block {
     /// `start` is the first number of an ordered list.
     List { start: Option<u64>, items: Vec<Item> },
     Quote(Vec<Block>),
+    /// A quote that is a box with a title, which is its first paragraph.
+    Callout(Vec<Block>),
     Code { text: String, mermaid: bool },
     Rule,
-    Table { header: Row, rows: Vec<Row> },
+    /// `aligned` has how each column is.
+    Table { aligned: Vec<Alignment>, header: Row, rows: Vec<Row> },
 }
 
 /// A container that is still open while parsing, with what it holds so far.
@@ -74,6 +77,7 @@ struct Open {
 
 enum Kind {
     Quote,
+    Callout,
     List { start: Option<u64>, items: Vec<Item> },
     Item { task: Option<bool> },
     Footnote(String),
@@ -229,6 +233,7 @@ impl<'a> Builder<'a> {
         let Some(Open { kind, mut blocks }) = self.open.pop() else { return };
         match kind {
             Kind::Quote => self.add(Block::Quote(blocks)),
+            Kind::Callout => self.add(Block::Callout(blocks)),
             Kind::List { start, items } => self.add(Block::List { start, items }),
             Kind::Item { task } => {
                 if let Some(Open { kind: Kind::List { items, .. }, .. }) = self.open.last_mut() {
@@ -282,9 +287,21 @@ pub fn to_blocks(md: &str, find_picture: FindPicture) -> Vec<Block> {
     let mut html: Option<String> = None;
     let mut images: Vec<(String, String)> = Vec::new(); // address and description
     let (mut header, mut rows, mut row) = (Row::new(), Vec::<Row>::new(), Row::new());
+    let mut aligned = Vec::new();
 
     let events = Parser::new_ext(&md, opts).into_offset_iter();
-    for (event, _) in highlight::mark_highlights(&md, events) {
+    let events = highlight::mark_highlights(&md, events);
+    let events = callouts::mark_callouts(&md, events, |_, part, _| match part {
+        // The parser has a mark for the callouts of GitHub, but doesn't look for them.
+        callouts::Part::Start => vec![
+            Event::Start(Tag::BlockQuote(Some(BlockQuoteKind::Note))),
+            Event::Start(Tag::Paragraph),
+            Event::Start(Tag::Strong),
+        ],
+        callouts::Part::TitleEnd => vec![Event::End(TagEnd::Strong), Event::End(TagEnd::Paragraph)],
+        callouts::Part::End => vec![Event::End(TagEnd::BlockQuote(None))],
+    });
+    for (event, _) in events {
         match event {
             Event::Start(Tag::Emphasis) => b.italic += 1,
             Event::End(TagEnd::Emphasis) => b.italic = b.italic.saturating_sub(1),
@@ -326,7 +343,8 @@ pub fn to_blocks(md: &str, find_picture: FindPicture) -> Vec<Block> {
                 images.last_mut().expect("not empty").1.push(' ');
             }
 
-            Event::Start(Tag::BlockQuote(_)) => b.start(Kind::Quote),
+            Event::Start(Tag::BlockQuote(None)) => b.start(Kind::Quote),
+            Event::Start(Tag::BlockQuote(Some(_))) => b.start(Kind::Callout),
             Event::Start(Tag::List(start)) => b.start(Kind::List { start, items: Vec::new() }),
             Event::Start(Tag::Item) => b.start(Kind::Item { task: None }),
             Event::Start(Tag::FootnoteDefinition(label)) => {
@@ -388,14 +406,16 @@ pub fn to_blocks(md: &str, find_picture: FindPicture) -> Vec<Block> {
                 }
             }
 
-            Event::Start(Tag::Table(_)) => {
+            Event::Start(Tag::Table(columns)) => {
                 b.flush();
+                aligned = columns;
                 (header, rows, row) = (Row::new(), Vec::new(), Row::new());
             }
             Event::End(TagEnd::TableCell) => row.push(std::mem::take(&mut b.cur)),
             Event::End(TagEnd::TableHead) => header = std::mem::take(&mut row),
             Event::End(TagEnd::TableRow) => rows.push(std::mem::take(&mut row)),
             Event::End(TagEnd::Table) => b.add(Block::Table {
+                aligned: std::mem::take(&mut aligned),
                 header: std::mem::take(&mut header),
                 rows: std::mem::take(&mut rows),
             }),
@@ -440,11 +460,11 @@ pub fn visit<'a>(blocks: &'a [Block], on_shown: &mut dyn FnMut(Shown<'a>)) {
         match block {
             Block::Heading(_, spans) | Block::Para(spans) => visit_spans(spans, on_shown),
             Block::List { items, .. } => items.iter().for_each(|item| visit(&item.blocks, on_shown)),
-            Block::Quote(blocks) => visit(blocks, on_shown),
+            Block::Quote(blocks) | Block::Callout(blocks) => visit(blocks, on_shown),
             Block::Code { text, mermaid: true } => on_shown(Shown::Diagram(text)),
             Block::Code { text, .. } => on_shown(Shown::Text(text)),
             Block::Rule => {}
-            Block::Table { header, rows } => {
+            Block::Table { header, rows, .. } => {
                 header.iter().chain(rows.iter().flatten()).for_each(|cell| visit_spans(cell, on_shown));
             }
         }
@@ -479,6 +499,10 @@ mod tests {
                         out.push_str(&format!("{pad}quote\n"));
                         walk(b, depth + 1, out);
                     }
+                    Block::Callout(b) => {
+                        out.push_str(&format!("{pad}callout\n"));
+                        walk(b, depth + 1, out);
+                    }
                     Block::List { start, items } => {
                         for (i, item) in items.iter().enumerate() {
                             let mark = match (item.task, start) {
@@ -491,7 +515,7 @@ mod tests {
                             walk(&item.blocks, depth + 1, out);
                         }
                     }
-                    Block::Table { header, rows } => {
+                    Block::Table { header, rows, .. } => {
                         for row in std::iter::once(header).chain(rows) {
                             let cells: Vec<String> = row.iter().map(|c| text(c)).collect();
                             out.push_str(&format!("{pad}| {}\n", cells.join(" | ")));
@@ -540,6 +564,18 @@ mod tests {
             outline(&to_blocks(md)),
             "quote\n  h1 Title\n  p text\n  -\n    p item\n  quote\n    p deeper\n"
         );
+    }
+
+    #[test]
+    fn callouts_start_with_their_title() {
+        let blocks = to_blocks("> [!tip]- My **title**\n> text\n> > [!note]\n> > > quote\n\n> [note] x");
+        assert_eq!(
+            outline(&blocks),
+            "callout\n  p My title\n  p text\n  callout\n    p Note\n    quote\n      p quote\nquote\n  p [note] x\n"
+        );
+        let Block::Callout(inner) = &blocks[0] else { panic!() };
+        assert!(matches!(&inner[0], Block::Para(spans) if spans.iter().all(|span| span.bold)));
+        assert!(matches!(&inner[1], Block::Para(spans) if spans.iter().all(|span| !span.bold)));
     }
 
     #[test]

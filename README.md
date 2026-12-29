@@ -92,13 +92,23 @@ takes the opposite stance:
   CreWrite pauses autosave and lets you keep your version, the other one, or both.
 
 ### Writing & editing
-- **Writing in the rendered text** — headings, emphasis, links, tags, lists, quotes and
-  code look as they do when you read them. The Markdown symbols show only where the
-  cursor is, or always (a setting). Click a link or a tag to follow it, a checkbox to
-  tick it; hold `⌘/Ctrl` to follow a link whose symbols are showing.
+- **Writing in the rendered text** — headings, emphasis, links, tags, lists, quotes,
+  code, images, tables, callouts and properties look as they do when you read them. The
+  Markdown symbols show only where the cursor is, or always (a setting). Click a link or
+  a tag to follow it, a checkbox to tick it; hold `⌘/Ctrl` to follow a link whose symbols
+  are showing.
+- **Tables you write in** — `Tab` and `Enter` go through the cells and add rows, and the
+  `⋯` button adds, aligns and deletes rows and columns. The note keeps a plain Markdown
+  table; what you type or paste can't break it.
+- **`/` menu** — type `/` on an empty line for headings, lists, a table, a callout, code,
+  an image, properties and more, or `/` and a letter within text for a link, an image or
+  the date.
+- **Bar for selected text** — bold, italic, strikethrough, highlight, code, link, and the
+  kind of the line.
 - **`==highlighted text==`**, also when reading and in Word exports.
 - **`[[wikilink]]` and `#tag` autocomplete** sourced from your existing notes.
-- **Formatting shortcuts** (`⌘/Ctrl+B`, `⌘/Ctrl+I`) and **find/replace** (`⌘/Ctrl+F`).
+- **Formatting shortcuts** (`⌘/Ctrl+B`, `⌘/Ctrl+I`, `⌘/Ctrl+K` for a link) and
+  **find/replace** (`⌘/Ctrl+F`).
 - **Auto-pairing** of brackets/quotes, configurable **tab vs. spaces** indentation,
   optional **line numbers**, soft **line wrapping**, and **spellcheck**.
 - **Autosave** with a configurable debounce, plus save-on-blur / save-on-quit so you
@@ -113,6 +123,8 @@ takes the opposite stance:
 - **Interactive preview** — tick task-list checkboxes directly in reading mode and the
   change is written back to the source `.md`.
 - **YAML frontmatter** is parsed and shown as a tidy "properties" panel.
+- **Callouts** — a quote that starts with `[!note] Title` is a box with that title, in
+  the colour of its kind (`tip`, `warning`, `danger`…). With `[!note]-` it is folded.
 - **Images** from the vault: `![](path.png)` and `![[name.png]]`, also with a size
   (`![[name.png|300]]`). Paste or drop an image into a note and it is saved to the
   vault's `attachments` folder.
@@ -256,7 +268,15 @@ CreWrite/
 │   ├── styles.css           # Themes + layout
 │   └── ui/
 │       ├── editor.ts        # CodeMirror 6 editor
-│       ├── liveView.ts      # Draws the Markdown while writing
+│       ├── liveView.ts      # Draws the Markdown while writing, using drawing.ts
+│       ├── tables.ts        # Tables while writing, with tableText.ts for their text
+│       ├── callouts.ts      # Which quotes are callouts, and of what kind
+│       ├── properties.ts    # Properties while writing
+│       ├── liveImages.ts    # Images while writing
+│       ├── noteImage.ts     # Where an image in a note is loaded from
+│       ├── blocks.ts        # Commands: kinds of lines, new blocks, links
+│       ├── slashMenu.ts     # The menu that "/" opens
+│       ├── selectionBar.ts  # The bar above selected text
 │       ├── noteSyntax.ts    # [[links]], #tags and ==highlights== for its parser
 │       ├── lineNumbers.ts   # Line numbers in the margin
 │       ├── pasteImages.ts   # Images pasted or dropped into a note
@@ -269,7 +289,7 @@ CreWrite/
 │       ├── mentions.ts      # Backlinks at the end of the note
 │       ├── menu.ts          # Menus of notes, folders and the vault
 │       ├── git.ts           # The Git line and its menu
-│       ├── toggleWrap.ts    # ⌘B / ⌘I
+│       ├── toggleWrap.ts    # Puts `**`, `*`… around text, or takes them away
 │       ├── graph.ts         # Graph view
 │       ├── graphLayout.ts   # Its force-directed layout
 │       ├── settings.ts      # Tabbed settings panel
@@ -288,6 +308,7 @@ CreWrite/
         ├── vault/           # Path validation + filesystem ops
         ├── markdown.rs      # GFM render + sanitize + task toggle
         ├── highlight.rs     # ==highlighted text==
+        ├── callouts.rs      # > [!note] boxes
         ├── index.rs         # Links / tags / backlinks / graph
         ├── relink.rs        # Updates links when a note is renamed or moved
         ├── search.rs        # Search in the text of all notes
@@ -389,6 +410,11 @@ cargo check                # fast Rust compile check (run inside src-tauri/)
 | Save now | `⌘S` | `Ctrl+S` |
 | Bold | `⌘B` | `Ctrl+B` |
 | Italic | `⌘I` | `Ctrl+I` |
+| Link | `⌘K` | `Ctrl+K` |
+| Insert a block | `/` on an empty line | `/` on an empty line |
+| Next / previous cell of a table | `Tab` / `Shift+Tab` | `Tab` / `Shift+Tab` |
+| Cell below, or a new row | `Enter` | `Enter` |
+| New line in a cell | `Shift+Enter` | `Shift+Enter` |
 | Find / replace | `⌘F` | `Ctrl+F` |
 | Indent / outdent | `Tab` / `Shift+Tab` | `Tab` / `Shift+Tab` |
 | Accept autocomplete | `Enter` / `Tab` | `Enter` / `Tab` |

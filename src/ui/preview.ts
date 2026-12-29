@@ -6,11 +6,11 @@
 // Phase 3 adds: click handling for links to notes (navigate / create-on-missing) and
 // tags (filter), plus lazy Mermaid rendering for ```mermaid fenced blocks.
 
-import { convertFileSrc } from "@tauri-apps/api/core";
-
 import type { RenderedNote } from "../types";
+import { calloutLook } from "./callouts";
 import { findHeading } from "./headings";
 import { ascending, lineAt, type LinePlace, topOf } from "./lineMap";
+import { decodePart, showImage } from "./noteImage";
 
 export interface PreviewCallbacks {
   /** A link to a note was clicked → open this note path, at a place in it if `place`
@@ -45,15 +45,6 @@ async function copyText(text: string): Promise<boolean> {
     } catch {
       return false;
     }
-  }
-}
-
-/** Part of an address as the user knows it: "a b.png" for "a%20b.png". */
-function decodePart(src: string): string {
-  try {
-    return decodeURIComponent(src);
-  } catch {
-    return src; // a "%" that isn't part of a code
   }
 }
 
@@ -137,7 +128,10 @@ export class Preview {
     // template nothing loads yet, so images can still be given their addresses.
     const template = document.createElement("template");
     template.innerHTML = note.html;
-    this.setImageSources(template.content, path);
+    template.content.querySelectorAll("img").forEach((img) => showImage(img, img.getAttribute("src") ?? "", path));
+    template.content.querySelectorAll<HTMLElement>(".callout").forEach((box) => {
+      box.classList.add(`callout-${calloutLook(box.dataset.callout ?? "")}`);
+    });
     this.bodyEl.replaceChildren(template.content);
     const { start } = this;
     this.start = null;
@@ -206,23 +200,6 @@ export class Preview {
     });
     byUser.forEach((type) => window.removeEventListener(type, stop, true));
     if (scrolls === this.scrolls) scroll();
-  }
-
-  /** Have the backend look up images that aren't on the web (see `vault_image`). */
-  private setImageSources(content: DocumentFragment, note: string): void {
-    content.querySelectorAll("img").forEach((img) => {
-      const src = img.getAttribute("src") ?? "";
-      const isWeb = /^([a-z][a-z0-9+.-]+:|\/\/)/i.test(src);
-      if (!isWeb) {
-        img.src = `${convertFileSrc(src, "vault-image")}?note=${encodeURIComponent(note)}`;
-      }
-      img.addEventListener("error", () => {
-        const missing = document.createElement("span");
-        missing.className = "image-missing";
-        missing.textContent = `Image not found: ${isWeb ? src : decodePart(src)}`;
-        img.replaceWith(missing);
-      });
-    });
   }
 
   /** Make GFM task-list checkboxes clickable (pulldown renders them disabled). */

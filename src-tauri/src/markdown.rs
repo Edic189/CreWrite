@@ -28,6 +28,7 @@ use pulldown_cmark::{html, CodeBlockKind, Event, LinkType, Options, Parser, Tag,
 use regex::Regex;
 use serde::Serialize;
 
+use crate::callouts::{self, mark_callouts};
 use crate::highlight::mark_highlights;
 use crate::vault::images::media_type;
 use crate::vault::is_web_address;
@@ -144,6 +145,20 @@ pub fn render(
     let mut in_note_link = false;
     let events = Parser::new_ext(&transformed, gfm_options()).into_offset_iter();
     let events = mark_highlights(&transformed, events);
+    let events = mark_callouts(&transformed, events, |callout, part, range| {
+        let (block, title) = if callout.fold.is_some() { ("details", "summary") } else { ("div", "p") };
+        let html = match part {
+            callouts::Part::Start => format!(
+                "<{block} class=\"callout\" data-callout=\"{}\"{}><{title} class=\"callout-title\" {}>",
+                escape_text(&callout.kind),
+                if callout.fold == Some(true) { " open=\"\"" } else { "" },
+                lines(range),
+            ),
+            callouts::Part::TitleEnd => format!("</{title}>\n"),
+            callouts::Part::End => format!("</{block}>\n"),
+        };
+        vec![Event::Html(html.into())]
+    });
     let events = events.into_iter().map(|(event, range)| match event {
         Event::Start(Tag::Paragraph) => Event::Html(format!("<p {}>", lines(range)).into()),
         Event::Start(Tag::Heading { level, .. }) => {
@@ -371,8 +386,10 @@ pub fn label_wikilinks(body: &str) -> String {
             let whole = caps.get(0).expect("group 0");
             out.push_str(&chunk[last..whole.start()]);
             last = whole.end();
+            if chunk[..whole.start()].ends_with('!') {
+                out.pop(); // of an image or a note that is embedded
+            }
             if let Some((target, label)) = image_embed(chunk, &caps) {
-                out.pop(); // the "!"
                 out.push_str(&image_html(&target, &label));
             } else {
                 out.push_str(&escape_text(&clean_wikilink(&caps[1]).label));
@@ -682,11 +699,11 @@ fn transform_chunk(
     for caps in WIKILINK_RE.captures_iter(chunk) {
         let m = caps.get(0).expect("group 0");
         out.push_str(&transform_tags(&chunk[last..m.start()], tags)); // tags in the gap
+        if chunk[..m.start()].ends_with('!') {
+            out.pop(); // a note that is embedded is shown as a link
+        }
         match image_embed(chunk, &caps) {
-            Some((target, label)) => {
-                out.pop(); // the "!"
-                out.push_str(&image_html(&target, &label));
-            }
+            Some((target, label)) => out.push_str(&image_html(&target, &label)),
             None => out.push_str(&wikilink_html(&caps[1], resolve, links, seen_links)),
         }
         last = m.end();
@@ -913,6 +930,7 @@ pub fn html_text(html: &str) -> String {
 /// - `class` + `data-path`/`data-target`/`data-place` on `a`, and `data-tag` on `span`, so
 ///   the frontend can wire wikilink/tag clicks. These carry no script capability.
 /// - the classes that tell a footnote from a link to it.
+/// - the boxes that `render` makes of callouts, and how the cells of a table are aligned.
 /// - `data-lines` on the elements that `render` puts it on.
 fn sanitize(raw_html: &str) -> String {
     static CLEANER: LazyLock<Builder<'static>> = LazyLock::new(|| {
@@ -923,9 +941,20 @@ fn sanitize(raw_html: &str) -> String {
         builder.add_tag_attributes("pre", ["class"]);
         builder.add_tag_attributes("span", ["class", "data-tag"]);
         builder.add_tag_attributes("a", ["class", "data-path", "data-target", "data-place"]);
-        for tag in ["p", "li", "pre", "h1", "h2", "h3", "h4", "h5", "h6"] {
+        for tag in ["p", "li", "pre", "h1", "h2", "h3", "h4", "h5", "h6", "summary"] {
             builder.add_tag_attributes(tag, ["data-lines"]);
         }
+        for tag in ["div", "details"] {
+            builder.add_tag_attributes(tag, ["data-callout", "open"]);
+            builder.add_allowed_classes(tag, ["callout"]);
+        }
+        for tag in ["p", "summary"] {
+            builder.add_allowed_classes(tag, ["callout-title"]);
+        }
+        for tag in ["th", "td"] {
+            builder.add_tag_attributes(tag, ["style"]);
+        }
+        builder.filter_style_properties(["text-align"].into());
         builder.add_allowed_classes("sup", ["footnote-reference", "footnote-definition-label"]);
         builder
     });
@@ -984,6 +1013,48 @@ mod tests {
     /// For notes without Markdown links to others.
     fn render(content: &str, resolve: impl Fn(&str) -> Option<String>) -> RenderedNote {
         super::render(content, resolve, |_| None)
+    }
+
+    #[test]
+    fn callouts_are_boxes_with_a_title() {
+        let html = |md: &str| render(md, |_| None).html.replace('\n', "");
+        assert_eq!(
+            html("> [!Note] My *title* [[x]]\n> text\n> more\n>\n> - a\n\nend"),
+            format!(
+                "<div class=\"callout\" data-callout=\"note\"><p class=\"callout-title\" data-lines=\"0-1\">\
+                 My <em>title</em> {}</p><p data-lines=\"1-3\">textmore</p>\
+                 <ul><li data-lines=\"4\">a</li></ul></div><p data-lines=\"6-7\">end</p>",
+                html("[[x]]").replace("<p data-lines=\"0-1\">", "").replace("</p>", "")
+            )
+        );
+        // Without a title, folded, and one in another.
+        assert!(html("> [!my-tip]").contains("data-lines=\"0-1\">My tip</p></div>"));
+        assert_eq!(
+            html("> [!tip]- T\n> x\n> > [!bug]+\n> > y"),
+            "<details class=\"callout\" data-callout=\"tip\"><summary class=\"callout-title\" data-lines=\"0-1\">\
+             T</summary><p data-lines=\"1-2\">x</p>\
+             <details class=\"callout\" data-callout=\"bug\" open=\"\"><summary class=\"callout-title\" data-lines=\"2-3\">\
+             Bug</summary><p data-lines=\"3-4\">y</p></details></details>"
+        );
+        for quote in ["> [!note", "> a [!note] b", "> [note] a", "> - [!note]", "[!note] a"] {
+            assert!(!html(quote).contains("callout"), "{quote}");
+        }
+        // Tasks in one are found where they are.
+        assert_eq!(toggle_task("> [!todo] T\n> - [ ] a", 0).unwrap(), "> [!todo] T\n> - [x] a");
+        assert!(!html("<div class=\"callout x\" onclick=\"a()\" style=\"position:fixed\">b</div>").contains(['x', 'y']));
+    }
+
+    #[test]
+    fn cells_are_aligned_and_properties_in_order() {
+        let html = render("| a | b | c |\n|:-:|--:|---|\n| 1 | 2 | 3 |", |_| None).html;
+        for cell in ["<th style=\"text-align: center\">a</th>", "<td style=\"text-align: right\">2</td>", "<td>3</td>"] {
+            assert!(html.replace("text-align:", "text-align: ").replace(":  ", ": ").contains(cell), "{html}");
+        }
+        assert!(!render("<p style=\"text-align:right\">a</p>", |_| None).html.contains("style"));
+        assert!(!render("<table><tr><td style=\"position:fixed\">a</td></tr></table>", |_| None).html.contains("fixed"));
+
+        let note = render("---\nz: 1\na: 2\nm: [y, x]\n---\n", |_| None);
+        assert_eq!(note.frontmatter.unwrap().to_string(), "{\"z\":1,\"a\":2,\"m\":[\"y\",\"x\"]}");
     }
 
     #[test]
@@ -1245,6 +1316,7 @@ mod tests {
         assert!(render("![[100%.png]]", no_resolve).html.contains("src=\"100%25.png\""));
         // Only pictures: a note, a link to a picture, and code stay what they are.
         assert!(render("![[Note]] [[a.png]]", no_resolve).html.matches("wikilink").count() == 2);
+        assert!(!render("![[Note]]", no_resolve).html.contains('!'), "a note is a link");
         assert!(render("`![[a.png]]`", no_resolve).html.contains("![[a.png]]"));
         assert!(!render("![[\"onerror=alert(1) x=\".png]]", no_resolve).html.contains("onerror=\"alert"));
     }
@@ -1420,7 +1492,7 @@ mod tests {
         assert_eq!(label_wikilinks("`[[code]]`"), "`[[code]]`");
         assert_eq!(
             label_wikilinks("![[x/a.png|300]] ![[Note]]"),
-            "<span><img src=\"x/a.png\" width=\"300\"></span> !Note"
+            "<span><img src=\"x/a.png\" width=\"300\"></span> Note"
         );
     }
 

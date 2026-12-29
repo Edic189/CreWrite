@@ -3,6 +3,7 @@
 use std::io::Cursor;
 
 use docx_rs::*;
+use pulldown_cmark::Alignment;
 
 use super::blocks::{Block, Cell, Item, Row, Span};
 use super::{fit, Drawing, Images};
@@ -189,6 +190,9 @@ impl Writer<'_> {
                 Block::Quote(inner) => {
                     self.blocks(inner, Place { indent: place.indent + STEP, quote: true, ..place });
                 }
+                Block::Callout(inner) => {
+                    self.blocks(inner, Place { indent: place.indent + STEP, ..place });
+                }
                 Block::Code { text, mermaid } => {
                     let diagram = self.images.diagrams.get(text.trim()).filter(|_| *mermaid);
                     let picture = diagram.and_then(|diagram| {
@@ -217,7 +221,7 @@ impl Writer<'_> {
                     );
                     self.paragraph(indented(p, place.indent));
                 }
-                Block::Table { header, rows } => self.table(header, rows, place),
+                Block::Table { aligned, header, rows } => self.table(aligned, header, rows, place),
             }
         }
     }
@@ -261,20 +265,25 @@ impl Writer<'_> {
         }
     }
 
-    fn table(&mut self, header: &Row, rows: &[Row], place: Place) {
+    fn table(&mut self, aligned: &[Alignment], header: &Row, rows: &[Row], place: Place) {
         let columns = rows.iter().chain([header]).map(Vec::len).max().unwrap_or(0).max(1) as i32;
         let room = (PAGE_WIDTH - place.indent) / columns - CELL_MARGINS;
-        let cell = |spans: &Cell, bold: bool| {
+        let cell = |(column, spans): (usize, &Cell), bold: bool| {
             let style = |run: Run| if bold { run.bold() } else { run };
-            let p = self.add_spans(Paragraph::new(), spans, room, &style);
+            let p = match aligned.get(column) {
+                Some(Alignment::Center) => Paragraph::new().align(AlignmentType::Center),
+                Some(Alignment::Right) => Paragraph::new().align(AlignmentType::Right),
+                _ => Paragraph::new(),
+            };
+            let p = self.add_spans(p, spans, room, &style);
             TableCell::new().add_paragraph(p)
         };
         let mut table_rows = Vec::new();
         if !header.is_empty() {
-            table_rows.push(TableRow::new(header.iter().map(|c| cell(c, true)).collect()));
+            table_rows.push(TableRow::new(header.iter().enumerate().map(|c| cell(c, true)).collect()));
         }
         for row in rows {
-            table_rows.push(TableRow::new(row.iter().map(|c| cell(c, false)).collect()));
+            table_rows.push(TableRow::new(row.iter().enumerate().map(|c| cell(c, false)).collect()));
         }
         if !table_rows.is_empty() {
             let table = Table::new(table_rows).indent(place.indent);
@@ -413,6 +422,18 @@ mod tests {
             .split("<w:p ")
             .find(|p| p.contains(&format!(">{text}</w:t>")))
             .unwrap_or_else(|| panic!("no paragraph with {text}"))
+    }
+
+    #[test]
+    fn cells_are_aligned_and_callouts_are_not_quotes() {
+        let (document, _) = xml("| a | b |\n|:-:|--:|\n| c | d |\n\n> [!note] T\n> in\n\n> q");
+        for (text, aligned) in [("a", "center"), ("b", "right"), ("c", "center"), ("d", "right")] {
+            assert!(paragraph(&document, text).contains(&format!("<w:jc w:val=\"{aligned}\"")), "{text}");
+        }
+        assert!(paragraph(&document, "T").contains("<w:b />"));
+        assert!(paragraph(&document, "in").contains("<w:ind "));
+        assert!(!paragraph(&document, "in").contains("Quote"));
+        assert!(paragraph(&document, "q").contains("Quote"));
     }
 
     #[test]

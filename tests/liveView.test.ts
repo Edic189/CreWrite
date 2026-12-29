@@ -11,15 +11,26 @@ import { noteSyntax, textStart } from "../src/ui/noteSyntax.ts";
 
 const parser = markdown({ base: markdownLanguage, extensions: noteSyntax });
 
+function drawnAs({ isDone, image, name, open }: Record<string, any>): string {
+  if (isDone !== undefined) return isDone ? "☑" : "☐";
+  if (image) return `<${[image.src, image.alt, image.width, image.height].filter(Boolean).join(" ")}>`;
+  return name ?? (open ? "⋯" : "⏎");
+}
+
 /** `text` as it is drawn when the cursor is where `|` is, or not in it without one.
- * Boxes of tasks are ☐ and ☑. `classes` are those of the parts whose text is `part`. */
+ * Boxes of tasks are ☐ and ☑, images are their address. `classes` are those of the parts whose text is `part`. */
 function draw(text: string, showMarkup = false) {
   const cursor = text.indexOf("¦");
   const state = EditorState.create({ doc: text.replace("¦", ""), extensions: parser });
   ensureSyntaxTree(state, state.doc.length, 5000);
   const isMissing = (target: string) => target === "Nema";
   const whole = [{ from: 0, to: state.doc.length }];
-  const drawn = drawNote(state, whole, cursor < 0 ? [] : [cursor], { showMarkup, isMissing });
+  const drawn = drawNote(state, whole, cursor < 0 ? [] : [cursor], {
+    showMarkup,
+    isMissing,
+    notePath: () => "a.md",
+    onTableMenu() {},
+  });
 
   let shown = "";
   let at = 0;
@@ -35,7 +46,7 @@ function draw(text: string, showMarkup = false) {
     } else if (spec.class) marks.push([state.sliceDoc(from, to), spec.class.trim()]);
     else {
       shown += state.sliceDoc(at, Math.max(at, from));
-      if (spec.widget) shown += spec.widget.isDone ? "☑" : "☐";
+      if (spec.widget) shown += drawnAs(spec.widget);
       at = Math.max(at, to);
     }
   }
@@ -71,7 +82,7 @@ test("headings", () => {
 });
 
 test("line numbers have the size of the text beside them", () => {
-  const sizes = (name = "") => name.split(" ").filter((c) => /^cm-(heading|h\d|first|properties|code-block|table)$/.test(c)).sort();
+  const sizes = (name = "") => name.split(" ").filter((c) => /^cm-(heading|h\d|first|properties|property|code-block|row.*|callout-first|hidden-line)$/.test(c)).sort();
   const texts = ["# One\n\n## Two ##\ntext\n\nThree\nand\n===\n\n#tag\n", "One\n---\n> # Two\n> > ### Three\n> text\n\n```\n# no\n```\n\n| a |\n|---|\n| b |\n", "---\na: 1\n---\n# One\n"];
   for (const text of texts) {
     const { lines } = draw(text);
@@ -90,7 +101,7 @@ test("links", () => {
   assert.deepEqual(draw("[[#x]]").classes("#x"), ["cm-link"]);
   assert.deepEqual(draw("see https://x.hr/a_b, ok").classes("https://x.hr/a_b"), ["cm-link"]);
   assert.equal(draw("[[A¦]] [[B]]").shown, "[[A]] B");
-  assert.equal(draw("[ ] [text] [a][b] ![x](y.png) ![[z.png]]").shown, "[ ] [text] [a][b] ![x](y.png) ![[z.png]]");
+  assert.equal(draw("[ ] [text] [a][b]").shown, "[ ] [text] [a][b]");
   assert.deepEqual(draw("a[^1]\n\n[^1]: note").shown, "a1\n\n[^1]: note");
 });
 
@@ -111,32 +122,74 @@ test("lists and tasks", () => {
   assert.deepEqual(draw("¦- a").classes("-"), []);
 });
 
+test("images", () => {
+  assert.equal(draw("a ![x](y%20z.png) b").shown, "a <y%20z.png x> b");
+  assert.equal(draw('![x *y*](<y z.png> "t")').shown, "<y z.png x *y*>");
+  assert.equal(draw("![[a/y 1.png]] ![[y.PNG|300]] ![[y.jpg|300x20]] ![[y.webp|opis]]").shown,
+    "<a/y 1.png a/y 1.png> <y.PNG 300> <y.jpg 300 20> <y.webp opis>");
+  assert.equal(draw("![[Note]] ![[Nema|x]]").shown, "Note x", "a note is a link");
+  assert.equal(draw("![x][y] ![x]").shown, "![x][y] ![x]");
+  assert.equal(draw("a ![x](y.png)¦ b").shown, "a ![x](y.png)<y.png x> b", "as it's written, and under that the image");
+  assert.equal(draw("![x](y.png)", true).shown, "![x](y.png)");
+});
+
+test("callouts", () => {
+  const note = draw("> [!note] Title\n> text\n\n> [!TIP]-\n> a\n> > b\n\n> [x] c");
+  assert.equal(note.shown, "> Title\n> text\n\n> Tip\n> a\n> > b\n\n> [x] c");
+  assert.deepEqual(note.lines, {
+    1: "cm-quote cm-callout cm-callout-note cm-callout-first",
+    2: "cm-quote cm-callout cm-callout-note cm-callout-last",
+    4: "cm-quote cm-callout cm-callout-good cm-callout-first",
+    5: "cm-quote cm-callout cm-callout-good",
+    6: "cm-quote cm-inner-quote cm-callout cm-callout-good cm-callout-last",
+    8: "cm-quote",
+  });
+  assert.deepEqual(note.classes("[!note] Title"), ["cm-callout-title"]);
+  assert.equal(draw("> [!note]¦ Title").shown, "> [!note] Title");
+  assert.equal(draw("> [!note]\n> a¦").shown, "> Note\n> a");
+});
+
 test("quotes, code, rules and tables", () => {
   const quote = draw("> a\n> > b\nlazy");
   assert.deepEqual(quote.classes("> "), ["cm-box cm-unseen", "cm-box cm-unseen", "cm-box cm-unseen"]);
   assert.deepEqual(quote.lines, { 1: "cm-quote", 2: "cm-quote", 3: "cm-quote" });
   const code = draw("```js\n**a**\n```\n\n---\n\n| a |\n|--|\n| b |");
-  assert.equal(code.shown, "js\n**a**\n\n\n\n\n| a |\n|--|\n| b |");
+  assert.equal(code.shown, "js\n**a**\n\n\n\n\na\n\nb");
   assert.deepEqual(code.lines, {
     1: "cm-code-block cm-code-start",
     2: "cm-code-block",
     3: "cm-code-block cm-code-end",
     5: "cm-rule",
-    7: "cm-table",
-    8: "cm-table",
-    9: "cm-table",
+    7: "cm-row cm-row-head",
+    8: "cm-row cm-row-rule",
+    9: "cm-row",
   });
+  assert.deepEqual(draw("| a |\n|--|", true).lines, { 1: "cm-table", 2: "cm-table" });
+  const table = draw("| a | **b** |\n|--|:-:|\n| c<br>¦ |  |");
+  assert.equal(table.shown, "ab⋯\n\nc⏎");
+  assert.deepEqual(table.classes("| **b** |"), ["cm-cell cm-cell-center"]);
   assert.equal(draw("```js\na¦\n```").shown, "```js\na\n```");
 });
 
-test("properties are not text", () => {
-  const { shown, lines } = draw("---\ntags: [a, b]\nx: **y**\n---\n# Title\n");
-  assert.equal(shown, "---\ntags: [a, b]\nx: **y**\n---\nTitle\n");
-  assert.deepEqual(Object.values(lines), [
-    ...Array(3).fill("cm-properties"),
-    "cm-properties cm-properties-end",
-    "cm-heading cm-h1",
-  ]);
+test("properties", () => {
+  const text = '---\ntags: [a, "b c"]\nx: "**y**"\nlist:\n  - d\n\nodd\n---\n# Title\n';
+  const { shown, lines, classes } = draw(text);
+  assert.equal(shown, '\ntags: a, b c\nx: **y**\nlist:\n  - d\n\nodd\n\nTitle\n');
+  assert.deepEqual(lines, {
+    1: "cm-properties cm-hidden-line",
+    2: "cm-properties cm-property",
+    3: "cm-properties cm-property",
+    4: "cm-properties cm-property",
+    5: "cm-properties cm-property",
+    6: "cm-properties cm-property cm-property-other",
+    7: "cm-properties cm-property cm-property-other",
+    8: "cm-properties cm-hidden-line cm-properties-end",
+    9: "cm-heading cm-h1",
+  });
+  assert.deepEqual([classes("a"), classes("b c"), classes("d")], Array(3).fill(["cm-chip"]));
+  assert.deepEqual(classes("tags: "), ["cm-property-name"]);
+  assert.equal(draw(text.replace("x:", "x¦:")).shown, shown.replace("x: **y**", 'x: "**y**"'));
+  assert.equal(draw(text, true).shown, text);
   const start = (text: string) => textStart(EditorState.create({ doc: text }).doc);
   assert.deepEqual([start("---\na\n...\nb"), start("---\na"), start(" ---\na\n---"), start("---\n---")], [10, 0, 0, 7]);
 });

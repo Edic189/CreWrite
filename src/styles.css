@@ -762,7 +762,7 @@ button {
 }
 .editor-mount {
   display: flex;
-  margin-inline: -2px; /* room for the cursor at the start of a line */
+  margin-inline: -2px; /* as wide as the padding of the text in it (see editor.ts) */
 }
 .note-body.mode-edit .preview,
 .note-body.mode-preview .editor-mount {
@@ -943,6 +943,46 @@ button {
 .menu-hint {
   color: var(--text-dim);
 }
+/* What can be done to the selected text, above it. */
+.cm-selection-bar {
+  display: flex;
+  gap: 2px;
+  padding: 4px;
+  font: 14px/1 var(--font-ui);
+}
+.cm-selecting .cm-selection-bar,
+.cm-editor:not(.cm-focused) .cm-selection-bar {
+  display: none;
+}
+.cm-selection-bar button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 28px;
+  height: 28px;
+  padding: 0 6px;
+  border: none;
+  border-radius: 6px;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+.cm-selection-bar button[hidden] {
+  display: none;
+}
+.cm-selection-bar button:hover {
+  background: var(--bg-hover);
+}
+.cm-selection-bar button[aria-pressed="true"] {
+  background: var(--bg-active);
+  color: var(--accent-text);
+}
+.cm-selection-bar i {
+  font-family: var(--note-font);
+}
+
 .menu-line {
   height: 1px;
   margin: 6px 10px;
@@ -972,6 +1012,7 @@ button {
 .properties {
   margin-bottom: 24px;
   font-size: 14px;
+  line-height: 1.6;
 }
 
 .property-row {
@@ -995,7 +1036,7 @@ button {
   word-break: break-word;
 }
 
-.chip {
+:is(.chip, .cm-chip) {
   background: var(--bg-active);
   color: var(--accent-text);
   border-radius: 10px;
@@ -1174,22 +1215,25 @@ button {
   margin: 0.2em 0;
 }
 
-.md-body table {
-  border-collapse: collapse;
-  min-width: 60%;
-  font-size: 0.95em;
+.md-body table,
+.cm-content {
+  border-spacing: 0;
 }
-
-.md-body th,
-.md-body td {
+:is(.md-body th, .md-body td, .cm-cell) {
+  min-width: 72px; /* a new table has nothing in it */
   padding: 8px 24px 8px 0;
   border-bottom: 1px solid var(--border);
+  font-size: 0.95em;
   text-align: left;
+  vertical-align: top;
 }
-
-.md-body th {
+/* An address may break anywhere, or it would push the table out of the window. */
+:is(.md-body td a, .cm-cell .cm-link) {
+  overflow-wrap: anywhere;
+}
+:is(.md-body th, .cm-row-head .cm-cell) {
   border-bottom-color: var(--text);
-  font: 600 14px var(--font-ui);
+  font: 600 14px/1.6 var(--font-ui);
   color: var(--text-dim);
 }
 
@@ -1199,12 +1243,51 @@ button {
   margin: 1.5em 0;
 }
 
-.md-body img {
+:is(.md-body, .cm-image) img {
   max-width: 100%;
 }
-.md-body .image-missing {
+.image-missing {
   color: var(--error);
   font-size: 0.9em;
+}
+
+/* Boxes with a title: `> [!note] Title`. */
+.callout,
+.cm-callout {
+  --title: var(--accent-text);
+}
+:is(.callout-good, .cm-callout-good) {
+  --title: color-mix(in srgb, #1d8a4e 65%, var(--text));
+}
+:is(.callout-warning, .cm-callout-warning) {
+  --title: color-mix(in srgb, #c27400 55%, var(--text));
+}
+:is(.callout-bad, .cm-callout-bad) {
+  --title: color-mix(in srgb, #dc2626 58%, var(--text));
+}
+:is(.callout-quiet, .cm-callout-quiet) {
+  --title: var(--text-dim);
+}
+.callout {
+  margin: 0 0 1em;
+  padding: 12px 17px;
+  background: var(--pre-bg);
+}
+.md-body .callout > :last-child {
+  margin-bottom: 0;
+}
+.md-body .callout > :nth-child(2) {
+  margin-top: 0;
+}
+:is(.callout-title, .cm-callout-title) {
+  font: 600 14px/1.6 var(--font-ui);
+  color: var(--title);
+}
+.md-body .callout-title {
+  margin: 0;
+}
+summary.callout-title {
+  cursor: pointer;
 }
 
 /* ---- Wikilinks & tags (Phase 3) ---- */
@@ -1229,6 +1312,7 @@ button {
 }
 
 .md-body mark,
+.cm-selection-bar mark,
 .cm-highlight {
   padding: 0.1em 0.15em;
   border-radius: 3px;
@@ -1257,6 +1341,19 @@ button {
 .cm-editor .cm-numbers .cm-gutterElement {
   padding-inline: 0 8px;
   text-align: right;
+}
+.cm-numbers .cm-property {
+  padding-top: 3px;
+}
+.cm-numbers .cm-callout-first {
+  padding-top: 12px;
+}
+.cm-drawn .cm-numbers .cm-row:not(.cm-row-rule) {
+  padding-top: 8px;
+}
+/* The numbers of lines that aren't shown would be over the next ones. */
+.cm-drawn .cm-numbers :is(.cm-hidden-line, .cm-row-rule) {
+  visibility: hidden !important;
 }
 .cm-numbers span {
   color: var(--text-dim);
@@ -1322,12 +1419,13 @@ button {
   border-radius: 0;
 }
 .cm-quote {
-  background: repeating-linear-gradient(
+  --quote-lines: repeating-linear-gradient(
       to right,
       var(--border) 0 3px,
       transparent 3px var(--quote)
     )
-    calc(2px + var(--quotes-at)) 0 / calc(var(--quotes) * var(--quote)) 100% no-repeat;
+    var(--quotes-at) 0 / calc(var(--quotes) * var(--quote)) 100% no-repeat;
+  background: var(--quote-lines);
   color: var(--text-dim);
 }
 
@@ -1379,18 +1477,125 @@ button {
   font-size: 0.75em;
   vertical-align: super;
 }
-/* The parser takes the last line of the properties for the line under a heading. */
+
+/* A line that has nothing to show, but is still there for the cursor. */
+.cm-content .cm-hidden-line {
+  font-size: 0;
+  line-height: 0;
+}
+
+/* Properties: names in one column, values in the other. */
 .cm-properties {
   font-family: var(--font-ui);
   font-size: 14px;
   color: var(--text-dim);
 }
-.cm-content .cm-properties-end {
-  padding-bottom: 14px;
+.cm-content .cm-property {
+  padding: 3px 0 3px 100px;
+  text-indent: -100px;
+  color: var(--text);
 }
-.cm-properties span {
+.cm-property > * {
+  text-indent: 0;
+}
+.cm-property-name {
+  display: inline-block;
+  min-width: 100px;
+  color: var(--text-dim);
+}
+.cm-content .cm-property-other {
+  padding-left: 0;
+  text-indent: 0;
+  color: var(--text-dim);
+}
+.cm-content .cm-properties-end.cm-hidden-line {
+  height: 24px;
+}
+/* The parser takes the last of them for a heading. */
+.cm-properties span:not(.cm-unseen, .cm-unseen *) {
   font-weight: inherit !important;
-  color: inherit !important;
+}
+.cm-property span:not(.cm-property-name, .cm-property-name *, .cm-chip, .cm-chip *, .cm-unseen) {
+  color: inherit;
+}
+
+/* Tables: lines next to each other that are rows make a table. */
+.cm-content .cm-row {
+  display: table-row;
+  text-indent: 0 !important; /* in a list, for its marks */
+}
+.cm-cell {
+  display: table-cell;
+  /* Columns are at least as wide as their longest word. */
+  overflow-wrap: break-word;
+  word-break: normal;
+  text-indent: 0;
+}
+/* The height of a line, also when nothing is in it. */
+.md-body :is(th, td):empty::after,
+.cm-cell::after {
+  content: "\200b";
+}
+.cm-row .cm-cell-center {
+  text-align: center;
+}
+.cm-row .cm-cell-right {
+  text-align: right;
+}
+.cm-row-head .cm-cell {
+  position: relative;
+}
+.cm-row-rule .cm-cell {
+  padding-block: 0;
+  border: none;
+}
+.cm-content :is(.cm-row-rule, .cm-row-rule *) {
+  font-size: 0;
+  line-height: 0;
+}
+.cm-table-button {
+  position: absolute;
+  top: 6px;
+  right: 0;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: none;
+  color: var(--text-dim);
+  font: 600 14px/1 var(--font-ui);
+  cursor: pointer;
+}
+.cm-table-button:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.cm-image {
+  display: inline-block;
+  max-width: 100%;
+}
+.cm-image-under {
+  display: block;
+}
+.cm-image img {
+  height: auto;
+  vertical-align: bottom;
+}
+
+.cm-content .cm-callout {
+  background: var(--quote-lines, none), var(--pre-bg);
+  color: var(--text);
+}
+.cm-content .cm-callout.cm-inner-quote {
+  color: var(--text-dim);
+}
+.cm-content .cm-callout-first {
+  padding-top: 12px;
+}
+.cm-content .cm-callout-last {
+  padding-bottom: 12px;
 }
 
 .mermaid-rendered {

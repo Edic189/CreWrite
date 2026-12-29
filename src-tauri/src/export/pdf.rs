@@ -14,6 +14,7 @@ use genpdf::render::Area;
 use genpdf::style::{Color, Style};
 use genpdf::{Context, Element, Margins, Position, RenderResult, Size};
 use printpdf::BuiltinFont;
+use pulldown_cmark::Alignment;
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::blocks::{Block, Row, Span};
@@ -229,6 +230,7 @@ struct Text {
     started: bool,
     size: u8,
     code_font: CodeFont,
+    aligned: Alignment,
     /// Space before and after, in mm.
     above: f64,
     below: f64,
@@ -271,6 +273,14 @@ impl Element for Text {
                 self.drop.set(ascent(&line, glyph_height) - glyph_height);
             }
             self.above = 0.0;
+            let free = || (f64::from(area.size().width) - width(fonts, &line, self.size)).max(0.0);
+            let left = match self.aligned {
+                Alignment::Center => free() / 2.0,
+                Alignment::Right => free(),
+                Alignment::Left | Alignment::None => 0.0,
+            };
+            let mut area = area.clone();
+            area.add_offset(Position::new(left, 0));
             draw_line(fonts, &area, line, y, glyph_height, self.size)?;
             used = y + line_height;
             self.next = self.lines.as_mut().and_then(Iterator::next);
@@ -283,6 +293,16 @@ impl Element for Text {
             has_more: self.next.is_some(),
         })
     }
+}
+
+/// How wide a line is without the space at its end, in mm.
+fn width(fonts: &Fonts<'_>, line: &Line, size: u8) -> f64 {
+    let ends = line.iter().map(|(x, piece)| match piece {
+        Piece::Text(text, _) if text.trim_end().is_empty() => 0.0,
+        Piece::Text(text, look) => x + fonts.width(text.trim_end(), *look, size),
+        Piece::Picture { width, .. } => x + width,
+    });
+    ends.fold(0.0, f64::max)
 }
 
 fn draw_line(
@@ -553,6 +573,7 @@ impl<'a> Writer<'a> {
             started: false,
             size,
             code_font: self.code_font.clone(),
+            aligned: Alignment::None,
             above: 0.0,
             below: 0.0,
             drop: Drop::default(),
@@ -618,9 +639,10 @@ impl<'a> Writer<'a> {
                         out.push(Space(2.5));
                     }
                 }
-                Block::Quote(blocks) => {
+                Block::Quote(blocks) | Block::Callout(blocks) => {
+                    let quote = quote || matches!(block, Block::Quote(_));
                     out.push(Indented {
-                        inner: self.layout(blocks, true, true, &Drop::default())?,
+                        inner: self.layout(blocks, true, quote, &Drop::default())?,
                         left: 5.0,
                         drop: Drop::default(),
                         bar: true,
@@ -650,8 +672,8 @@ impl<'a> Writer<'a> {
                     out.push(Rule);
                     out.push(Space(gap));
                 }
-                Block::Table { header, rows } => {
-                    if let Some(table) = self.table(header, rows)? {
+                Block::Table { aligned, header, rows } => {
+                    if let Some(table) = self.table(aligned, header, rows)? {
                         out.push(table);
                         out.push(Space(gap));
                     }
@@ -661,7 +683,7 @@ impl<'a> Writer<'a> {
         Ok(out)
     }
 
-    fn table(&self, header: &Row, rows: &[Row]) -> AppResult<Option<TableLayout>> {
+    fn table(&self, aligned: &[Alignment], header: &Row, rows: &[Row]) -> AppResult<Option<TableLayout>> {
         let columns = rows.iter().chain([header]).map(Vec::len).max().unwrap_or(0);
         if columns == 0 {
             return Ok(None);
@@ -675,7 +697,8 @@ impl<'a> Writer<'a> {
             let mut row = table.row();
             for column in 0..columns {
                 let spans = cells.get(column).map_or(&[][..], Vec::as_slice);
-                let text = self.text(spans, BODY_SIZE, bold, false);
+                let aligned = aligned.get(column).copied().unwrap_or(Alignment::None);
+                let text = Text { aligned, ..self.text(spans, BODY_SIZE, bold, false) };
                 row.push_element(text.padded(Margins::trbl(1, 2, 1, 2)));
             }
             row.push().map_err(|e| AppError::Export(format!("PDF table row failed: {e}")))?;
@@ -941,7 +964,7 @@ mod tests {
         // Enough for several pages, and in all kinds of places.
         let mut blocks: Vec<Block> = (0..6).map(|_| Block::Para(vec![photo(), icon(), span("🎉🎉")])).collect();
         blocks.push(Block::Heading(1, vec![photo()]));
-        blocks.push(Block::Table { header: vec![vec![icon()]], rows: vec![vec![vec![photo()]]; 5] });
+        blocks.push(Block::Table { aligned: vec![Alignment::Right], header: vec![vec![icon()]], rows: vec![vec![vec![photo()]]; 5] });
         blocks.push(Block::Quote(vec![Block::Para(vec![photo()])]));
         let pdf = render(&blocks, &images).unwrap();
 

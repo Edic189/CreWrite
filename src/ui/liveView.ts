@@ -4,11 +4,16 @@
 
 import { syntaxTree } from "@codemirror/language";
 import { searchPanelOpen } from "@codemirror/search";
-import { type EditorSelection, type EditorState, type Extension, Prec, type Range, StateEffect } from "@codemirror/state";
+import { type EditorSelection, type EditorState, type Extension, Prec, StateEffect } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate, WidgetType } from "@codemirror/view";
 import type { SyntaxNode } from "@lezer/common";
 
+import { calloutAt } from "./callouts.ts";
+import { Drawing, type Span } from "./drawing.ts";
+import { imageOf, ImageWidget } from "./liveImages.ts";
 import { textStart } from "./noteSyntax.ts";
+import { drawProperty } from "./properties.ts";
+import { drawTable, type OpenTableMenu, tableCells } from "./tables.ts";
 
 export interface LiveOptions {
   /** Show the characters of the markup everywhere. */
@@ -17,17 +22,14 @@ export interface LiveOptions {
   isMissing: (target: string) => boolean;
   /** A link or a tag was clicked. `source` is how it is written. */
   onFollow: (source: string) => void;
-}
-
-interface Span {
-  from: number;
-  to: number;
+  /** The path of the note, which the addresses of its images start from. */
+  notePath: () => string;
+  onTableMenu: OpenTableMenu;
 }
 
 /** Notes were added, renamed or deleted, so other links may be missing now. */
 export const notesChanged = StateEffect.define<null>();
 
-const hidden = Decoration.replace({});
 const BULLETS = 3;
 const isMac = /Mac/.test(navigator.platform);
 
@@ -79,41 +81,64 @@ function countParents(node: SyntaxNode | null, name: string): number {
   return count;
 }
 
+/** A line break written as `<br>`. For the cursor it's one character. */
+class LineBreak extends WidgetType {
+  eq(): boolean {
+    return true;
+  }
+
+  toDOM(): HTMLElement {
+    return document.createElement("br");
+  }
+}
+
+function lineBreaksIn(drawn: DecorationSet): DecorationSet {
+  return drawn.update({ filter: (_from, _to, { spec }) => spec.widget instanceof LineBreak });
+}
+
+/** The title of a callout that has none of its own: what it is. */
+class CalloutName extends WidgetType {
+  private name: string;
+
+  constructor(name: string) {
+    super();
+    this.name = name;
+  }
+
+  eq(other: CalloutName): boolean {
+    return this.name === other.name;
+  }
+
+  toDOM(): HTMLElement {
+    const title = document.createElement("span");
+    title.textContent = this.name;
+    return title;
+  }
+
+  ignoreEvent(): boolean {
+    return false;
+  }
+}
+
 /** How to draw the parts of a note in `spans`. `places` are where the ends of the
  * selection are: markup that touches one of them is shown. */
 export function drawNote(
   state: EditorState,
   spans: readonly Span[],
   places: readonly number[],
-  { showMarkup, isMissing }: Pick<LiveOptions, "showMarkup" | "isMissing">,
+  { showMarkup, isMissing, notePath, onTableMenu }: Omit<LiveOptions, "onFollow">,
 ): DecorationSet {
   const { doc } = state;
   const tree = syntaxTree(state);
   const start = textStart(doc);
-  const drawn: Range<Decoration>[] = [];
+  const drawing = new Drawing(state, places, showMarkup);
+  const isShown = drawing.isShown.bind(drawing);
+  const isLineShown = drawing.isLineShown.bind(drawing);
+  const hide = drawing.hide.bind(drawing);
+  const mark = drawing.mark.bind(drawing);
+  const line = drawing.line.bind(drawing);
+  const lines = drawing.lines.bind(drawing);
 
-  const isShown = (from: number, to: number) =>
-    showMarkup || places.some((place) => place >= from && place <= to);
-  const isLineShown = (at: number) => isShown(doc.lineAt(at).from, doc.lineAt(at).to);
-  const hide = (from: number, to: number) => {
-    if (from < to) drawn.push(hidden.range(from, to));
-  };
-  const mark = (from: number, to: number, className: string, style?: string) => {
-    if (from >= to) return;
-    const attributes = style ? { style } : undefined;
-    // Inclusive, or a box that starts at the same place would not be in it.
-    drawn.push(Decoration.mark({ class: className, attributes, inclusiveStart: true }).range(from, to));
-  };
-  const line = (at: number, className: string, style?: string) => {
-    const attributes = style ? { style } : undefined;
-    drawn.push(Decoration.line({ class: className, attributes }).range(doc.lineAt(at).from));
-  };
-  const lines = ({ from, to }: Span, within: Span, className: string) => {
-    const last = Math.min(to, within.to);
-    for (let at = doc.lineAt(Math.max(from, within.from)).from; at <= last; at = doc.lineAt(at).to + 1) {
-      line(at, className);
-    }
-  };
   /** Hide what is in a link before and after its text, and draw the text as a link. */
   const link = (whole: Span, text: Span, className = "cm-link") => {
     if (!isShown(whole.from, whole.to)) {
@@ -134,12 +159,13 @@ export function drawNote(
     }
   };
 
-  const wikiLink = (node: SyntaxNode) => {
+  /** `whole` also has the "!" of a note that is embedded, which is shown as a link. */
+  const wikiLink = (node: SyntaxNode, whole: Span = node) => {
     const inner = doc.sliceString(node.from + 2, node.to - 2);
     const target = inner.split(/\\?[|#^]/)[0].trim();
     const label = /^(.*?\\?\|\s*)\S/.exec(inner)?.[1].length ?? 0;
     const className = target && isMissing(target) ? "cm-link cm-missing" : "cm-link";
-    link(node, { from: node.from + 2 + label, to: node.to - 2 }, className);
+    link(whole, { from: node.from + 2 + label, to: node.to - 2 }, className);
   };
 
   const markdownLink = (node: SyntaxNode) => {
@@ -153,6 +179,36 @@ export function drawNote(
     const isNote = doc.sliceString(node.from, node.from + 2) === "[^";
     const isDefinition = doc.sliceString(node.to, node.to + 1) === ":" && doc.lineAt(node.from).from === node.from;
     if (isNote && !isDefinition) link(node, { from: node.from + 2, to: node.to - 1 }, "cm-link cm-footnote");
+  };
+
+  const image = (node: SyntaxNode) => {
+    const source = imageOf(state, node);
+    const { from, to } = node;
+    const embedded = node.getChild("WikiLink");
+    if (!source && embedded) {
+      wikiLink(embedded, node);
+    } else if (!source || showMarkup) {
+      mark(from, to, "cm-raw");
+    } else if (isShown(from, to)) {
+      mark(from, to, "cm-raw");
+      drawing.add(to, new ImageWidget(source, notePath(), true));
+    } else {
+      drawing.replace(from, to, new ImageWidget(source, notePath(), false));
+    }
+  };
+
+  const callout = (node: SyntaxNode, span: Span) => {
+    const head = calloutAt(state, node);
+    if (!head) return;
+    const last = doc.lineAt(node.to);
+    lines(node, span, `cm-callout cm-callout-${head.look}`);
+    line(node.from, "cm-callout-first");
+    line(last.from, "cm-callout-last");
+    const { to } = doc.lineAt(node.from);
+    mark(head.from, to, "cm-callout-title");
+    if (isShown(head.from, to)) return;
+    if (head.titleFrom < to) hide(head.from, head.titleFrom);
+    else drawing.replace(head.from, to, new CalloutName(head.name));
   };
 
   const inline = (span: Span) => (ref: { name: string; from: number; to: number; node: SyntaxNode }) => {
@@ -203,13 +259,18 @@ export function drawNote(
         if (!/^(Link|Image|LinkReference|Autolink)$/.test(parent?.name ?? "")) mark(from, to, "cm-link");
         break;
       case "WikiLink":
-        if (parent?.name === "Embed") mark(parent.from, parent.to, "cm-raw");
-        else wikiLink(node);
+        wikiLink(node);
         return false;
+      case "Embed":
+      case "Image":
+        image(node);
+        return false;
+      case "Blockquote":
+        callout(node, span);
+        break;
       case "Hashtag":
         if (parent?.name !== "Link" || !parent.getChild("URL")) mark(from, to, "cm-tag");
         break;
-      case "Image":
       case "LinkReference":
         mark(from, to, "cm-raw");
         break;
@@ -218,8 +279,15 @@ export function drawNote(
         line(from, "cm-rule");
         hide(from, to);
         break;
+      case "HTMLTag":
+        // The only way to have a line break in a cell.
+        if (/^<br\s*\/?>$/i.test(state.sliceDoc(from, to)) && !showMarkup) {
+          drawing.replace(from, to, new LineBreak());
+        }
+        break;
       case "Table":
-        lines(node, span, "cm-table");
+        if (showMarkup) lines(node, span, "cm-table");
+        else drawTable(drawing, node, span, onTableMenu);
         break;
       case "HTMLBlock":
       case "CommentBlock":
@@ -243,6 +311,16 @@ export function drawNote(
     return true;
   };
 
+  /** The quotes that a mark is in, from the outermost. A mark is in the innermost block
+   * that goes on in its line, so its place in the line says which quote it is of. */
+  const quotesAround = (mark: SyntaxNode): SyntaxNode[] => {
+    const quotes: SyntaxNode[] = [];
+    for (let node: SyntaxNode | null = mark; node; node = node.parent) {
+      if (node.name === "Blockquote") quotes.unshift(node);
+    }
+    return quotes;
+  };
+
   /** What a line starts with: the marks of lists and quotes, and the room for them. The
    * text after them starts at the same place in every line of an item. */
   const lineStart = (from: number, to: number) => {
@@ -251,6 +329,7 @@ export function drawNote(
     let [lists, quotes] = [0, 0];
     let [boxedLists, boxedQuotes] = [0, 0];
     let listsBeforeQuote = 0;
+    let callouts = 0; // quotes that are boxes, without a line beside them
     const box = (start: number, end: number, className: string, inLists: number, inQuotes: number) => {
       mark(start, end, `cm-box ${className}`, `min-width:${width(inLists, inQuotes)}`);
       boxedLists += inLists;
@@ -265,11 +344,13 @@ export function drawNote(
       const node = tree.resolveInner(at, 1);
 
       if (node.name === "QuoteMark") {
-        if (quotes === 0) listsBeforeQuote = countParents(node, "ListItem");
+        const quote = quotesAround(node)[quotes];
+        if (quotes === 0) listsBeforeQuote = countParents(quote ?? node, "ListItem");
         if (before < at && listsBeforeQuote > lists) box(before, at, "", listsBeforeQuote - lists, 0);
         lists = Math.max(lists, listsBeforeQuote);
         const end = afterSpace(node.to);
         box(at, end, isLineShown(from) ? "" : "cm-unseen", 0, 1);
+        if (callouts === quotes && quote && calloutAt(state, quote)) callouts++;
         quotes++;
         at = end;
         continue;
@@ -284,7 +365,7 @@ export function drawNote(
         if (task && !isShown(at, task.to)) {
           const isDone = doc.sliceString(task.from + 1, task.from + 2) !== " ";
           const widget = new TaskBox(isDone, task.from + 1 - at);
-          drawn.push(Decoration.replace({ widget }).range(at, task.to));
+          drawing.replace(at, task.to, widget);
         } else if (!task && /[-*+]/.test(doc.sliceString(at, at + 1)) && !isShown(node.from, node.to)) {
           mark(node.from, node.to, `cm-bullet cm-bullet-${(level - 1) % BULLETS}`);
         }
@@ -302,11 +383,12 @@ export function drawNote(
     }
 
     if (lists + quotes === 0) return;
-    const className = quotes > 0 ? "cm-quote" : "cm-in-list";
+    const isInner = callouts > 0 && quotes > callouts;
+    const className = quotes > 0 ? `cm-quote${isInner ? " cm-inner-quote" : ""}` : "cm-in-list";
     const style = [
-      `padding-left:calc(2px + ${width(lists, quotes)})`,
+      `padding-left:${width(lists, quotes)}`,
       `text-indent:calc(-1 * ${width(boxedLists, boxedQuotes)})`,
-      ...(quotes > 0 ? [`--quotes:${quotes}`, `--quotes-at:${width(listsBeforeQuote, 0)}`] : []),
+      ...(quotes > 0 ? [`--quotes:${quotes - callouts}`, `--quotes-at:${width(listsBeforeQuote, callouts)}`] : []),
     ];
     line(from, className, style.join(";"));
   };
@@ -314,13 +396,13 @@ export function drawNote(
   for (const span of spans) {
     for (let at = doc.lineAt(span.from).from; at <= span.to; ) {
       const { from, to } = doc.lineAt(at);
-      if (from < start) line(from, to + 1 < start ? "cm-properties" : "cm-properties cm-properties-end");
+      if (from < start) drawProperty(drawing, from, from === 0, to + 1 >= start);
       else lineStart(from, to);
       at = to + 1;
     }
     tree.iterate({ ...span, enter: inline(span) });
   }
-  return Decoration.set(drawn, true);
+  return drawing.finish();
 }
 
 /** The link or tag at a place, as it is written. */
@@ -339,6 +421,7 @@ export function liveView(options: LiveOptions): Extension {
 
   class Live {
     decorations: DecorationSet;
+    lineBreaks: DecorationSet;
     /** See `drawNote`. */
     places: number[];
     /** The mouse button is down. Until it's let go nothing is shown or hidden, or the
@@ -350,6 +433,7 @@ export function liveView(options: LiveOptions): Extension {
     constructor(view: EditorView) {
       this.places = this.placesIn(view);
       this.decorations = drawNote(view.state, view.visibleRanges, this.places, options);
+      this.lineBreaks = lineBreaksIn(this.decorations);
     }
 
     placesIn(view: EditorView): number[] {
@@ -367,6 +451,7 @@ export function liveView(options: LiveOptions): Extension {
       const hasOtherNotes = transactions.some((tr) => tr.effects.some((effect) => effect.is(notesChanged)));
       if (docChanged || viewportChanged || !isSame || isParsed || hasOtherNotes) {
         this.decorations = drawNote(state, view.visibleRanges, this.places, options);
+        this.lineBreaks = lineBreaksIn(this.decorations);
       }
     }
 
@@ -424,6 +509,7 @@ export function liveView(options: LiveOptions): Extension {
 
   const plugin = ViewPlugin.fromClass(Live, {
     decorations: (live) => live.decorations,
+    provide: (live) => EditorView.atomicRanges.of((view) => view.plugin(live)?.lineBreaks ?? Decoration.none),
     eventHandlers: {
       mousedown(event, view) {
         this.press(event, view);
@@ -434,7 +520,8 @@ export function liveView(options: LiveOptions): Extension {
     },
   });
   // Below the colours of the syntax, or those would cut the boxes at the start of a line.
-  return Prec.low(plugin);
+  if (options.showMarkup) return Prec.low(plugin);
+  return [Prec.low(plugin), tableCells, EditorView.editorAttributes.of({ class: "cm-drawn" })];
 }
 
 /** Go to the text of a footnote, if `source` is a link to one. */
