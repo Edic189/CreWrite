@@ -6,9 +6,10 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use tauri::{AppHandle, State};
-use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
 use crate::compile;
 use crate::config;
@@ -99,14 +100,20 @@ pub async fn read_note(state: State<'_, AppState>, path: String) -> AppResult<St
     state.with_root(|root| fs_ops::read_note(root, &path))
 }
 
-/// Save a Markdown note's contents (creating parents if needed).
+/// Save a Markdown note's contents (creating parents if needed). With
+/// `expected` set, fails with `Conflict` if the file no longer holds that
+/// content; without it, overwrites unconditionally.
 #[tauri::command]
 pub async fn write_note(
     state: State<'_, AppState>,
     path: String,
     content: String,
+    expected: Option<String>,
 ) -> AppResult<()> {
-    state.with_root(|root| fs_ops::write_note(root, &path, &content))
+    state.with_root(|root| match &expected {
+        Some(expected) => fs_ops::save_note(root, &path, &content, expected),
+        None => fs_ops::write_note(root, &path, &content),
+    })
 }
 
 /// Create a new, empty note.
@@ -254,7 +261,8 @@ pub async fn app_info(app: AppHandle) -> AppResult<AppInfo> {
 
 /// Export notes to `format` ("docx" | "pdf"), converted in-process (no external
 /// tools). Opens a native Save dialog (single/combined) or a folder picker
-/// (one-per-note). Returns the number of files written, or `None` if cancelled.
+/// (one-per-note), and asks before replacing files in that folder. Returns the
+/// number of files written, or `None` if cancelled.
 #[tauri::command]
 pub async fn export_documents(
     app: AppHandle,
@@ -301,15 +309,38 @@ pub async fn export_documents(
             return Ok(None);
         };
         let dir = folder.into_path().map_err(|e| AppError::InvalidPath(e.to_string()))?;
-        let mut count = 0;
-        for doc in &docs {
-            let safe = doc.name.replace(['/', '\\'], "_");
-            let bytes = export::convert(&doc.content, ext, &images)?;
-            std::fs::write(dir.join(format!("{safe}.{ext}")), bytes)
-                .map_err(|e| AppError::io(&dir, e))?;
-            count += 1;
+        let outputs: Vec<PathBuf> = docs
+            .iter()
+            .map(|doc| dir.join(format!("{}.{ext}", doc.name.replace(['/', '\\'], "_"))))
+            .collect();
+
+        let existing: Vec<String> = outputs
+            .iter()
+            .filter(|out| out.exists())
+            .filter_map(|out| Some(out.file_name()?.to_string_lossy().into_owned()))
+            .collect();
+        if !existing.is_empty() {
+            let mut names = existing.iter().take(5).cloned().collect::<Vec<_>>().join("\n");
+            if existing.len() > 5 {
+                names.push_str(&format!("\n…and {} more", existing.len() - 5));
+            }
+            let replace = app
+                .dialog()
+                .message(format!("These files are already in the folder:\n\n{names}"))
+                .title("Replace existing files?")
+                .kind(MessageDialogKind::Warning)
+                .buttons(MessageDialogButtons::OkCancelCustom("Replace".into(), "Cancel".into()))
+                .blocking_show();
+            if !replace {
+                return Ok(None);
+            }
         }
-        Ok(Some(count))
+
+        for (doc, out) in docs.iter().zip(&outputs) {
+            let bytes = export::convert(&doc.content, ext, &images)?;
+            std::fs::write(out, bytes).map_err(|e| AppError::io(out, e))?;
+        }
+        Ok(Some(docs.len() as u32))
     }
 }
 
@@ -336,6 +367,12 @@ pub async fn git_commit(state: State<'_, AppState>, message: String) -> AppResul
         git::commit_all(root, msg)?;
         git::status(root)
     })
+}
+
+/// Files created since the last commit, which discarding moves to the Trash.
+#[tauri::command]
+pub async fn git_new_files(state: State<'_, AppState>) -> AppResult<Vec<String>> {
+    state.with_root(git::new_files)
 }
 
 /// Discard all uncommitted changes (restore the working tree to the last commit).
@@ -365,18 +402,33 @@ pub async fn export_mermaid_sources(
 
 /// Compile every note under `dir` (recursive) into a single Markdown file at
 /// `output` (frontmatter stripped, each note prefixed with an `# H1` of its
-/// filename). Returns the refreshed tree.
+/// filename). Fails with `AlreadyExists` if `output` exists and `overwrite` is
+/// not set. Returns the refreshed tree.
 #[tauri::command]
 pub async fn compile_folder(
     state: State<'_, AppState>,
     dir: String,
     output: String,
+    overwrite: bool,
 ) -> AppResult<tree::FileNode> {
     let tree = state.with_root(|root| {
-        let compiled = compile::compile_folder(root, &dir, &output)?;
-        fs_ops::write_note(root, &output, &compiled)?;
+        compile::compile_to_note(root, &dir, &output, overwrite)?;
         tree::build_tree(root)
     })?;
     state.refresh_index()?; // a new note now exists
     Ok(tree)
+}
+
+/// The frontend received `app://before-close` and will close the window itself
+/// once the open note is safe, so the fallback in `lib.rs` must not.
+#[tauri::command]
+pub async fn close_acknowledged(pending: State<'_, PendingClose>) -> AppResult<()> {
+    pending.acknowledged.store(true, Ordering::SeqCst);
+    Ok(())
+}
+
+/// Whether the frontend has taken over a requested window close.
+#[derive(Default)]
+pub struct PendingClose {
+    pub acknowledged: AtomicBool,
 }

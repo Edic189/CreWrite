@@ -2,8 +2,8 @@
 //!
 //! Walks every `.md` under `dir` (recursive, tree order), strips each note's
 //! YAML frontmatter, and prefixes it with an `# H1` of its filename. The result
-//! is written by the caller (typically to a file *outside* the folder). The
-//! `output` path is excluded so re-compiling never ingests its own result.
+//! typically goes to a file *outside* the folder. The `output` path is excluded
+//! so re-compiling never ingests its own result.
 //!
 //! Tauri-free and unit-tested.
 
@@ -11,11 +11,22 @@ use std::path::Path;
 
 use crate::error::{AppError, AppResult};
 use crate::markdown;
-use crate::vault::tree;
+use crate::vault::{fs_ops, note_name, resolve_in_vault, tree};
+
+/// Compile `dir` into the note `output`. If that note exists, `overwrite` must be
+/// set: the usual output, `<folder>.md`, is also a common name for a note the
+/// user wrote about that folder.
+pub fn compile_to_note(root: &Path, dir: &str, output: &str, overwrite: bool) -> AppResult<()> {
+    let compiled = compile_folder(root, dir, output)?;
+    if !overwrite && resolve_in_vault(root, output)?.exists() {
+        return Err(AppError::AlreadyExists(output.to_string()));
+    }
+    fs_ops::write_note(root, output, &compiled)
+}
 
 /// Build the compiled document for `dir` ("" = whole vault), excluding the
 /// `output` path. Returns an error if the folder contains no notes.
-pub fn compile_folder(root: &Path, dir: &str, output: &str) -> AppResult<String> {
+fn compile_folder(root: &Path, dir: &str, output: &str) -> AppResult<String> {
     let files = tree::collect_files(root)?; // vault-relative, sorted (tree order)
     let prefix = if dir.is_empty() {
         String::new()
@@ -36,7 +47,7 @@ pub fn compile_folder(root: &Path, dir: &str, output: &str) -> AppResult<String>
         let content = std::fs::read_to_string(&abs).map_err(|e| AppError::io(&abs, e))?;
         let body = markdown::body_without_frontmatter(&content).trim();
 
-        let mut section = format!("# {}\n", title_of(&rel));
+        let mut section = format!("# {}\n", note_name(&rel));
         if !body.is_empty() {
             section.push('\n');
             section.push_str(body);
@@ -51,17 +62,6 @@ pub fn compile_folder(root: &Path, dir: &str, output: &str) -> AppResult<String>
 
     // Blank line between sections, trailing newline at EOF.
     Ok(format!("{}\n", sections.join("\n\n")))
-}
-
-/// Filename (without `.md`/`.markdown`) used as a section heading.
-fn title_of(rel: &str) -> &str {
-    let base = rel.rsplit('/').next().unwrap_or(rel);
-    for ext in [".md", ".markdown"] {
-        if base.len() > ext.len() && base[base.len() - ext.len()..].eq_ignore_ascii_case(ext) {
-            return &base[..base.len() - ext.len()];
-        }
-    }
-    base
 }
 
 #[cfg(test)]
@@ -102,6 +102,22 @@ mod tests {
         // Tree order: "01 Intro" before "02 Body".
         assert!(out.find("01 Intro").unwrap() < out.find("02 Body").unwrap());
 
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn replaces_an_existing_note_only_when_told_to() {
+        let root = tmp();
+        write(&root, "Knjiga/1.md", "Tekst");
+        write(&root, "Knjiga.md", "my own notes");
+
+        let err = compile_to_note(&root, "Knjiga", "Knjiga.md", false).unwrap_err();
+        assert!(matches!(err, AppError::AlreadyExists(_)));
+        assert_eq!(std::fs::read_to_string(root.join("Knjiga.md")).unwrap(), "my own notes");
+
+        compile_to_note(&root, "Knjiga", "Knjiga.md", true).unwrap();
+        assert_eq!(std::fs::read_to_string(root.join("Knjiga.md")).unwrap(), "# 1\n\nTekst\n");
+        compile_to_note(&root, "Knjiga", "New.md", false).unwrap();
         let _ = std::fs::remove_dir_all(&root);
     }
 

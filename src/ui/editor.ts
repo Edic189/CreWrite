@@ -1,8 +1,7 @@
 // Editor pane: CodeMirror 6 for raw Markdown editing.
 //
-// Public surface (setContent / getContent / clear / focus + callbacks) matches
-// the old <textarea> editor, so the rest of the app (autosave, dirty tracking,
-// flush-on-blur, inline-title rename) is unchanged. Features: markdown syntax
+// Public surface: setContent (open a note) / replaceContent (same note, new text)
+// / getContent / clear / focus + callbacks. Features: markdown syntax
 // highlighting, a theme matching the app, [[wikilink]] / #tag autocomplete,
 // ⌘B/⌘I shortcuts, ⌘F find/replace, line wrapping, undo, bracket niceties.
 
@@ -15,7 +14,7 @@ import {
   type CompletionContext,
   type CompletionResult,
 } from "@codemirror/autocomplete";
-import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
+import { defaultKeymap, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { languages } from "@codemirror/language-data";
 import {
@@ -36,6 +35,8 @@ import {
   type KeyBinding,
 } from "@codemirror/view";
 import { tags as t } from "@lezer/highlight";
+
+import { openDoc, replaceDoc, resettableHistory } from "./docSwap";
 
 export interface EditorCallbacks {
   /** Fired immediately on every user edit — used to mark the note dirty. */
@@ -255,7 +256,7 @@ export class Editor {
       parent: mount,
       doc: "",
       extensions: [
-        history(),
+        resettableHistory(),
         drawSelection(),
         this.activeLine.of(highlightActiveLine()),
         bracketMatching(),
@@ -292,15 +293,19 @@ export class Editor {
     });
   }
 
-  /** Load content for a note and enable editing. */
+  /** Open a note: load its content with a fresh undo history, enable editing. */
   setContent(content: string): void {
     this.loading = true;
     this.cancelDebounce();
-    this.view.dispatch({
-      changes: { from: 0, to: this.view.state.doc.length, insert: content },
-      selection: { anchor: 0 },
-      effects: this.editable.reconfigure(EditorView.editable.of(true)),
-    });
+    openDoc(this.view, content, [this.editable.reconfigure(EditorView.editable.of(true))]);
+    this.loading = false;
+  }
+
+  /** Change the text of the note that's already open (undo still works). */
+  replaceContent(content: string): void {
+    this.loading = true;
+    this.cancelDebounce();
+    replaceDoc(this.view, content);
     this.loading = false;
   }
 
@@ -308,10 +313,7 @@ export class Editor {
   clear(): void {
     this.loading = true;
     this.cancelDebounce();
-    this.view.dispatch({
-      changes: { from: 0, to: this.view.state.doc.length, insert: "" },
-      effects: this.editable.reconfigure(EditorView.editable.of(false)),
-    });
+    openDoc(this.view, "", [this.editable.reconfigure(EditorView.editable.of(false))]);
     this.loading = false;
   }
 

@@ -4,10 +4,58 @@
 //! relative path, runs it through [`resolve_in_vault`] for safety, and then
 //! performs the operation with path-tagged error handling.
 
-use std::path::Path;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use super::{is_markdown, resolve_in_vault};
 use crate::error::{AppError, AppResult};
+
+/// Replace a file's contents all-or-nothing: whatever fails (full disk, crash,
+/// power loss), `path` holds either the old contents or the new ones. Writing in
+/// place would empty the file first and could leave it that way.
+pub fn write_atomic(path: &Path, content: &[u8]) -> AppResult<()> {
+    static COUNTER: AtomicU32 = AtomicU32::new(0);
+
+    // Replace the file a symlink points to, not the link itself.
+    let target = if path.is_symlink() {
+        path.canonicalize().map_err(|e| AppError::io(path, e))?
+    } else {
+        path.to_path_buf()
+    };
+    // Same folder, because a rename only works within one drive. The leading dot
+    // keeps it out of the file tree.
+    let temp = target.with_file_name(format!(
+        ".crewrite-{}-{}.tmp",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+
+    let result = write_temp(&target, &temp, content).and_then(|()| std::fs::rename(&temp, &target));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    result.map_err(|e| AppError::io(path, e))
+}
+
+fn write_temp(target: &Path, temp: &Path, content: &[u8]) -> std::io::Result<()> {
+    if target.exists() {
+        // Start from a copy so permissions, Finder tags and the creation date
+        // survive the replacement.
+        std::fs::copy(target, temp)?;
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(temp)?;
+    file.write_all(content)?;
+    match file.sync_all() {
+        // Some network and external drives can't flush on demand.
+        Err(e) if !matches!(e.kind(), std::io::ErrorKind::Unsupported | std::io::ErrorKind::InvalidInput) => Err(e),
+        _ => Ok(()),
+    }
+}
 
 /// Read the UTF-8 contents of a Markdown note.
 pub fn read_note(root: &Path, relative: &str) -> AppResult<String> {
@@ -33,7 +81,25 @@ pub fn write_note(root: &Path, relative: &str, content: &str) -> AppResult<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
     }
-    std::fs::write(&path, content).map_err(|e| AppError::io(&path, e))
+    write_atomic(&path, content.as_bytes())
+}
+
+/// Save a note, but only if the file still holds `expected` — the content the
+/// editor last read or wrote. Another app (or a sync client) may have changed it
+/// since, and overwriting that would silently lose the other version. A missing
+/// file is not a conflict: writing it back loses nothing.
+pub fn save_note(root: &Path, relative: &str, content: &str, expected: &str) -> AppResult<()> {
+    let path = resolve_in_vault(root, relative)?;
+    match std::fs::read(&path) {
+        Ok(disk) if disk != expected.as_bytes() && disk != content.as_bytes() => {
+            return Err(AppError::Conflict(relative.to_string()));
+        }
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            return Err(AppError::io(&path, e));
+        }
+        _ => {}
+    }
+    write_note(root, relative, content)
 }
 
 /// Create a new, empty Markdown note. Fails if it already exists so we never
@@ -43,15 +109,16 @@ pub fn create_note(root: &Path, relative: &str) -> AppResult<()> {
     if !is_markdown(&path) {
         return Err(AppError::NotMarkdown(relative.to_string()));
     }
-    if path.exists() {
-        return Err(AppError::InvalidPath(format!(
-            "'{relative}' already exists"
-        )));
-    }
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
     }
-    std::fs::write(&path, "").map_err(|e| AppError::io(&path, e))
+    match std::fs::File::create_new(&path) {
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            Err(AppError::AlreadyExists(relative.to_string()))
+        }
+        Err(e) => Err(AppError::io(&path, e)),
+    }
 }
 
 /// Create a new folder (and any missing ancestors) inside the vault.
@@ -68,7 +135,7 @@ pub fn rename_entry(root: &Path, from: &str, to: &str) -> AppResult<()> {
         return Err(AppError::NotFound(format!("'{from}' does not exist")));
     }
     if to_path.exists() {
-        return Err(AppError::InvalidPath(format!("'{to}' already exists")));
+        return Err(AppError::AlreadyExists(to.to_string()));
     }
     if let Some(parent) = to_path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
@@ -77,13 +144,34 @@ pub fn rename_entry(root: &Path, from: &str, to: &str) -> AppResult<()> {
 }
 
 /// "Delete" a note or folder by moving it to the operating-system Trash
-/// (recoverable via Finder/Explorer "Put Back"). Uses the `trash` crate.
+/// (recoverable via Finder/Explorer "Put Back").
 pub fn delete_entry(root: &Path, relative: &str) -> AppResult<()> {
     let path = resolve_in_vault(root, relative)?;
     if !path.exists() {
         return Err(AppError::NotFound(format!("'{relative}' does not exist")));
     }
-    trash::delete(&path).map_err(|e| AppError::io(&path, std::io::Error::other(e.to_string())))
+    move_to_trash(&[path])
+}
+
+/// Move files/folders to the operating-system Trash.
+pub fn move_to_trash(paths: &[PathBuf]) -> AppResult<()> {
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let result = trash::delete_all(paths);
+
+    // By default macOS asks Finder to do it, which gives the user "Put Back" but
+    // fails if they (or the system) don't let the app control Finder. The direct
+    // way needs no permission.
+    #[cfg(target_os = "macos")]
+    let result = result.or_else(|_| {
+        use trash::macos::{DeleteMethod, TrashContextExtMacos};
+        let mut direct = trash::TrashContext::new();
+        direct.set_delete_method(DeleteMethod::NsFileManager);
+        direct.delete_all(paths.iter().filter(|p| p.is_symlink() || p.exists()))
+    });
+
+    result.map_err(|e| AppError::io(&paths[0], std::io::Error::other(e.to_string())))
 }
 
 #[cfg(test)]
@@ -92,7 +180,6 @@ mod tests {
 
     // Unique per call so parallel tests never share (and clobber) a directory.
     fn tmp_vault() -> std::path::PathBuf {
-        use std::sync::atomic::{AtomicU32, Ordering};
         static COUNTER: AtomicU32 = AtomicU32::new(0);
         let n = COUNTER.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!(
@@ -115,6 +202,82 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         // Note: delete is intentionally NOT exercised here — it now moves to the
         // OS Trash, and unit tests shouldn't pollute the developer's Trash.
+    }
+
+    #[test]
+    fn a_failed_write_leaves_the_old_contents() {
+        let root = tmp_vault();
+        write_note(&root, "a.md", "the only copy").unwrap();
+        // Writing in place would have emptied the note before noticing.
+        let mut locked = std::fs::metadata(&root).unwrap().permissions();
+        locked.set_readonly(true);
+        std::fs::set_permissions(&root, locked).unwrap();
+        let result = write_note(&root, "a.md", "new");
+        let mut open = std::fs::metadata(&root).unwrap().permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        open.set_readonly(false);
+        std::fs::set_permissions(&root, open).unwrap();
+
+        // Windows ignores read-only on folders, so there the write goes through.
+        if result.is_err() {
+            assert_eq!(read_note(&root, "a.md").unwrap(), "the only copy");
+        }
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1, "no temp file left");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn writing_keeps_permissions_and_symlinks() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tmp_vault();
+        write_note(&root, "real.md", "old").unwrap();
+        std::fs::set_permissions(root.join("real.md"), std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::os::unix::fs::symlink(root.join("real.md"), root.join("link.md")).unwrap();
+
+        write_note(&root, "link.md", "new").unwrap();
+        assert!(root.join("link.md").is_symlink());
+        assert_eq!(read_note(&root, "real.md").unwrap(), "new");
+        let mode = std::fs::metadata(root.join("real.md")).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn create_never_replaces_an_existing_note() {
+        let root = tmp_vault();
+        write_note(&root, "a.md", "text").unwrap();
+        assert!(matches!(create_note(&root, "a.md"), Err(AppError::AlreadyExists(_))));
+        assert_eq!(read_note(&root, "a.md").unwrap(), "text");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn save_refuses_to_overwrite_an_outside_change() {
+        let root = tmp_vault();
+        write_note(&root, "a.md", "v1").unwrap();
+
+        // Unchanged since we read it: saved.
+        save_note(&root, "a.md", "v2", "v1").unwrap();
+        assert_eq!(read_note(&root, "a.md").unwrap(), "v2");
+
+        // Changed by someone else: refused, and their version is intact.
+        write_note(&root, "a.md", "theirs").unwrap();
+        let err = save_note(&root, "a.md", "mine", "v2").unwrap_err();
+        assert!(matches!(err, AppError::Conflict(_)));
+        assert_eq!(read_note(&root, "a.md").unwrap(), "theirs");
+
+        // Already holds what we're saving: nothing to lose.
+        save_note(&root, "a.md", "theirs", "v2").unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn save_recreates_a_note_deleted_outside() {
+        let root = tmp_vault();
+        save_note(&root, "gone.md", "mine", "old").unwrap();
+        assert_eq!(read_note(&root, "gone.md").unwrap(), "mine");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

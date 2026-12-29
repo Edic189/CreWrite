@@ -20,7 +20,7 @@ use serde::Serialize;
 
 use crate::error::{AppError, AppResult};
 use crate::markdown;
-use crate::vault::tree;
+use crate::vault::{note_name, strip_md_ext, tree};
 
 /// A genpdf image that moves to the top of the next page when it doesn't fit in
 /// the space left on the current one (instead of being clipped at the boundary).
@@ -572,14 +572,38 @@ fn extract_mermaid(content: &str) -> Vec<String> {
 
 // --- Gathering documents (scope/combine/strip) -----------------------------
 
-fn base_name(rel: &str) -> &str {
-    let base = rel.rsplit('/').next().unwrap_or(rel);
-    for ext in [".md", ".markdown"] {
-        if base.len() > ext.len() && base[base.len() - ext.len()..].eq_ignore_ascii_case(ext) {
-            return &base[..base.len() - ext.len()];
-        }
+/// One export file name per note, all different. Notes that share a name get
+/// their folder in front ("A - index"), so none overwrites another.
+fn unique_names(rels: &[String]) -> Vec<String> {
+    // Compared in lowercase: most drives treat "Index" and "index" as one file.
+    let mut uses: HashMap<String, u32> = HashMap::new();
+    for rel in rels {
+        *uses.entry(note_name(rel).to_lowercase()).or_default() += 1;
     }
-    base
+    let is_shared = |rel: &str| uses[&note_name(rel).to_lowercase()] > 1;
+
+    // Names used by only one note are fixed; the others must avoid them.
+    let mut taken: HashSet<String> = rels
+        .iter()
+        .filter(|rel| !is_shared(rel))
+        .map(|rel| note_name(rel).to_lowercase())
+        .collect();
+
+    rels.iter()
+        .map(|rel| {
+            if !is_shared(rel) {
+                return note_name(rel).to_string();
+            }
+            let base = strip_md_ext(rel).replace('/', " - ");
+            let mut name = base.clone();
+            let mut n = 2;
+            while !taken.insert(name.to_lowercase()) {
+                name = format!("{base} ({n})");
+                n += 1;
+            }
+            name
+        })
+        .collect()
 }
 
 /// Collect documents to export (see the command for parameter meaning).
@@ -605,40 +629,41 @@ pub fn gather(
         return Err(AppError::NotFound("nothing to export".into()));
     }
 
-    let read = |rel: &str| -> String {
-        let raw = std::fs::read_to_string(root.join(rel)).unwrap_or_default();
-        if strip_frontmatter {
+    // Fails on an unreadable note: exporting it as an empty one would look fine
+    // until someone opens it.
+    let read = |rel: &str| -> AppResult<String> {
+        let abs = root.join(rel);
+        let raw = std::fs::read_to_string(&abs).map_err(|e| AppError::io(&abs, e))?;
+        Ok(if strip_frontmatter {
             markdown::body_without_frontmatter(&raw).trim().to_string()
         } else {
             raw
-        }
+        })
     };
 
     if !combine {
-        return Ok(rels
+        return rels
             .iter()
-            .map(|rel| ExportDoc {
-                name: base_name(rel).to_string(),
-                content: read(rel),
-            })
-            .collect());
+            .zip(unique_names(&rels))
+            .map(|(rel, name)| Ok(ExportDoc { name, content: read(rel)? }))
+            .collect();
     }
 
     let multi = rels.len() > 1;
     let sections: Vec<String> = rels
         .iter()
         .map(|rel| {
-            let body = read(rel);
-            if multi {
-                format!("# {}\n\n{}", base_name(rel), body)
+            let body = read(rel)?;
+            Ok(if multi {
+                format!("# {}\n\n{}", note_name(rel), body)
             } else {
                 body
-            }
+            })
         })
-        .collect();
+        .collect::<AppResult<_>>()?;
     let name = match scope {
-        "note" => base_name(path).to_string(),
-        "folder" if !path.is_empty() => base_name(path).to_string(),
+        "note" => note_name(path).to_string(),
+        "folder" if !path.is_empty() => note_name(path).to_string(),
         _ => "vault".to_string(),
     };
     Ok(vec![ExportDoc {
@@ -745,6 +770,33 @@ mod tests {
         assert!(docs[0].content.contains("# 01\n\nOne"));
         assert!(docs[0].content.contains("# 02\n\nTwo"));
         assert!(!docs[0].content.contains("Nope"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn notes_with_the_same_name_export_to_different_files() {
+        let names = |rels: &[&str]| {
+            unique_names(&rels.iter().map(|r| r.to_string()).collect::<Vec<_>>())
+        };
+        assert_eq!(
+            names(&["A/index.md", "B/Index.md", "solo.md"]),
+            ["A - index", "B - Index", "solo"]
+        );
+        // A note already uses the name another would be given.
+        assert_eq!(
+            names(&["A - index.md", "A/index.md", "index.md"]),
+            ["A - index", "A - index (2)", "index"]
+        );
+        assert_eq!(names(&["a.markdown", "a.md"]), ["a", "a (2)"]);
+    }
+
+    #[test]
+    fn unreadable_note_fails_the_export() {
+        let root = tmp();
+        write(&root, "ok.md", "fine");
+        std::fs::write(root.join("bad.md"), [0xff, 0xfe, 0x00]).unwrap();
+        assert!(gather(&root, "vault", "", true, false).is_err());
+        assert!(gather(&root, "vault", "", false, false).is_err());
         let _ = std::fs::remove_dir_all(&root);
     }
 

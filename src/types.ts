@@ -176,6 +176,8 @@ export interface AppError {
     | "InvalidPath"
     | "NotMarkdown"
     | "NotFound"
+    | "AlreadyExists"
+    | "Conflict"
     | "Io"
     | "Watcher"
     | "LockPoisoned"

@@ -8,6 +8,8 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { openUrl } from "@tauri-apps/plugin-opener";
 
 import * as api from "./api";
+import { NoteSession } from "./noteSession";
+import { changesTree, movedPath } from "./paths";
 import { getState, setState } from "./store";
 import {
   DEFAULT_SETTINGS,
@@ -101,6 +103,12 @@ app.innerHTML = `
         hidden
         disabled
       />
+      <div class="conflict-bar" id="conflict-bar" role="alert" hidden>
+        <span class="conflict-text">This note was changed outside CreWrite while you were editing. Autosave is paused.</span>
+        <button class="modal-btn" id="conflict-mine" title="Overwrite the file with your version">Keep mine</button>
+        <button class="modal-btn" id="conflict-disk" title="Load the file's version and drop your edits">Use theirs</button>
+        <button class="modal-btn primary" id="conflict-both" title="Load the file's version and save yours as a copy next to it">Keep both</button>
+      </div>
       <div class="editor-body mode-edit" id="editor-body">
         <div class="editor-mount" id="editor-mount"></div>
         <div class="preview" id="preview"></div>
@@ -134,6 +142,10 @@ const el = {
   editorStats: document.querySelector<HTMLSpanElement>("#editor-stats")!,
   saveStatus: document.querySelector<HTMLSpanElement>("#save-status")!,
   btnPreview: document.querySelector<HTMLButtonElement>("#btn-preview")!,
+  conflictBar: document.querySelector<HTMLDivElement>("#conflict-bar")!,
+  conflictMine: document.querySelector<HTMLButtonElement>("#conflict-mine")!,
+  conflictDisk: document.querySelector<HTMLButtonElement>("#conflict-disk")!,
+  conflictBoth: document.querySelector<HTMLButtonElement>("#conflict-both")!,
   editorBody: document.querySelector<HTMLDivElement>("#editor-body")!,
   editorMount: document.querySelector<HTMLDivElement>("#editor-mount")!,
   preview: document.querySelector<HTMLDivElement>("#preview")!,
@@ -163,10 +175,33 @@ el.btnSettings.innerHTML = iconSvg("settings");
 
 const editor = new Editor(el.editorMount, {
   onInput: markEditing,
-  onChange: (content) => void saveActiveNote(content),
-  onSaveShortcut: () => void saveActiveNote(editor.getContent()),
+  onChange: () => void session.save(),
+  onSaveShortcut: () => {
+    void session.save().then((result) => result === "saved" && setSaveStatus("Saved"));
+  },
   getLinkTargets: noteNames,
   getTags: () => cachedTags,
+});
+
+// Owns saving the open note: autosave, leaving a note, and outside changes.
+const session = new NoteSession({
+  read: api.readNote,
+  write: api.writeNote,
+  writeCopy: writeConflictCopy,
+  getText: () => editor.getContent(),
+  replaceText: (content) => {
+    editor.replaceContent(content);
+    refreshEditorStats();
+    void updatePreview();
+  },
+  // Links/tags may have changed — rebuild the index once edits settle.
+  onSaved: () => scheduleIndexRefresh(),
+  onConflict: (active) => {
+    el.conflictBar.hidden = !active;
+    if (active) setSaveStatus("⚠ Not saved — changed on disk");
+  },
+  onStatus: setSaveStatus,
+  onError: reportError,
 });
 
 const preview = new Preview(el.preview, {
@@ -295,19 +330,31 @@ async function gitCommitVault(): Promise<void> {
 }
 
 async function gitDiscardVault(): Promise<void> {
-  if (settings.confirmDiscard) {
-    const ok = await confirmDialog({
-      title: "Discard all changes?",
-      message:
-        "This restores every note to the last commit — modified notes are reverted and notes created since then are deleted. This can't be undone.",
-      confirmLabel: "Discard changes",
-    });
-    if (!ok) return;
-  }
+  // So a new note goes to the Trash with its latest text.
+  if (!(await leaveNote())) return;
   try {
-    gitPanel.render(await api.gitDiscard());
-    await reloadAfterDiskChange(); // the working tree changed on disk
-    setSaveStatus("Changes discarded");
+    const created = await api.gitNewFiles();
+    const count = `${created.length} new file${created.length === 1 ? "" : "s"}`;
+    if (settings.confirmDiscard) {
+      let message = "Every file goes back to the last commit, and edits made since then are lost for good.";
+      if (created.length > 0) {
+        const more = created.length > 5 ? ` and ${created.length - 5} more` : "";
+        message += ` ${count} will be moved to the Trash: ${created.slice(0, 5).join(", ")}${more}.`;
+      }
+      const ok = await confirmDialog({
+        title: "Discard all changes?",
+        message,
+        confirmLabel: "Discard changes",
+        danger: true,
+      });
+      if (!ok) return;
+    }
+    // No autosave may land between the discard and the reload.
+    await session.exclusive(async () => {
+      gitPanel.render(await api.gitDiscard());
+      await reloadAfterDiskChange(); // the working tree changed on disk
+    });
+    setSaveStatus(created.length > 0 ? `Changes discarded, ${count} moved to Trash` : "Changes discarded");
   } catch (err) {
     reportError("gitDiscard", err);
   }
@@ -322,16 +369,11 @@ async function reloadAfterDiskChange(): Promise<void> {
     if (activePath) {
       try {
         const content = await api.readNote(activePath);
-        setState({ savedContent: content, dirty: false });
-        editor.setContent(content);
+        session.open(activePath, content);
+        editor.replaceContent(content);
         void updatePreview();
       } catch {
-        // The open note no longer exists — clear the editor.
-        setState({ activePath: null, savedContent: "", dirty: false });
-        el.noteTitle.textContent = "—";
-        setInlineTitle(null);
-        editor.clear();
-        preview.setEmpty();
+        closeActiveNote(); // the open note no longer exists
       }
     }
     refreshEditorStats();
@@ -512,6 +554,29 @@ function setInlineTitle(path: string | null): void {
   el.inlineTitle.value = noteName(path);
 }
 
+/**
+ * Rename or move an entry, and keep the open note and the selection pointing at
+ * their files if they were (or were inside) that entry. Saves wait until both are
+ * done, so none can recreate the file at its old path.
+ */
+function renameOnDisk(from: string, to: string): Promise<FileNode> {
+  return session.exclusive(async () => {
+    const tree = await api.renameEntry(from, to);
+    const { activePath } = getState();
+    const moved = activePath && movedPath(activePath, from, to);
+    if (moved !== activePath) {
+      setState({ activePath: moved });
+      el.noteTitle.textContent = moved;
+      setInlineTitle(moved);
+    }
+    selectedDir = movedPath(selectedDir, from, to);
+    if (selectedEntry) {
+      selectedEntry = { ...selectedEntry, path: movedPath(selectedEntry.path, from, to) };
+    }
+    return tree;
+  });
+}
+
 /** Rename the active note to `newName` (kept in its current folder). */
 async function renameActiveNote(newName: string): Promise<void> {
   const { activePath } = getState();
@@ -531,20 +596,12 @@ async function renameActiveNote(newName: string): Promise<void> {
 
   const dir = parentDir(activePath);
   const dest = `${dir ? `${dir}/` : ""}${name}.md`;
-  const from = activePath;
-
-  // Update activePath optimistically so the watcher's "removed(old)" event
-  // doesn't mistake this for the open note being deleted out from under us.
-  setState({ activePath: dest });
   try {
-    const tree = await api.renameEntry(from, dest);
+    const tree = await renameOnDisk(activePath, dest);
     setState({ tree });
-    el.noteTitle.textContent = dest;
-    el.inlineTitle.value = name;
     refreshTreeView();
     setSaveStatus("Renamed");
   } catch (err) {
-    setState({ activePath: from }); // revert
     el.inlineTitle.value = current;
     reportError("renameActiveNote", err);
   }
@@ -687,9 +744,12 @@ function openFirstResult(): void {
   if (path) void openNote(path);
 }
 
+let previewRequest = 0;
+
 /** Re-render the preview from the current editor buffer (only in preview mode). */
 async function updatePreview(): Promise<void> {
   if (!previewMode) return;
+  const request = ++previewRequest;
   const { activePath } = getState();
   if (!activePath) {
     preview.setEmpty();
@@ -697,7 +757,9 @@ async function updatePreview(): Promise<void> {
   }
   try {
     const rendered = await api.renderMarkdown(editor.getContent());
-    await preview.render(rendered);
+    // A slower, older render must not replace what's shown now: its checkboxes
+    // would toggle tasks in a different note.
+    if (request === previewRequest) await preview.render(rendered);
   } catch (err) {
     reportError("renderMarkdown", err);
   }
@@ -882,10 +944,12 @@ async function toggleTask(index: number): Promise<void> {
   try {
     const current = editor.getContent();
     const updated = await api.toggleTask(current, index);
-    if (updated === current) return;
-    editor.setContent(updated);
-    refreshEditorStats();
-    await saveActiveNote(updated);
+    // Another note may have been opened while that ran.
+    if (updated === current || getState().activePath !== activePath) return;
+    if (editor.getContent() !== current) return await toggleTask(index); // edited meanwhile
+    editor.replaceContent(updated);
+    markEditing();
+    await session.save();
     void updatePreview();
   } catch (err) {
     reportError("toggleTask", err);
@@ -898,13 +962,8 @@ async function toggleTask(index: number): Promise<void> {
 
 /** Apply a freshly-opened vault to the UI (shared by picker + by-path open). */
 function applyVault(info: VaultInfo): void {
-  setState({
-    vaultRoot: info.root,
-    tree: info.tree,
-    activePath: null,
-    savedContent: "",
-    dirty: false,
-  });
+  closeActiveNote();
+  setState({ vaultRoot: info.root, tree: info.tree });
   selectedDir = ""; // reset folder context to root
   selectedEntry = null;
   el.vaultName.textContent = info.root.split(/[\\/]/).pop() || info.root;
@@ -923,12 +982,7 @@ function applyVault(info: VaultInfo): void {
   el.sidebarSearch.disabled = false;
   el.sidebarSearch.value = "";
   showTree();
-  el.noteTitle.textContent = "—";
-  setInlineTitle(null);
-  setSaveStatus("");
-  editor.clear();
-  refreshEditorStats();
-  preview.setEmpty();
+  setSaveStatus(takeCopyNotice() ?? "");
   refreshTreeView();
   void showBacklinks();
   void refreshTagCache(); // seed editor #-autocomplete
@@ -937,9 +991,16 @@ function applyVault(info: VaultInfo): void {
 
 /** Open the native folder picker and load the chosen vault. */
 async function openVault(): Promise<void> {
+  if (!(await leaveNote())) return;
   try {
-    const info = await api.selectVault();
-    if (info) applyVault(info); // null = user cancelled
+    // The backend switches vaults as soon as one is picked, so hold saves until
+    // the old note is closed — one landing in between would go to the new vault.
+    const switched = await session.exclusive(async () => {
+      const info = await api.selectVault();
+      if (info) applyVault(info);
+      return info !== null; // null = user cancelled
+    });
+    if (!switched) await syncActiveNote();
   } catch (err) {
     reportError("openVault", err);
   }
@@ -1012,10 +1073,48 @@ async function init(): Promise<void> {
   await renderEmptyState();
 }
 
+/** Clear the editor pane (no note open). Unsaved edits are dropped. */
+function closeActiveNote(): void {
+  session.close();
+  el.noteTitle.textContent = "—";
+  setInlineTitle(null);
+  editor.clear();
+  refreshEditorStats();
+  preview.setEmpty();
+}
+
+/**
+ * Store unsaved edits before the editor shows something else. False = stay on
+ * the current note. If saving is impossible (e.g. the drive is gone) the user
+ * decides, so a broken note can't trap them.
+ */
+async function leaveNote(): Promise<boolean> {
+  if (await session.leave()) return true;
+  const { activePath, savedContent } = getState();
+  if (!activePath) return true;
+  const ok = await confirmDialog({
+    title: "Couldn't save this note",
+    message: `Your latest edits to "${activePath}" couldn't be written to disk. Leave anyway and lose them?`,
+    confirmLabel: "Leave without saving",
+    danger: true,
+  });
+  if (ok) session.open(activePath, savedContent); // nothing left to save
+  return ok;
+}
+
+let openRequest = 0;
+
 async function openNote(path: string): Promise<void> {
+  const request = ++openRequest;
   try {
-    const content = await api.readNote(path);
-    setState({ activePath: path, savedContent: content, dirty: false });
+    let content: string;
+    do {
+      if (!(await leaveNote())) return;
+      content = await api.readNote(path);
+      if (request !== openRequest) return; // a later click won
+    } while (getState().dirty); // typed while the note was loading
+
+    session.open(path, content);
     // New notes/folders default to the open note's folder; the note becomes
     // the delete target.
     const slash = path.lastIndexOf("/");
@@ -1023,7 +1122,7 @@ async function openNote(path: string): Promise<void> {
     selectedEntry = { path, isDir: false };
     el.noteTitle.textContent = path;
     setInlineTitle(path);
-    setSaveStatus("Saved");
+    setSaveStatus(takeCopyNotice() ?? "Saved");
     editor.setContent(content);
     refreshEditorStats();
     // Open in the configured default view (focuses the editor, or renders preview).
@@ -1035,35 +1134,41 @@ async function openNote(path: string): Promise<void> {
   }
 }
 
-async function saveActiveNote(content: string): Promise<void> {
-  const { activePath, savedContent } = getState();
-  if (!activePath) return;
-  if (content === savedContent) {
-    setState({ dirty: false });
-    setSaveStatus("Saved");
-    return;
-  }
-  try {
-    setSaveStatus("Saving…");
-    await api.writeNote(activePath, content);
-    setState({ savedContent: content, dirty: false });
-    setSaveStatus("Saved");
-    // Links/tags may have changed — rebuild the index once edits settle.
-    scheduleIndexRefresh();
-  } catch (err) {
-    reportError("saveActiveNote", err);
-  }
+// Set when a conflict copy was written, until the user has been told.
+let copyWritten = false;
+
+function takeCopyNotice(): string | null {
+  const notice = copyWritten ? "Your version was saved as a conflict copy" : null;
+  copyWritten = false;
+  return notice;
 }
 
-/**
- * Immediately persist the active note if it has unsaved edits, bypassing the
- * editor's debounce. Called on window blur/hide/close so a fast type-then-quit
- * doesn't lose the last keystrokes.
- */
-async function flushSave(): Promise<void> {
-  const { activePath, dirty } = getState();
-  if (!activePath || !dirty) return;
-  await saveActiveNote(editor.getContent());
+/** Save `content` next to `path` as "Name (conflict <date> <time>).md". */
+async function writeConflictCopy(path: string, content: string): Promise<void> {
+  const now = new Date();
+  const two = (n: number) => String(n).padStart(2, "0");
+  const stamp =
+    `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())} ` +
+    `${two(now.getHours())}.${two(now.getMinutes())}.${two(now.getSeconds())}`;
+  const dir = parentDir(path);
+  const copy = `${dir ? `${dir}/` : ""}${noteName(path)} (conflict ${stamp}).md`;
+  const tree = await api.createNote(copy); // fails rather than overwrite
+  await api.writeNote(copy, content, "");
+  copyWritten = true;
+  setState({ tree });
+  refreshTreeView();
+}
+
+/** Bring the open note in line with its file after an outside change. */
+async function syncActiveNote(): Promise<void> {
+  const result = await session.syncFromDisk();
+  if (result === "reloaded") {
+    setSaveStatus("Reloaded from disk");
+  } else if (result === "removed") {
+    closeActiveNote();
+    setSaveStatus("File deleted on disk");
+    refreshTreeView();
+  }
 }
 
 /** Join the active directory with a relative name ("" dir → just the name). */
@@ -1113,6 +1218,22 @@ async function newFolder(): Promise<void> {
   }
 }
 
+/** Compile `dir` into `output`, asking before it replaces a note. Null = kept. */
+async function compileTo(dir: string, output: string): Promise<FileNode | null> {
+  try {
+    return await api.compileFolder(dir, output, false);
+  } catch (err) {
+    if (!isAppError(err) || err.kind !== "AlreadyExists") throw err;
+  }
+  const ok = await confirmDialog({
+    title: "Replace existing note?",
+    message: `"${output}" already exists. Compiling will replace everything in it.`,
+    confirmLabel: "Replace",
+    danger: true,
+  });
+  return ok ? api.compileFolder(dir, output, true) : null;
+}
+
 /** Compile the selected folder's notes into a single file (prompts for name). */
 async function compileFolder(): Promise<void> {
   const { vaultRoot } = getState();
@@ -1120,13 +1241,13 @@ async function compileFolder(): Promise<void> {
 
   // Default the output to a file *outside* the folder (in its parent), named
   // after the folder. "" (root selected) compiles the whole vault.
-  const folderName = selectedDir ? selectedDir.split("/").pop()! : "vault";
-  const slash = selectedDir.lastIndexOf("/");
-  const parent = slash >= 0 ? selectedDir.slice(0, slash) : "";
+  const dir = selectedDir;
+  const folderName = dir ? dir.split("/").pop()! : "vault";
+  const parent = parentDir(dir);
   const defaultOutput = parent ? `${parent}/${folderName}.md` : `${folderName}.md`;
 
   const input = await promptText({
-    title: selectedDir ? `Compile "${selectedDir}/" to…` : "Compile vault to…",
+    title: dir ? `Compile "${dir}/" to…` : "Compile vault to…",
     value: defaultOutput,
     placeholder: "compiled.md",
     confirmLabel: "Compile",
@@ -1135,7 +1256,9 @@ async function compileFolder(): Promise<void> {
   const output = /\.(md|markdown)$/i.test(input) ? input : `${input}.md`;
 
   try {
-    const tree = await api.compileFolder(selectedDir, output);
+    await session.save(); // the files are read from disk, so include the latest edits
+    const tree = await compileTo(dir, output);
+    if (!tree) return;
     expandTo(output);
     setState({ tree });
     refreshTreeView();
@@ -1147,6 +1270,7 @@ async function compileFolder(): Promise<void> {
 
 /** Rename the selected note/folder via a popup (kept in its current folder). */
 async function renameSelected(): Promise<void> {
+  await session.idle(); // a rename from the title field may be about to change it
   const entry = selectedEntry;
   if (!entry) {
     setSaveStatus("Select a note or folder to rename");
@@ -1177,26 +1301,8 @@ async function renameSelected(): Promise<void> {
   const dest = `${parent ? `${parent}/` : ""}${name}${ext}`;
   if (dest === from) return;
 
-  // Optimistically retarget the open note (if it is, or is inside, the renamed
-  // item) so the watcher's "removed(old)" event doesn't clear it.
-  const { activePath: prevActive } = getState();
-  let newActive = prevActive;
-  if (prevActive === from) newActive = dest;
-  else if (prevActive && prevActive.startsWith(`${from}/`)) {
-    newActive = dest + prevActive.slice(from.length);
-  }
-  if (newActive !== prevActive) {
-    setState({ activePath: newActive });
-    el.noteTitle.textContent = newActive!;
-    setInlineTitle(newActive);
-  }
-
   try {
-    const tree = await api.renameEntry(from, dest);
-    // Fix the folder-context selection if it pointed into the renamed path.
-    if (selectedDir === from) selectedDir = dest;
-    else if (selectedDir.startsWith(`${from}/`)) selectedDir = dest + selectedDir.slice(from.length);
-    selectedEntry = { path: dest, isDir: entry.isDir };
+    const tree = await renameOnDisk(from, dest);
     expandTo(dest);
     if (entry.isDir) expandFolder(dest);
     setState({ tree });
@@ -1204,17 +1310,13 @@ async function renameSelected(): Promise<void> {
     await refreshContext();
     setSaveStatus("Renamed");
   } catch (err) {
-    if (newActive !== prevActive) {
-      setState({ activePath: prevActive });
-      el.noteTitle.textContent = prevActive ?? "—";
-      setInlineTitle(prevActive ?? null);
-    }
     reportError("renameSelected", err);
   }
 }
 
-/** Permanently delete the selected note/folder (after confirmation). */
+/** Move the selected note/folder to the Trash (after confirmation). */
 async function deleteSelected(): Promise<void> {
+  await session.idle(); // a rename from the title field may be about to change it
   const entry = selectedEntry;
   if (!entry) {
     setSaveStatus("Select a note or folder to delete");
@@ -1233,18 +1335,17 @@ async function deleteSelected(): Promise<void> {
   if (!ok) return;
 
   try {
-    const tree = await api.deleteEntry(entry.path);
-
-    // If the open note was deleted (directly or via its folder), clear it.
-    const { activePath } = getState();
-    if (activePath && (activePath === entry.path || activePath.startsWith(`${entry.path}/`))) {
-      setState({ activePath: null, savedContent: "", dirty: false });
-      el.noteTitle.textContent = "—";
-      setInlineTitle(null);
-      editor.clear();
-      refreshEditorStats();
-      preview.setEmpty();
-    }
+    await session.save(); // so the trashed file has the latest edits
+    // No autosave may land after the delete — it would recreate the file.
+    const tree = await session.exclusive(async () => {
+      const updated = await api.deleteEntry(entry.path);
+      // If the open note was deleted (directly or via its folder), clear it.
+      const { activePath } = getState();
+      if (activePath && (activePath === entry.path || activePath.startsWith(`${entry.path}/`))) {
+        closeActiveNote();
+      }
+      return updated;
+    });
     // Reset the folder context if it pointed into the deleted path.
     if (selectedDir === entry.path || selectedDir.startsWith(`${entry.path}/`)) {
       selectedDir = "";
@@ -1275,18 +1376,8 @@ async function moveEntry(fromPath: string, toDir: string): Promise<void> {
     return;
   }
   try {
-    const tree = await api.renameEntry(fromPath, dest);
+    const tree = await renameOnDisk(fromPath, dest);
     expandTo(dest);
-    // Keep the open note's path correct if it (or its folder) was moved.
-    const { activePath } = getState();
-    if (activePath === fromPath) {
-      setState({ activePath: dest });
-      el.noteTitle.textContent = dest;
-    } else if (activePath && activePath.startsWith(`${fromPath}/`)) {
-      const moved = dest + activePath.slice(fromPath.length);
-      setState({ activePath: moved });
-      el.noteTitle.textContent = moved;
-    }
     setState({ tree });
     refreshTreeView();
   } catch (err) {
@@ -1299,63 +1390,28 @@ async function moveEntry(fromPath: string, toDir: string): Promise<void> {
 // ---------------------------------------------------------------------------
 
 async function handleVaultChanged(event: ChangeEvent): Promise<void> {
-  const { activePath, dirty } = getState();
+  const { activePath, tree } = getState();
+  // Structural changes need the tree re-read; new content only the link index.
+  if (changesTree(event, tree)) scheduleTreeRefresh();
+  else scheduleIndexRefresh();
 
-  // Structural changes: refresh the tree, then rebuild the index (links/tags/
-  // graph) and the context panel to reflect notes added/removed externally.
-  if (event.kind !== "modified") {
+  // Any kind of event can mean new content: many apps save by writing a new
+  // file and renaming it over the old one.
+  if (activePath && event.paths.includes(activePath)) await syncActiveNote();
+}
+
+/** Show notes added/removed outside the app, once a burst of changes settles. */
+const scheduleTreeRefresh = debounce(() => {
+  void (async () => {
     try {
-      const tree = await api.readVaultTree();
-      setState({ tree });
+      setState({ tree: await api.readVaultTree() });
       refreshTreeView();
-      await api.refreshIndex();
-      await refreshContext();
-      await refreshTagCache();
-      await refreshGitStatus(); // files added/removed on disk
     } catch (err) {
       reportError("watcher.refreshTree", err);
     }
-  }
-
-  if (!activePath) return;
-  const touchesActive = event.paths.includes(activePath);
-  if (!touchesActive) return;
-
-  if (event.kind === "removed") {
-    setState({ activePath: null, savedContent: "", dirty: false });
-    el.noteTitle.textContent = "—";
-    setInlineTitle(null);
-    setSaveStatus("File deleted on disk");
-    editor.clear();
-    refreshEditorStats();
-    preview.setEmpty();
-    refreshTreeView();
-    return;
-  }
-
-  // Active note changed on disk. Don't clobber unsaved local edits.
-  if (event.kind === "modified") {
-    if (dirty) {
-      setSaveStatus("⚠ Changed on disk — local edits unsaved");
-      return;
-    }
-    try {
-      const content = await api.readNote(activePath);
-      // Ignore the echo of our own save (content already matches the buffer).
-      if (content === editor.getContent()) {
-        setState({ savedContent: content });
-        return;
-      }
-      setState({ savedContent: content, dirty: false });
-      editor.setContent(content);
-      refreshEditorStats();
-      void updatePreview();
-      setSaveStatus("Reloaded from disk");
-    } catch (err) {
-      reportError("watcher.reload", err);
-    }
-  }
-}
+    scheduleIndexRefresh();
+  })();
+}, 200);
 
 // ---------------------------------------------------------------------------
 // Wire up
@@ -1419,6 +1475,15 @@ el.inlineTitle.addEventListener("keydown", (e) => {
 });
 el.inlineTitle.addEventListener("blur", () => void renameActiveNote(el.inlineTitle.value));
 el.btnPreview.addEventListener("click", () => setPreviewMode(!previewMode));
+
+// Changed-on-disk bar.
+el.conflictMine.addEventListener("click", () => void session.keepMine());
+el.conflictDisk.addEventListener("click", () => {
+  void session.useDisk(false).then((ok) => ok && setSaveStatus("Loaded from disk"));
+});
+el.conflictBoth.addEventListener("click", () => {
+  void session.useDisk(true).then((ok) => ok && setSaveStatus(takeCopyNotice() ?? "Loaded from disk"));
+});
 el.btnTags.addEventListener("click", () => {
   if (contextMode === "tags") void showBacklinks();
   else void showAllTags();
@@ -1432,19 +1497,30 @@ void api.onVaultChanged((event) => void handleVaultChanged(event));
 
 // Blur and hide are reliable (the page isn't tearing down, so the async save
 // completes). beforeunload is best-effort only.
-window.addEventListener("blur", () => void flushSave());
+window.addEventListener("blur", () => void session.save());
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden) void flushSave();
+  if (document.hidden) void session.save();
 });
-window.addEventListener("beforeunload", () => void flushSave());
+window.addEventListener("beforeunload", () => void session.save());
 
-// The reliable quit path: Rust defers the window close and emits this; we save,
-// then close for real via destroy(). `finally` guarantees we never trap the user.
+// The reliable quit path (⌘Q and the window's close button): Rust defers the
+// close and emits this; we save, then close for real via destroy(). If the note
+// can't be saved, leaveNote() asks, and the user can stay.
+let closing = false;
 void api.onBeforeClose(async () => {
+  void api.closeAcknowledged();
+  if (closing) return; // already saving or asking
+  closing = true;
   try {
-    await flushSave();
+    let safe = true; // an unexpected failure must not trap the user in the app
+    try {
+      safe = await leaveNote();
+    } catch (err) {
+      console.error("[beforeClose]", err);
+    }
+    if (safe) await getCurrentWindow().destroy();
   } finally {
-    await getCurrentWindow().destroy();
+    closing = false;
   }
 });
 

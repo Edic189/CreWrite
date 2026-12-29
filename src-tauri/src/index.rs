@@ -18,7 +18,7 @@ use serde::Serialize;
 
 use crate::error::AppResult;
 use crate::markdown;
-use crate::vault::tree;
+use crate::vault::{note_name, strip_md_ext, tree};
 
 /// One indexed note's extracted metadata.
 #[derive(Debug, Clone)]
@@ -97,7 +97,7 @@ pub fn build(root: &Path) -> AppResult<VaultIndex> {
         let extracted = markdown::extract(&content);
         let title = extracted
             .title
-            .unwrap_or_else(|| basename_no_ext(&path).to_string());
+            .unwrap_or_else(|| note_name(&path).to_string());
         notes.push(NoteEntry {
             path,
             title,
@@ -113,7 +113,7 @@ pub fn build(root: &Path) -> AppResult<VaultIndex> {
 impl VaultIndex {
     /// Resolve a raw wikilink target to a note path, if one exists.
     pub fn resolve(&self, target: &str) -> Option<String> {
-        let key = strip_md(&target.replace('\\', "/")).to_lowercase();
+        let key = strip_md_ext(&target.replace('\\', "/")).to_lowercase();
         self.resolve.get(&key).cloned()
     }
 
@@ -214,9 +214,9 @@ fn build_resolve(notes: &[NoteEntry]) -> HashMap<String, String> {
     let mut map: HashMap<String, String> = HashMap::new();
     for note in notes {
         // Full relative path without extension (most specific).
-        consider(&mut map, strip_md(&note.path), &note.path);
+        consider(&mut map, strip_md_ext(&note.path), &note.path);
         // Bare basename without extension (Obsidian's default link form).
-        consider(&mut map, basename_no_ext(&note.path), &note.path);
+        consider(&mut map, note_name(&note.path), &note.path);
     }
     map
 }
@@ -232,22 +232,6 @@ fn consider(map: &mut HashMap<String, String>, key: &str, path: &str) {
     }
 }
 
-/// Strip a trailing `.md`/`.markdown` extension (case-insensitive).
-fn strip_md(path: &str) -> &str {
-    for ext in [".md", ".markdown"] {
-        if path.len() >= ext.len() && path[path.len() - ext.len()..].eq_ignore_ascii_case(ext) {
-            return &path[..path.len() - ext.len()];
-        }
-    }
-    path
-}
-
-/// Final path segment with extension removed.
-fn basename_no_ext(path: &str) -> &str {
-    let base = path.rsplit('/').next().unwrap_or(path);
-    strip_md(base)
-}
-
 fn segment_count(path: &str) -> usize {
     path.matches('/').count()
 }
@@ -259,7 +243,7 @@ mod tests {
     fn note(path: &str, links: &[&str], tags: &[&str]) -> NoteEntry {
         NoteEntry {
             path: path.to_string(),
-            title: basename_no_ext(path).to_string(),
+            title: note_name(path).to_string(),
             raw_links: links.iter().map(|s| s.to_string()).collect(),
             tags: tags.iter().map(|s| s.to_string()).collect(),
         }
@@ -277,6 +261,18 @@ mod tests {
         assert_eq!(idx.resolve("notes/Alpha").as_deref(), Some("notes/Alpha.md"));
         assert_eq!(idx.resolve("alpha").as_deref(), Some("notes/Alpha.md")); // case-insensitive
         assert_eq!(idx.resolve("Missing"), None);
+    }
+
+    #[test]
+    fn links_with_non_ascii_names_resolve() {
+        let idx = index(vec![
+            note("Bilješke.md", &[], &[]),
+            note("B.md", &["Bilješke", "Vježba", "Čaj", "Plan 🎉"], &[]),
+        ]);
+        assert_eq!(idx.resolve("bilješke").as_deref(), Some("Bilješke.md"));
+        assert_eq!(idx.resolve("Vježba"), None);
+        assert_eq!(idx.backlinks("Bilješke.md").len(), 1);
+        assert_eq!(idx.graph().edges.len(), 1);
     }
 
     #[test]

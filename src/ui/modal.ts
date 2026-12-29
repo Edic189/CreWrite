@@ -16,6 +16,8 @@ interface ConfirmOptions {
   title: string;
   message?: string;
   confirmLabel?: string;
+  /** Confirming can't be undone: start on Cancel, so a stray Enter is harmless. */
+  danger?: boolean;
 }
 
 /** Build the overlay + card shell, returning the pieces and a close fn. */
@@ -82,7 +84,8 @@ export function promptText(opts: PromptOptions): Promise<string | null> {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Enter") {
         e.preventDefault();
-        submit();
+        if (document.activeElement === cancelBtn) finish(null);
+        else submit();
       } else if (e.key === "Escape") {
         e.preventDefault();
         finish(null);
@@ -131,7 +134,7 @@ export function confirmDialog(opts: ConfirmOptions): Promise<boolean> {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Enter") {
         e.preventDefault();
-        finish(true);
+        finish(document.activeElement !== cancelBtn);
       } else if (e.key === "Escape") {
         e.preventDefault();
         finish(false);
@@ -145,6 +148,6 @@ export function confirmDialog(opts: ConfirmOptions): Promise<boolean> {
     });
 
     open(onKey);
-    okBtn.focus();
+    (opts.danger ? cancelBtn : okBtn).focus();
   });
 }

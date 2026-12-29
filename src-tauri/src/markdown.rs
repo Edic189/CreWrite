@@ -18,7 +18,7 @@ use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
 use ammonia::Builder;
-use pulldown_cmark::{html, Options, Parser};
+use pulldown_cmark::{html, Event, Options, Parser};
 use regex::Regex;
 use serde::Serialize;
 
@@ -68,12 +68,6 @@ static WIKILINK_RE: LazyLock<Regex> =
 static TAG_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(^|[\s(])(#[\p{L}\p{N}_/\-]+)").expect("valid tag regex"));
 
-// A GFM task-list item: a bullet/ordered marker then `[ ]`/`[x]`/`[X]`.
-// Group 1 is the single state character (toggled in place).
-static TASK_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^\s*(?:[-*+]|\d+[.)])\s+\[([ xX])\]").expect("valid task regex")
-});
-
 /// GFM feature set we enable.
 fn gfm_options() -> Options {
     let mut options = Options::empty();
@@ -101,7 +95,19 @@ pub fn render(content: &str, resolve: impl Fn(&str) -> Option<String>) -> Render
     });
 
     let mut raw_html = String::new();
-    html::push_html(&mut raw_html, Parser::new_ext(&transformed, gfm_options()));
+    let mut task = 0usize;
+    let events = Parser::new_ext(&transformed, gfm_options()).map(|event| match event {
+        // Number each checkbox so a click can be traced to its task in the source
+        // (see `toggle_task`). A checkbox written as raw HTML gets no number.
+        Event::TaskListMarker(checked) => {
+            let state = if checked { " checked=\"\"" } else { "" };
+            let input = format!("<input disabled=\"\" type=\"checkbox\" data-task=\"{task}\"{state}/>\n");
+            task += 1;
+            Event::InlineHtml(input.into())
+        }
+        other => other,
+    });
+    html::push_html(&mut raw_html, events);
 
     RenderedNote {
         html: sanitize(&raw_html),
@@ -151,73 +157,26 @@ pub fn extract(content: &str) -> Extracted {
     }
 }
 
-/// Toggle the `index`-th task-list checkbox (0-based, document order) in
-/// `content`, matching the order of the rendered `<input>` checkboxes.
-/// Returns the updated content, or `None` if there is no task at that index.
+/// Toggle the task-list checkbox that [`render`] numbered `index` in `content`.
+/// Returns the updated content, or `None` if there is no such task.
 ///
-/// Frontmatter is left untouched and checkboxes inside fenced code blocks are
-/// skipped — exactly the items that *don't* render as checkboxes — so the index
-/// stays aligned with what the user clicked.
+/// Tasks are found by the same parser that renders them, so the two always agree
+/// on what is a task (quotes, callouts, nested lists, code blocks…).
 pub fn toggle_task(content: &str, index: usize) -> Option<String> {
     let (_, body) = split_frontmatter(content);
-    let prefix_len = content.len() - body.len();
-    let new_body = toggle_task_in_body(body, index)?;
+    let (checked, range) = Parser::new_ext(body, gfm_options())
+        .into_offset_iter()
+        .filter_map(|(event, range)| match event {
+            Event::TaskListMarker(checked) => Some((checked, range)),
+            _ => None,
+        })
+        .nth(index)?;
 
-    let mut out = String::with_capacity(content.len());
-    out.push_str(&content[..prefix_len]);
-    out.push_str(&new_body);
+    // The range covers "[ ]"; the state is the character inside.
+    let state = content.len() - body.len() + range.start + 1;
+    let mut out = content.to_string();
+    out.replace_range(state..state + 1, if checked { " " } else { "x" });
     Some(out)
-}
-
-fn toggle_task_in_body(body: &str, target: usize) -> Option<String> {
-    let mut out = String::with_capacity(body.len());
-    let mut fence: Option<(char, usize)> = None;
-    let mut count = 0usize;
-    let mut toggled = false;
-
-    for line in body.split_inclusive('\n') {
-        if toggled {
-            out.push_str(line);
-            continue;
-        }
-        let marker = fence_marker(line.trim_start());
-        match fence {
-            Some((fc, flen)) => {
-                out.push_str(line);
-                if let Some((c, len)) = marker {
-                    if c == fc && len >= flen {
-                        fence = None;
-                    }
-                }
-            }
-            None => {
-                if let Some((c, len)) = marker {
-                    fence = Some((c, len));
-                    out.push_str(line);
-                } else if let Some(caps) = TASK_RE.captures(line) {
-                    let state = caps.get(1).expect("state group");
-                    if count == target {
-                        let new_state = if &line[state.start()..state.end()] == " " {
-                            "x"
-                        } else {
-                            " "
-                        };
-                        out.push_str(&line[..state.start()]);
-                        out.push_str(new_state);
-                        out.push_str(&line[state.end()..]);
-                        toggled = true;
-                    } else {
-                        out.push_str(line);
-                    }
-                    count += 1;
-                } else {
-                    out.push_str(line);
-                }
-            }
-        }
-    }
-
-    toggled.then_some(out)
 }
 
 /// Walk `body`, calling `on_text` with each run of text that lies **outside**
@@ -462,7 +421,8 @@ fn escape_html(s: &str) -> String {
 /// Run generated HTML through a configured `ammonia` cleaner.
 ///
 /// Beyond ammonia's safe defaults we permit:
-/// - `input` (`type`/`checked`/`disabled` only) for GFM task-list checkboxes.
+/// - `input` (`type`/`checked`/`disabled`/`data-task` only) for GFM task-list
+///   checkboxes.
 /// - `class` on code/pre/span (syntax highlighting, tag/mermaid hints).
 /// - `class` + `data-path`/`data-target` on `a`, and `data-tag` on `span`, so
 ///   the frontend can wire wikilink/tag clicks. These carry no script capability.
@@ -470,7 +430,7 @@ fn sanitize(raw_html: &str) -> String {
     static CLEANER: LazyLock<Builder<'static>> = LazyLock::new(|| {
         let mut builder = Builder::default();
         builder.add_tags(["input"]);
-        builder.add_tag_attributes("input", ["type", "checked", "disabled"]);
+        builder.add_tag_attributes("input", ["type", "checked", "disabled", "data-task"]);
         builder.add_tag_attributes("code", ["class"]);
         builder.add_tag_attributes("pre", ["class"]);
         builder.add_tag_attributes("span", ["class", "data-tag"]);
@@ -651,6 +611,35 @@ mod tests {
         let out = toggle_task(md, 1).unwrap();
         assert!(out.contains("- [x] second"));
         assert!(out.contains("- [ ] fake")); // untouched
+    }
+
+    #[test]
+    fn every_rendered_checkbox_toggles_its_own_task() {
+        let md = "---\ntitle: Š\n---\n\
+            - [ ] t0 [[Bilješke|a]] #tag\n  - [x] t1\n    1. [ ] t2\n\n\
+            > - [ ] t3 in a quote\n> > * [X] t4 deeper\n\n\
+            > [!todo] Callout\n> - [ ] t5\n\n\
+            ```\n- [ ] code\n```\n\n    - [ ] indented code\n\n\
+            <input type=\"checkbox\"> raw html\n\n\
+            text\n1) [ ] t6\r\n- [ ]\tt7\n- [ ]not a task\n- [y] not a task\n- [ ] `t8`\n";
+        let html = render(md, |_| Some("Bilješke.md".into())).html;
+
+        let mut tasks = 0;
+        while html.contains(&format!("data-task=\"{tasks}\"")) {
+            tasks += 1;
+        }
+        assert_eq!(tasks, 9);
+        for index in 0..tasks {
+            let toggled = toggle_task(md, index).unwrap();
+            let changed: Vec<(&str, &str)> =
+                md.lines().zip(toggled.lines()).filter(|(old, new)| old != new).collect();
+            assert_eq!(changed.len(), 1);
+            assert!(changed[0].0.contains(&format!("t{index}")), "{index} changed {changed:?}");
+            // And back again.
+            let restored = toggle_task(&toggled, index).unwrap();
+            assert_eq!(restored.replace("[x]", "[X]"), md.replace("[x]", "[X]"));
+        }
+        assert!(toggle_task(md, tasks).is_none());
     }
 
     #[test]

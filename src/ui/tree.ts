@@ -8,7 +8,7 @@
 //  - Drag a file/folder onto a folder (or the empty root area) -> onMove.
 
 import type { FileNode } from "../types";
-import { iconSvg } from "./icons";
+import { iconSvg } from "./icons.ts";
 
 export interface TreeCallbacks {
   /** A note was clicked. */
@@ -52,9 +52,11 @@ export function renderTree(
   makeDropTarget(container, "", cb, () => container.classList.remove("drop-root"), () =>
     container.classList.add("drop-root"),
   );
-  container.addEventListener("click", (e) => {
+  // Assigned, not added: the container outlives each render, so listeners added
+  // here would pile up and one click or drop would run many times.
+  container.onclick = (e) => {
     if (e.target === container) cb.onSelectDir("");
-  });
+  };
 }
 
 function renderNode(node: FileNode, highlight: TreeHighlight, cb: TreeCallbacks): HTMLLIElement {
@@ -140,20 +142,20 @@ function makeDropTarget(
   clearHighlight: () => void,
   setHighlight: () => void,
 ): void {
-  el.addEventListener("dragover", (e) => {
+  el.ondragover = (e) => {
     e.preventDefault();
     e.stopPropagation();
     if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
     setHighlight();
-  });
-  el.addEventListener("dragleave", clearHighlight);
-  el.addEventListener("drop", (e) => {
+  };
+  el.ondragleave = clearHighlight;
+  el.ondrop = (e) => {
     e.preventDefault();
     e.stopPropagation();
     clearHighlight();
     const from = e.dataTransfer?.getData("text/plain");
     if (from) cb.onMove(from, toDir);
-  });
+  };
 }
 
 /** Ensure all ancestor folders of `path` are expanded (e.g. after creating). */

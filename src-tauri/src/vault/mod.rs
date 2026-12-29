@@ -79,9 +79,48 @@ pub fn is_markdown(path: &Path) -> bool {
     )
 }
 
+/// `path` without a trailing `.md`/`.markdown` (case-insensitive). Also takes
+/// text the user typed, like a wikilink target, so it may hold any characters.
+pub fn strip_md_ext(path: &str) -> &str {
+    for ext in [".md", ".markdown"] {
+        // `get` is None if the cut lands inside a multi-byte character ("š"),
+        // where slicing would panic.
+        let Some(cut) = path.len().checked_sub(ext.len()) else {
+            continue;
+        };
+        if path.get(cut..).is_some_and(|end| end.eq_ignore_ascii_case(ext)) {
+            return &path[..cut];
+        }
+    }
+    path
+}
+
+/// Final path segment without its Markdown extension: a note's display name.
+pub fn note_name(path: &str) -> &str {
+    strip_md_ext(path.rsplit('/').next().unwrap_or(path))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn strips_extension_from_any_text() {
+        assert_eq!(strip_md_ext("a/Note.md"), "a/Note");
+        assert_eq!(strip_md_ext("Note.MARKDOWN"), "Note");
+        assert_eq!(strip_md_ext("Bilješke.md"), "Bilješke");
+        assert_eq!(strip_md_ext("md"), "md");
+        assert_eq!(strip_md_ext(""), "");
+        assert_eq!(note_name("Škola/Vježba.md"), "Vježba");
+        // Every length of multi-byte text, so each possible cut is covered.
+        for text in ["Bilješke", "Vježba", "Čaj", "ž", "Plan 🎉", "🎉", "日本語のノート"] {
+            assert_eq!(strip_md_ext(text), text);
+            for tail in ["", "a", "ab", "abc", "abcd", "abcdefgh"] {
+                let longer = format!("{text}{tail}");
+                assert_eq!(strip_md_ext(&longer), longer);
+            }
+        }
+    }
 
     #[test]
     fn rejects_parent_traversal() {

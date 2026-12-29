@@ -34,9 +34,17 @@ pub enum AppError {
     #[error("'{0}' is not a Markdown (.md) file")]
     NotMarkdown(String),
 
-    /// A target that must exist did not, or one that must not exist already did.
+    /// A target that must exist did not.
     #[error("{0}")]
     NotFound(String),
+
+    /// Creating this would replace something that is already there.
+    #[error("'{0}' already exists")]
+    AlreadyExists(String),
+
+    /// A save was refused because the file changed on disk since it was read.
+    #[error("'{0}' was changed outside CreWrite")]
+    Conflict(String),
 
     /// Underlying filesystem failure, tagged with the path we were touching.
     #[error("filesystem error at '{path}': {source}")]
@@ -80,6 +88,8 @@ impl AppError {
             AppError::InvalidPath(_) => "InvalidPath",
             AppError::NotMarkdown(_) => "NotMarkdown",
             AppError::NotFound(_) => "NotFound",
+            AppError::AlreadyExists(_) => "AlreadyExists",
+            AppError::Conflict(_) => "Conflict",
             AppError::Export(_) => "Export",
             AppError::Git(_) => "Git",
             AppError::Io { .. } => "Io",

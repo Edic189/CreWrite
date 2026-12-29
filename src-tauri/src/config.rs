@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 
+use crate::vault::fs_ops::write_atomic;
+
 /// How many recent vaults to remember.
 const MAX_RECENT: usize = 8;
 
@@ -150,8 +152,8 @@ fn save(app: &AppHandle, config: &Config) {
     }
     match serde_json::to_string_pretty(config) {
         Ok(text) => {
-            if let Err(e) = std::fs::write(&path, text) {
-                eprintln!("[config] failed to write {}: {e}", path.display());
+            if let Err(e) = write_atomic(&path, text.as_bytes()) {
+                eprintln!("[config] failed to save: {e}");
             }
         }
         Err(e) => eprintln!("[config] failed to serialize: {e}"),

@@ -77,7 +77,8 @@ takes the opposite stance:
   permanent delete.
 - **Filename search** — a quick, client-side filter over the vault.
 - **Live external-change sync** — a Rust file watcher keeps the tree, index, and open
-  note in sync when files change on disk (without clobbering your unsaved edits).
+  note in sync when files change on disk. If a note changes while you're editing it,
+  CreWrite pauses autosave and lets you keep your version, the other one, or both.
 
 ### Writing & editing
 - **CodeMirror 6 editor** with GitHub-Flavored-Markdown syntax highlighting.
@@ -86,7 +87,8 @@ takes the opposite stance:
 - **Auto-pairing** of brackets/quotes, configurable **tab vs. spaces** indentation,
   optional **line numbers**, soft **line wrapping**, and **spellcheck**.
 - **Autosave** with a configurable debounce, plus save-on-blur / save-on-quit so you
-  never lose the last few keystrokes.
+  never lose the last few keystrokes. Each save replaces the file in one step, so a full
+  disk or a crash can't leave a half-written note.
 
 ### Reading & preview
 - **Editor ⇄ Preview toggle** (full-width reading mode — by design, *not* a split view).
@@ -108,7 +110,8 @@ takes the opposite stance:
 - **One-click Git** — initialize a repository for your vault from the sidebar. Uses a
   **compiled-in libgit2**, so there's **no system `git` install required**.
 - **Commit** all changes or **discard** them (restore to the last commit) with two
-  buttons, and see the **+added / −removed** line counts at a glance.
+  buttons, and see the **+added / −removed** line counts at a glance. Files created since
+  the last commit go to the Trash rather than being deleted.
 - Optional **auto-commit** on a timer for hands-off backups, and a master on/off toggle.
 - It's a normal Git repo on disk — clone it, push it elsewhere, or open it in any other
   Git tool.
@@ -220,6 +223,7 @@ CreWrite/
 │   ├── main.ts              # App shell, wiring, state orchestration
 │   ├── api.ts               # Typed wrappers around every Tauri command
 │   ├── store.ts             # Minimal app state
+│   ├── noteSession.ts       # Saving the open note + changed-on-disk conflicts
 │   ├── types.ts             # TS mirrors of the Rust types
 │   ├── styles.css           # Themes + layout
 │   └── ui/
@@ -295,6 +299,7 @@ The packaged binaries/installers are written under `src-tauri/target/release/`
 ```bash
 npm run build              # tsc type-check + Vite production bundle
 npx tsc --noEmit           # type-check only
+npm test                   # frontend unit tests (Node 22.18+)
 cargo test --lib           # Rust unit tests  (run inside src-tauri/)
 cargo check                # fast Rust compile check (run inside src-tauri/)
 ```

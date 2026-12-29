@@ -70,6 +70,11 @@ export function gitCommit(message: string): Promise<GitStatus> {
   return invoke<GitStatus>("git_commit", { message });
 }
 
+/** Files created since the last commit, which discarding moves to the Trash. */
+export function gitNewFiles(): Promise<string[]> {
+  return invoke<string[]>("git_new_files");
+}
+
 /** Discard all changes since the last commit; returns the resulting status. */
 export function gitDiscard(): Promise<GitStatus> {
   return invoke<GitStatus>("git_discard");
@@ -115,9 +120,17 @@ export function readNote(path: string): Promise<string> {
   return invoke<string>("read_note", { path });
 }
 
-/** Save a Markdown note's contents (creates parent dirs as needed). */
-export function writeNote(path: string, content: string): Promise<void> {
-  return invoke<void>("write_note", { path, content });
+/**
+ * Save a Markdown note's contents (creates parent dirs as needed). With
+ * `expected` set, rejects with a "Conflict" error if the file no longer holds
+ * that content; null overwrites unconditionally.
+ */
+export function writeNote(
+  path: string,
+  content: string,
+  expected: string | null,
+): Promise<void> {
+  return invoke<void>("write_note", { path, content, expected });
 }
 
 /** Create a new empty note; resolves to the refreshed tree. */
@@ -135,9 +148,12 @@ export function renameEntry(from: string, to: string): Promise<FileNode> {
   return invoke<FileNode>("rename_entry", { from, to });
 }
 
-/** Compile all notes under `dir` into a single file at `output`; returns the tree. */
-export function compileFolder(dir: string, output: string): Promise<FileNode> {
-  return invoke<FileNode>("compile_folder", { dir, output });
+/**
+ * Compile all notes under `dir` into a single file at `output`; returns the tree.
+ * Rejects with "AlreadyExists" if that note exists and `overwrite` is false.
+ */
+export function compileFolder(dir: string, output: string, overwrite: boolean): Promise<FileNode> {
+  return invoke<FileNode>("compile_folder", { dir, output, overwrite });
 }
 
 /** Delete a note or folder; resolves to the refreshed tree. */
@@ -202,4 +218,9 @@ export function onVaultChanged(
  */
 export function onBeforeClose(handler: () => void | Promise<void>): Promise<UnlistenFn> {
   return listen("app://before-close", () => void handler());
+}
+
+/** Tell the backend we'll close the window ourselves, so it doesn't force it. */
+export function closeAcknowledged(): Promise<void> {
+  return invoke<void>("close_acknowledged");
 }

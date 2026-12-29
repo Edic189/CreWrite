@@ -82,8 +82,11 @@ export class Preview {
 
   /** Make GFM task-list checkboxes clickable (pulldown renders them disabled). */
   private enableTaskCheckboxes(): void {
-    const boxes = this.bodyEl.querySelectorAll<HTMLInputElement>('input[type="checkbox"]');
-    boxes.forEach((box, index) => {
+    // The backend numbers each task; checkboxes the note has as raw HTML have no
+    // number, because there is no task in the source to toggle.
+    const boxes = this.bodyEl.querySelectorAll<HTMLInputElement>("input[data-task]");
+    boxes.forEach((box) => {
+      const index = Number(box.dataset.task);
       box.disabled = false;
       box.classList.add("task-check");
       box.addEventListener("click", (e) => {

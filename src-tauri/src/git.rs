@@ -3,12 +3,13 @@
 //! init, status (changed-file count + added/removed line counts), commit-all, and
 //! discard (restore the working tree to the last commit). No remotes/network.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use git2::{DiffOptions, IndexAddOption, Repository, ResetType, Status, StatusOptions};
 use serde::Serialize;
 
 use crate::error::{AppError, AppResult};
+use crate::vault::fs_ops;
 
 /// Snapshot of a vault's Git state for the sidebar panel.
 #[derive(Debug, Default, Serialize)]
@@ -105,34 +106,50 @@ pub fn commit_all(root: &Path, message: &str) -> AppResult<()> {
     Ok(())
 }
 
+/// Files created since the last commit, vault-relative: what [`discard`] moves to
+/// the Trash. Any type, including ones the app doesn't show (images, PDFs).
+pub fn new_files(root: &Path) -> AppResult<Vec<String>> {
+    let repo = Repository::open(root).map_err(git_err)?;
+    let mut opts = StatusOptions::new();
+    opts.include_untracked(true)
+        .recurse_untracked_dirs(true)
+        .include_ignored(false);
+    let statuses = repo.statuses(Some(&mut opts)).map_err(git_err)?;
+    Ok(statuses
+        .iter()
+        // INDEX_NEW: staged but never committed, so a hard reset deletes it too.
+        .filter(|entry| entry.status().intersects(Status::WT_NEW | Status::INDEX_NEW))
+        .filter_map(|entry| entry.path().map(str::to_string))
+        // Leave other repositories inside the vault alone (listed as folders).
+        .filter(|rel| {
+            std::fs::symlink_metadata(root.join(rel)).is_ok_and(|meta| !meta.is_dir())
+        })
+        .collect())
+}
+
 /// Restore the working tree to the last commit: revert modified/deleted tracked
-/// files and remove files created since the commit. Destructive — the frontend
-/// confirms first. Errors if there is no commit to restore to.
+/// files and move files created since the commit to the Trash. The reverted edits
+/// are gone for good, so the frontend confirms first. Errors if there is no
+/// commit to restore to.
 pub fn discard(root: &Path) -> AppResult<()> {
+    discard_with(root, fs_ops::move_to_trash)
+}
+
+/// [`discard`] with a replaceable Trash, so tests don't fill the real one.
+fn discard_with(root: &Path, to_trash: impl Fn(&[PathBuf]) -> AppResult<()>) -> AppResult<()> {
     let repo = Repository::open(root).map_err(git_err)?;
     let head_commit = repo
         .head()
         .and_then(|h| h.peel_to_commit())
         .map_err(|_| AppError::Git("nothing to discard — no commit yet".into()))?;
 
+    // First, so that nothing has been touched if it fails.
+    let new_files: Vec<PathBuf> = new_files(root)?.iter().map(|rel| root.join(rel)).collect();
+    to_trash(&new_files)?;
+
     // Restore tracked files (revert modifications, bring back deletions).
     repo.reset(head_commit.as_object(), ResetType::Hard, None)
         .map_err(git_err)?;
-
-    // reset --hard leaves untracked files behind, so delete files created since
-    // the commit to fully match it (ignored files like .DS_Store are kept).
-    let mut opts = StatusOptions::new();
-    opts.include_untracked(true)
-        .recurse_untracked_dirs(true)
-        .include_ignored(false);
-    let statuses = repo.statuses(Some(&mut opts)).map_err(git_err)?;
-    for entry in statuses.iter() {
-        if entry.status().contains(Status::WT_NEW) {
-            if let Some(rel) = entry.path() {
-                let _ = std::fs::remove_file(root.join(rel));
-            }
-        }
-    }
     Ok(())
 }
 
@@ -151,6 +168,56 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// Renames to "<name>.trashed" outside the vault instead of using the OS Trash.
+    fn fake_trash(paths: &[PathBuf]) -> AppResult<()> {
+        for path in paths {
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            let dir = path.ancestors().find(|p| p.join(".git").exists()).unwrap();
+            let bin = dir.with_extension("trash");
+            std::fs::create_dir_all(&bin).unwrap();
+            std::fs::rename(path, bin.join(name)).unwrap();
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn discard_moves_every_new_file_to_the_trash() {
+        let root = tmp();
+        init(&root).unwrap();
+        std::fs::write(root.join("note.md"), "v1").unwrap();
+        commit_all(&root, "first").unwrap();
+
+        std::fs::write(root.join("note.md"), "v2").unwrap();
+        std::fs::create_dir_all(root.join("slike")).unwrap();
+        std::fs::write(root.join("slike/ljetovanje.png"), "png").unwrap();
+        std::fs::write(root.join("ugovor.pdf"), "pdf").unwrap();
+        // Staged by another tool: a hard reset alone would delete it.
+        let repo = Repository::open(&root).unwrap();
+        let mut index = repo.index().unwrap();
+        index.add_path(Path::new("ugovor.pdf")).unwrap();
+        index.write().unwrap();
+
+        let mut listed = new_files(&root).unwrap();
+        listed.sort();
+        assert_eq!(listed, ["slike/ljetovanje.png", "ugovor.pdf"]);
+
+        // The Trash is unavailable: nothing is lost or reverted.
+        let failed = discard_with(&root, |_| Err(AppError::Git("no trash".into())));
+        assert!(failed.is_err());
+        assert_eq!(std::fs::read_to_string(root.join("note.md")).unwrap(), "v2");
+        assert!(root.join("ugovor.pdf").exists());
+
+        discard_with(&root, fake_trash).unwrap();
+        assert_eq!(std::fs::read_to_string(root.join("note.md")).unwrap(), "v1");
+        let bin = root.with_extension("trash");
+        assert_eq!(std::fs::read_to_string(bin.join("ljetovanje.png")).unwrap(), "png");
+        assert_eq!(std::fs::read_to_string(bin.join("ugovor.pdf")).unwrap(), "pdf");
+        assert!(new_files(&root).unwrap().is_empty());
+
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&bin);
     }
 
     #[test]
@@ -177,12 +244,13 @@ mod tests {
         std::fs::write(root.join("note.md"), "hello\nworld\nmore\n").unwrap();
         std::fs::write(root.join("new.md"), "brand new\n").unwrap();
         assert!(status(&root).unwrap().files_changed >= 1);
-        discard(&root).unwrap();
+        discard_with(&root, fake_trash).unwrap();
         let s = status(&root).unwrap();
         assert_eq!((s.files_changed, s.added, s.removed), (0, 0, 0));
         assert_eq!(std::fs::read_to_string(root.join("note.md")).unwrap(), "hello\nworld\n");
-        assert!(!root.join("new.md").exists()); // untracked file removed
+        assert!(!root.join("new.md").exists()); // moved to the Trash
 
         let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(root.with_extension("trash"));
     }
 }

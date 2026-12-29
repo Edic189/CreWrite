@@ -620,6 +620,24 @@ body {
 
 /* Editor and preview are mutually exclusive (no split): exactly one fills the
    body, toggled via the .mode-edit / .mode-preview class on .editor-body. */
+/* Shown when the open note was changed on disk during unsaved edits. */
+.conflict-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--error) 14%, var(--bg));
+  font-size: 13px;
+}
+.conflict-bar[hidden] {
+  display: none;
+}
+.conflict-text {
+  flex: 1 1 260px;
+}
+
 .editor-body {
   flex: 1;
   display: flex;
