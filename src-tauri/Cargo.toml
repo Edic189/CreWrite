@@ -25,8 +25,6 @@ serde_json = { version = "1", features = ["preserve_order"] }
 serde_yaml = "0.9"
 notify = "6"
 thiserror = "1"
-# Move deleted notes to the OS Trash (recoverable via Finder/Explorer).
-trash = "5"
 # Built-in export (compiled in — no external tools): Markdown → DOCX / PDF.
 docx-rs = "0.4"
 genpdf = { version = "0.2", features = ["images"] }
@@ -49,6 +47,10 @@ percent-encoding = "2"
 # In-app vault versioning. Vendored libgit2 (compiled in — no system `git`
 # needed), without ssh/https/openssl: the system sends what goes to GitHub.
 git2 = { version = "0.19", default-features = false, features = ["vendored-libgit2"] }
+
+# Move deleted notes to the OS Trash (recoverable via Finder/Explorer). Phones have none.
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+trash = "5"
 
 # Saving before macOS quits the app, the names of its fonts, and printing (all of these are already part of Tauri).
 [target.'cfg(target_os = "macos")'.dependencies]

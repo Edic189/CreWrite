@@ -2,6 +2,7 @@
 // Every backend command is exposed here so the rest of the UI never touches
 // raw `invoke()` strings — rename a command once, fix it once.
 
+import { onBackButtonPress } from "@tauri-apps/api/app";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
@@ -405,4 +406,14 @@ export function paste(): Promise<boolean> {
 /** Tell macOS not to wait for the app to quit: the user has to decide first. */
 export function declineQuit(): Promise<void> {
   return invoke<void>("decline_quit");
+}
+
+/** Close the app, on Android. */
+export function leaveApp(): Promise<void> {
+  return invoke("leave_app");
+}
+
+/** The back button of Android was pressed. With a listener, nothing else happens then. */
+export async function onBackButton(handler: () => void): Promise<void> {
+  await onBackButtonPress(handler);
 }

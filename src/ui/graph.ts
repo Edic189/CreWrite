@@ -47,7 +47,7 @@ export interface GraphCallbacks {
 }
 
 export class GraphView {
-  private view = new View("Graph", "graph", () => this.stop());
+  private view = new View("Graph", "graph", () => this.stop(), "main");
   private canvas = make("canvas", "graph-canvas");
   private ctx = this.canvas.getContext("2d")!;
   private status = make("div", "graph-status");

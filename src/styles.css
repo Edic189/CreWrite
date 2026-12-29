@@ -3709,6 +3709,415 @@ button.sheet-field {
   background: var(--bg-hover);
 }
 
+/* ---- Phones: one area at a time (ui/phone.ts) ---- */
+.phone-only,
+.folders-shade,
+.view-head,
+.format-bar {
+  display: none;
+}
+/* What appears when the pointer is over it has to be there without one. */
+@media (hover: none) {
+  .md-body .code-block .copy-btn {
+    opacity: 1;
+  }
+}
+@media (max-width: 640px) {
+  .phone-only {
+    display: inline-flex;
+  }
+  :root {
+    --top: env(safe-area-inset-top, 0px);
+    --bottom: env(safe-area-inset-bottom, 0px);
+  }
+  .icon-btn {
+    min-width: 44px;
+    height: 44px;
+  }
+  .icon-btn .icon {
+    width: 22px;
+    height: 22px;
+  }
+  /* The system draws its own, thin ones, while something is scrolled. */
+  ::-webkit-scrollbar {
+    display: none;
+  }
+
+  .layout,
+  .layout.lists-hidden,
+  .layout.no-vault {
+    position: relative;
+    display: block;
+    height: 100dvh;
+    overflow: hidden;
+  }
+  .layout > :is(.notes, .note-pane) {
+    position: absolute;
+    inset: 0;
+    display: flex;
+  }
+  .no-vault > .notes {
+    display: none;
+  }
+  .note-pane {
+    z-index: 1;
+    background: var(--bg);
+  }
+  /* The note comes in from the right, and what isn't seen can't be reached. */
+  .layout:not(.no-vault, .note-open) > .note-pane {
+    visibility: hidden;
+    transform: translateX(24%);
+    opacity: 0;
+  }
+  .layout > .note-pane {
+    transition: transform 0.2s ease-out, opacity 0.16s, visibility 0.2s;
+  }
+  .layout.note-open > .note-pane {
+    transition-duration: 0.2s, 0.16s, 0s; /* the cursor can only go to what is visible */
+  }
+
+  .layout.still > * {
+    transition: none !important;
+  }
+
+  /* Folders, over the list. */
+  .layout > .folders {
+    position: absolute;
+    inset: 0 auto 0 0;
+    z-index: 3;
+    display: flex;
+    width: min(320px, 84vw);
+    padding: calc(var(--top) + 10px) 12px calc(var(--bottom) + 10px);
+    font-size: 16px;
+    visibility: hidden;
+    transform: translateX(-100%);
+    transition: transform 0.2s ease-out, visibility 0.2s;
+  }
+  .layout.folders-open > .folders {
+    visibility: visible;
+    transform: none;
+  }
+  .folders-shade {
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    display: block;
+    background: rgba(0, 0, 0, 0.45);
+    visibility: hidden;
+    opacity: 0;
+    transition: opacity 0.2s, visibility 0.2s;
+  }
+  .folders-open > .folders-shade {
+    visibility: visible;
+    opacity: 1;
+  }
+  .vault-button {
+    height: 46px;
+    font-size: 18px;
+  }
+  .side-row {
+    height: 44px;
+    gap: 14px;
+  }
+  .side-row .icon {
+    width: 20px;
+    height: 20px;
+  }
+  .side-toggle {
+    padding: 12px;
+    margin: 0 -8px 0 -12px;
+  }
+  .side-heading {
+    height: 32px;
+    font-size: 14px;
+  }
+  .side-more {
+    height: 40px;
+    padding-left: 44px;
+    font-size: 14px;
+  }
+
+  /* The list of notes. */
+  .notes-header {
+    justify-content: flex-start;
+    gap: 4px;
+    padding: calc(var(--top) + 8px) 12px 6px 8px;
+  }
+  .notes-title {
+    font-size: 21px;
+  }
+  .search-field {
+    height: 44px;
+    margin: 0 16px 10px;
+    padding: 0 14px;
+    border-radius: 10px;
+    font-size: 16px;
+  }
+  .note-list {
+    padding-bottom: calc(var(--bottom) + 96px);
+  }
+  .note-row {
+    padding: 14px 20px 15px;
+    font-size: 14.5px;
+  }
+  .note-row-title {
+    font-size: 16.5px;
+  }
+  /* All of them are read here. The open one isn't beside them. */
+  .notes .note-row.selected {
+    background: none;
+    border-color: var(--border);
+    color: var(--text-dim);
+  }
+  .notes .note-row.selected .note-row-title {
+    color: var(--text);
+  }
+  .notes .note-row:hover {
+    background: none;
+  }
+  .notes .note-row:active {
+    background: var(--bg-hover);
+  }
+  /* Where the thumb is. */
+  #btn-new {
+    position: absolute;
+    right: 20px;
+    bottom: calc(var(--bottom) + 22px);
+    z-index: 1;
+    width: 58px;
+    height: 58px;
+    border-radius: 18px;
+    background: var(--accent);
+    color: var(--accent-contrast);
+    box-shadow: var(--shadow);
+  }
+
+  /* The note. */
+  .note-header {
+    flex-wrap: nowrap;
+    min-height: 0;
+    padding: calc(var(--top) + 6px) 8px 4px 4px;
+  }
+  .note-header::before {
+    content: none;
+  }
+  .note-header :is(#btn-lists, #btn-back, #btn-forward),
+  .note-words {
+    display: none;
+  }
+  .note-header > #btn-notes {
+    order: 0;
+    flex: 0 1 auto;
+    min-width: 44px;
+    height: 44px;
+    padding: 0 10px 0 6px;
+    gap: 4px;
+    font-size: 16px;
+    color: var(--accent);
+    overflow: hidden;
+  }
+  #btn-notes span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .note-header .note-status {
+    order: 0;
+    flex: 1 1 0;
+    text-align: right;
+  }
+  .note-status.error {
+    white-space: normal;
+  }
+  #btn-preview {
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    font-size: 0;
+  }
+  #btn-preview .icon {
+    width: 22px;
+    height: 22px;
+  }
+  .note-scroll {
+    scrollbar-gutter: auto;
+  }
+  .note {
+    padding: 10px 20px calc(var(--bottom) + 48px);
+  }
+  .note-title {
+    font-size: 30px;
+  }
+  .conflict-bar .modal-btn,
+  .notice-bar .modal-btn {
+    height: 40px;
+  }
+  .welcome {
+    margin-top: 0;
+    padding: calc(var(--top) + 14vh) 28px 40px;
+  }
+  /* Diagrams are designed where there is more room. */
+  .diagram-edit,
+  .cm-selection-bar {
+    display: none;
+  }
+
+  /* Above the keyboard, while there is something to write in. */
+  .note-pane:has(.cm-editor.cm-focused) .format-bar {
+    display: flex;
+  }
+  .format-bar {
+    flex: none;
+    gap: 2px;
+    padding: 4px 8px;
+    border-top: 1px solid var(--border);
+    background: var(--bg-list);
+    overflow-x: auto;
+    scrollbar-width: none;
+    user-select: none;
+  }
+  .format-bar::-webkit-scrollbar {
+    display: none;
+  }
+  .format-bar button {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    min-width: 44px;
+    height: 42px;
+    border: none;
+    border-radius: 8px;
+    background: none;
+    color: var(--text);
+    font: 17px/1 var(--font-ui);
+  }
+  .format-bar button:active {
+    background: var(--bg-hover);
+  }
+  .format-bar .icon {
+    width: 21px;
+    height: 21px;
+  }
+  .format-bar i {
+    font-family: var(--note-font);
+  }
+  .format-bar mark {
+    padding: 2px 5px;
+    border-radius: 4px;
+    background: var(--highlight);
+    color: var(--highlight-text);
+  }
+
+  /* Menus come up from the bottom. */
+  .menu:not(.cm-tooltip) {
+    inset: auto 0 0;
+    max-width: none;
+    max-height: 72dvh;
+    padding: 10px 10px calc(var(--bottom) + 12px);
+    border-radius: 18px 18px 0 0;
+    background: var(--bg-list);
+    box-shadow: 0 0 0 100vmax rgba(0, 0, 0, 0.45);
+    font-size: 16px;
+  }
+  .menu-item {
+    height: 48px;
+    padding: 0 14px;
+  }
+  /* There is no keyboard to press them on. */
+  .menu-hint:not(.menu-tick) {
+    display: none;
+  }
+  .menu-text {
+    padding: 8px 14px;
+    font-size: 14px;
+  }
+
+  /* Dialogs. */
+  .modal-card {
+    width: calc(100vw - 32px);
+    max-height: calc(100dvh - var(--top) - var(--bottom) - 24px);
+    border-radius: 16px;
+  }
+  .modal-actions .modal-btn {
+    height: 44px;
+    padding-inline: 18px;
+    font-size: 15px;
+  }
+  .modal-input {
+    height: 46px;
+    font-size: 16px;
+  }
+  .modal-card input[type="range"] {
+    width: 130px;
+  }
+  .quick-open {
+    padding-top: calc(var(--top) + 12px);
+  }
+  .quick-open .modal-card {
+    width: calc(100vw - 24px);
+  }
+  .quick-open-row {
+    padding: 12px 14px;
+    font-size: 16px;
+  }
+
+  /* Pages with two columns. */
+  .view,
+  .view.history {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  .view-side {
+    grid-row: 1 / -1;
+    padding: calc(var(--top) + 8px) 12px calc(var(--bottom) + 12px);
+    font-size: 16px;
+  }
+  .view-back {
+    height: 44px;
+    font-size: 18px;
+  }
+  .view.in-main .view-side,
+  .view:not(.in-main) :is(.view-head, .view-main) {
+    display: none;
+  }
+  .view-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: calc(var(--top) + 8px) 12px 4px;
+  }
+  .view-head .view-back {
+    margin: 0;
+  }
+  .view-main {
+    scrollbar-gutter: auto;
+  }
+  /* What is chosen isn't beside the list. */
+  .view-side .side-row.selected {
+    background: none;
+    font-weight: 400;
+  }
+  .view-side .note-row.selected {
+    background: none;
+    border-color: var(--border);
+    color: var(--text-dim);
+  }
+  .view-side .note-row.selected .note-row-title {
+    color: var(--text);
+  }
+  :is(.settings-page, .history-page) {
+    padding: 14px 20px calc(var(--bottom) + 48px);
+  }
+  .settings-title {
+    font-size: 28px;
+  }
+  /* What is found would be in the other column. */
+  .view:not(.graph) .view-side > .search-field {
+    display: none;
+  }
+}
+
 /* ---- Paper: notes laid out for a PDF, for printing and for a web page (ui/paper.ts) ---- */
 .paper {
   position: fixed;

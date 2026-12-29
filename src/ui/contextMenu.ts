@@ -4,6 +4,7 @@
 
 import { paste, take } from "./clipboard";
 import { type MenuItem, openMenu } from "./menu";
+import { isTouch } from "./phone";
 import { keys } from "./platform";
 
 /** Have right clicks open the menus of the app. With Shift it's still the system's, which
@@ -11,7 +12,7 @@ import { keys } from "./platform";
 export function bindContextMenus(): void {
   window.addEventListener("contextmenu", (e) => e.shiftKey && e.stopImmediatePropagation(), true);
   document.addEventListener("contextmenu", (e) => {
-    if (e.defaultPrevented) return;
+    if (e.defaultPrevented || (isTouch(e) && isForText(e.target as Element))) return;
     e.preventDefault();
     if (!(e.target instanceof Element) || e.target.closest(".menu")) return;
     const field = e.target.closest<HTMLElement>("input, textarea, [contenteditable=true]");
@@ -19,6 +20,9 @@ export function bindContextMenus(): void {
     if (items.length > 0) openMenu({ x: e.clientX, y: e.clientY }, items);
   });
 }
+
+/** Whether text can be selected there with a finger. */
+const isForText = (target: Element) => target.closest("input, textarea, [contenteditable=true], .note-scroll, .history-page") !== null;
 
 /** The selected text, if `target` has some of it. */
 export function selectedText(target: Element): string {

@@ -48,12 +48,14 @@ import { openDoc, replaceDoc, resettableHistory, usesCrlf } from "./docSwap";
 import { followHeadings, type PlacedHeading, type Renaming } from "./headingNames";
 import { findHeading, headingText } from "./headings";
 import { lineNumbers } from "./lineNumbers";
-import { isInCode, linkText } from "./blocks";
+import { DIAGRAM, insertBlock, isInCode, linkText } from "./blocks";
 import { cursor } from "./cursorPlaces";
 import { editorMenu } from "./editorMenu";
 import { designDiagram } from "./liveDiagrams";
 import { liveView, notesChanged } from "./liveView";
+import { formatBar } from "./formatBar";
 import { inGroups, openMenu } from "./menu";
+import { isPhone } from "./phone";
 import { noteSyntax, textStart } from "./noteSyntax";
 import { imagesIn } from "./pasteImages";
 import { isMenuClick } from "./platform";
@@ -398,8 +400,18 @@ export class Editor {
     openMenu({ x: event.clientX, y: event.clientY }, items);
   }
 
+  /** Buttons for a phone, to put above its keyboard. */
+  formatBar(): HTMLElement {
+    return formatBar(this.view, { link: this.link, pickImages: () => this.pickImages(), design: () => this.designNew() });
+  }
+
   /** Design a diagram for where the cursor is. */
   private designNew(): void {
+    if (isPhone()) {
+      // The page for that needs more room.
+      this.view.dispatch(insertBlock(this.view.state, DIAGRAM), { userEvent: "input", scrollIntoView: true });
+      return;
+    }
     this.cb.onDesign(new DiagramPlace(this.view, null));
   }
 

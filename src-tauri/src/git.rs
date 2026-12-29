@@ -172,7 +172,7 @@ pub fn new_files(root: &Path) -> AppResult<Vec<String>> {
 /// commit to restore to.
 pub fn discard(root: &Path) -> AppResult<()> {
     let _lock = writing();
-    discard_with(root, fs_ops::move_to_trash)
+    discard_with(root, |paths| fs_ops::move_to_trash(root, paths))
 }
 
 /// [`discard`] with a replaceable Trash, so tests don't fill the real one.

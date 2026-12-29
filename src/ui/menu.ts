@@ -1,6 +1,7 @@
 // A menu that pops up at a button, or where something was right-clicked.
 
 import { iconSvg } from "./icons.ts";
+import { isPhone } from "./phone.ts";
 
 interface MenuAction {
   label: string;
@@ -44,6 +45,13 @@ interface Level {
   rows: { el: HTMLElement; item: MenuAction | Submenu }[];
   /** The chosen row, or -1. */
   selected: number;
+}
+
+/** Close the menu that is open. False if there is none. */
+export function closeMenu(): boolean {
+  if (!closeOpenMenu) return false;
+  closeOpenMenu();
+  return true;
 }
 
 /** Show a menu. If it is already open at that button, close it instead. */
@@ -142,7 +150,7 @@ export function openMenu(anchor: Anchor, items: MenuItem[]): void {
       row.append(label);
       if (isSubmenu || item.hint) {
         const end = document.createElement("span");
-        end.className = isSubmenu ? "menu-more" : "menu-hint";
+        end.className = isSubmenu ? "menu-more" : item.hint === "✓" ? "menu-hint menu-tick" : "menu-hint";
         if (isSubmenu) end.innerHTML = iconSvg("forward");
         else end.textContent = item.hint!;
         row.append(end);
@@ -256,6 +264,7 @@ export function pop(anchor: Anchor, box: HTMLElement, onKey: (e: KeyboardEvent) 
 
 /** Put a submenu beside the row that opened it, with its first row at the same height. */
 function placeBeside(menu: HTMLElement, row: HTMLElement): void {
+  if (isPhone()) return; // it covers the first one
   const { width, height } = menu.getBoundingClientRect();
   const { left, right, top } = row.getBoundingClientRect();
   const isOnLeft = right + width > window.innerWidth - EDGE && left - width > EDGE;
@@ -265,6 +274,7 @@ function placeBeside(menu: HTMLElement, row: HTMLElement): void {
 
 /** Put the menu at its anchor, but all of it within the window. */
 function place(menu: HTMLElement, anchor: Anchor): void {
+  if (isPhone()) return; // all of them are at the bottom of the screen (see the styles)
   const { width, height } = menu.getBoundingClientRect();
   let left: number;
   let top: number;

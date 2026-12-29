@@ -27,20 +27,24 @@ mod state;
 mod vault;
 mod watcher;
 
+#[cfg(desktop)]
 use std::sync::atomic::Ordering;
 
 use commands::PendingClose;
 use github::GitHub;
 use state::AppState;
-use tauri::{Emitter, Manager};
+#[cfg(desktop)]
+use tauri::Emitter;
+use tauri::Manager;
 
 /// Build and run the Tauri application.
 ///
 /// # Panics
 /// Panics only on unrecoverable startup failure (e.g. a malformed
 /// `tauri.conf.json`), which is a developer error rather than runtime state.
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
         // Native dialogs (folder picker for vault selection).
         .plugin(tauri_plugin_dialog::init())
         // Open external links (http/mailto) in the system browser.
@@ -120,6 +124,7 @@ pub fn run() {
             commands::github_send,
             commands::github_copy,
             commands::close_acknowledged,
+            commands::leave_app,
             commands::decline_quit,
             commands::paste,
         ])
@@ -129,7 +134,10 @@ pub fn run() {
                 eprintln!("[crewrite] macOS won't wait for a save before quitting");
             }
             Ok(())
-        })
+        });
+
+    #[cfg(desktop)] // a phone's app saves when it is no longer on the screen
+    let builder = builder
         // Save-before-quit: don't let the window close until the frontend has
         // flushed any pending (debounced) edit. We prevent the close, ask the
         // frontend to save, and it then calls `destroy()` to close for real.
@@ -149,7 +157,9 @@ pub fn run() {
                     }
                 });
             }
-        })
+        });
+
+    builder
         .build(tauri::generate_context!())
         .expect("error while running CreWrite")
         .run(|_app, _event| {

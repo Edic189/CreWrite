@@ -43,8 +43,24 @@ pub struct VaultInfo {
     pub tree: tree::FileNode,
 }
 
+/// Where a phone keeps the notes: apps there have folders of their own, and can't open others.
+#[cfg(mobile)]
+fn own_folder(app: &AppHandle) -> AppResult<PathBuf> {
+    let folder = app.path().app_data_dir().map_err(|e| AppError::InvalidPath(e.to_string()))?.join("Notes");
+    std::fs::create_dir_all(&folder).map_err(|e| AppError::io(&folder, e))?;
+    Ok(folder)
+}
+
+#[cfg(mobile)]
+#[tauri::command]
+pub async fn select_vault(app: AppHandle, state: State<'_, AppState>) -> AppResult<Option<VaultInfo>> {
+    let folder = own_folder(&app)?;
+    open_vault_at(&app, &state, folder).map(Some)
+}
+
 /// Open the native folder picker, set it as the active vault, start watching
 /// it, and return its tree. Returns `Ok(None)` if the user cancels the dialog.
+#[cfg(desktop)]
 #[tauri::command]
 pub async fn select_vault(
     app: AppHandle,
@@ -457,6 +473,9 @@ pub async fn export_choose(
             let dialog = app.dialog().file().add_filter(filter, &[ext]).set_file_name(name);
             dialog.blocking_save_file().map(|file| file.into_path().map(|path| vec![path]))
         }
+        #[cfg(mobile)]
+        _ => return Err(AppError::Export("on a phone, only one file can be made at a time".into())),
+        #[cfg(desktop)]
         _ => app.dialog().file().blocking_pick_folder().map(|folder| {
             let place = |dir: PathBuf| {
                 names.iter().map(|name| dir.join(format!("{}.{ext}", name.replace(['/', '\\'], "_")))).collect()
@@ -804,9 +823,14 @@ pub async fn github_copy(app: AppHandle, url: String) -> AppResult<Option<String
     away(app, move |app, github| {
         github::check_url(&url)?;
         let name = url.trim_end_matches(".git").rsplit('/').next().unwrap_or("notes").to_string();
-        let dialog = app.dialog().file().set_title(format!("Where should the folder “{name}” be?"));
-        let Some(place) = dialog.blocking_pick_folder() else { return Ok(None) };
-        let folder = place.into_path().map_err(|e| AppError::InvalidPath(e.to_string()))?.join(&name);
+        #[cfg(mobile)]
+        let folder = own_folder(app)?.with_file_name(&name);
+        #[cfg(desktop)]
+        let folder = {
+            let dialog = app.dialog().file().set_title(format!("Where should the folder “{name}” be?"));
+            let Some(place) = dialog.blocking_pick_folder() else { return Ok(None) };
+            place.into_path().map_err(|e| AppError::InvalidPath(e.to_string()))?.join(&name)
+        };
         let (name, email) = github.author()?;
         sync::copy(&url, &folder, (&name, &email), Some(&github.token()?))?;
         Ok(Some(folder.display().to_string()))
@@ -892,6 +916,12 @@ pub async fn compile_folder(
 pub async fn close_acknowledged(pending: State<'_, PendingClose>) -> AppResult<()> {
     pending.acknowledged.store(true, Ordering::SeqCst);
     Ok(())
+}
+
+/// Close the app, when the back button of a phone has nothing left to go back from.
+#[tauri::command]
+pub async fn leave_app(app: AppHandle) {
+    app.exit(0);
 }
 
 /// The open note can't be saved, so the user is being asked what to do. macOS

@@ -9,8 +9,9 @@ import { type FontKey, fontVariables } from "./fonts.ts";
 import { iconSvg } from "./icons.ts";
 import { confirmDialog } from "./modal.ts";
 import { applyColors, themeColors } from "./ownColors.ts";
+import { isAndroid } from "./platform.ts";
 import { plainControl } from "./settingControl.ts";
-import { COLORS, findSettings, type Setting, SETTINGS_PAGES, type SettingsPage, THEMES } from "./settingsList.ts";
+import { COLORS, EXPORT_GROUPS, findSettings, type Setting, SETTINGS_PAGES, type SettingsPage, THEMES } from "./settingsList.ts";
 import { View } from "./view.ts";
 
 export interface SettingsCallbacks {
@@ -28,6 +29,8 @@ export interface AboutInfo {
   configPath: string | null;
   vaultPath: string | null;
 }
+
+const PAGES = isAndroid ? SETTINGS_PAGES.filter((page) => page.groups !== EXPORT_GROUPS) : SETTINGS_PAGES;
 
 const SAMPLE = `
   <h1>A piece of a note</h1>
@@ -114,7 +117,7 @@ export class SettingsPanel {
       });
       return button;
     };
-    this.pages.replaceChildren(...SETTINGS_PAGES.map(row), row("about"));
+    this.pages.replaceChildren(...PAGES.map(row), row("about"));
   }
 
   /** The connection to GitHub has changed. */

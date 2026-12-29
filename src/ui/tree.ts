@@ -3,6 +3,7 @@
 
 import type { FileNode } from "../types";
 import { iconSvg } from "./icons.ts";
+import { isTouchScreen } from "./phone.ts";
 
 export interface FolderCallbacks {
   onSelect: (path: string) => void;
@@ -108,6 +109,7 @@ export function sideRow(
 
 /** Let `row` be dragged to a folder, to move `path` there. */
 export function makeDraggable(row: HTMLElement, path: string): void {
+  if (isTouchScreen()) return; // holding a finger on it opens its menu
   row.draggable = true;
   row.addEventListener("dragstart", (e) => {
     e.dataTransfer?.setData("text/plain", path);

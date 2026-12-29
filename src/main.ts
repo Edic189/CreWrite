@@ -54,11 +54,12 @@ import { fontVariables } from "./ui/fonts";
 import { iconSvg } from "./ui/icons";
 import { Mentions } from "./ui/mentions";
 import { applyColors } from "./ui/ownColors";
-import { inGroups, type MenuItem, openMenu } from "./ui/menu";
+import { closeMenu, inGroups, type MenuItem, openMenu } from "./ui/menu";
 import { confirmDialog, noticeDialog, promptText, showWaiting } from "./ui/modal";
 import { type ListedNote, NoteList } from "./ui/noteList";
 import { imageName, readBase64 } from "./ui/pasteImages";
-import { isMac, keys } from "./ui/platform";
+import { isPhone, isTouch, Screens } from "./ui/phone";
+import { isAndroid, isMac, keys } from "./ui/platform";
 import { quickOpen } from "./ui/quickOpen";
 import { Preview } from "./ui/preview";
 import { askCommit } from "./ui/commitDialog";
@@ -69,6 +70,7 @@ import { askGitHub, type GitHubDialogDeps, githubGroup } from "./ui/githubDialog
 import { HistoryView } from "./ui/history";
 import { SettingsPanel } from "./ui/settings";
 import { expandTo, makeDropTarget, renderFolders, sideRow } from "./ui/tree";
+import { View as Page } from "./ui/view";
 
 /** Trailing-edge debounce. */
 function debounce<A extends unknown[]>(
@@ -111,6 +113,7 @@ app.innerHTML = `
     </nav>
     <section class="notes" aria-label="Notes">
       <header class="notes-header">
+        <button class="icon-btn phone-only" id="btn-folders" title="Folders and tags">${iconSvg("menu")}</button>
         <h2 class="notes-title" id="notes-title"></h2>
         <button class="icon-btn accent" id="btn-new" title="New note (${keys("N")})">${iconSvg("newNote")}</button>
       </header>
@@ -126,6 +129,7 @@ app.innerHTML = `
     </section>
     <main class="note-pane">
       <header class="note-header">
+        <button class="text-btn phone-only" id="btn-notes" title="Back to the notes">${iconSvg("back")}<span id="btn-notes-name"></span></button>
         <button class="icon-btn" id="btn-lists" title="Hide or show the lists (${isMac ? "⌥⌘S" : "Ctrl+Alt+S"})">${iconSvg("lists")}</button>
         <button class="icon-btn" id="btn-back" title="Back (${isMac ? "⌥⌘←" : "Ctrl+Alt+←"})" disabled>${iconSvg("back")}</button>
         <button class="icon-btn" id="btn-forward" title="Forward (${isMac ? "⌥⌘→" : "Ctrl+Alt+→"})" disabled>${iconSvg("forward")}</button>
@@ -164,6 +168,7 @@ app.innerHTML = `
         <div class="welcome" id="welcome"></div>
       </div>
     </main>
+    <div class="folders-shade" id="folders-shade"></div>
   </div>
 `;
 
@@ -185,6 +190,10 @@ const el = {
   btnNew: byId("btn-new"),
   search: byId<HTMLInputElement>("search"),
   noteList: byId("note-list"),
+  btnFolders: byId("btn-folders"),
+  foldersShade: byId("folders-shade"),
+  btnNotes: byId("btn-notes"),
+  btnNotesName: byId("btn-notes-name"),
   btnLists: byId("btn-lists"),
   btnBack: byId<HTMLButtonElement>("btn-back"),
   btnForward: byId<HTMLButtonElement>("btn-forward"),
@@ -229,6 +238,10 @@ const editor = new Editor(el.editorMount, el.noteScroll, {
   onHeadingsRenamed: (renaming) => void findStaleLinks(renaming),
   onDesign: designDiagram,
 });
+
+el.noteScroll.after(editor.formatBar());
+
+const screens = new Screens(el.layout, el.foldersShade);
 
 // Owns saving the open note: autosave, leaving a note, and outside changes.
 const session = new NoteSession({
@@ -665,6 +678,7 @@ window.addEventListener("focus", () => {
 /** Show the versions of a note, or of the vault if `note` is null. */
 async function openHistory(note: string | null): Promise<void> {
   await session.save();
+  screens.closeFolders();
   await historyView.open(note, note ?? getState().activePath);
 }
 
@@ -1069,6 +1083,7 @@ async function loadMentions(): Promise<void> {
 
 /** Choose what the list of notes shows. */
 function showView(next: View): void {
+  screens.showList();
   view = next;
   el.search.value = "";
   runSearch("");
@@ -1137,7 +1152,7 @@ function renderLists(): void {
 let shownList = "";
 
 function showNotes(title: string, key: string, rows: ListedNote[], empty: string): void {
-  el.notesTitle.textContent = el.notesTitle.title = title;
+  el.notesTitle.textContent = el.notesTitle.title = el.btnNotesName.textContent = title;
   noteList.show(rows, getState().activePath, key === shownList, empty);
   shownList = key;
 }
@@ -1422,6 +1437,7 @@ async function openGraph(note?: string): Promise<void> {
   try {
     await session.save(); // with the links just written
     await api.refreshIndex();
+    screens.closeFolders();
     graph.open(await api.getGraph(), note ?? activePath, note !== undefined);
   } catch (err) {
     reportError("getGraph", err);
@@ -1474,7 +1490,7 @@ function applyVault(info: VaultInfo): void {
   showAllTags = false;
   el.vaultName.textContent = baseName(info.root);
   el.vaultName.title = info.root;
-  el.layout.classList.remove("no-vault");
+  screens.start();
   el.search.value = "";
   runSearch("");
   setSaveStatus(takeCopyNotice() ?? "");
@@ -1589,6 +1605,10 @@ async function init(): Promise<void> {
   }
   isGitHubOffered = await api.githubIsOffered().catch(() => false);
 
+  if (isAndroid) {
+    await openVault(); // the only one it has
+    return;
+  }
   if (settings.reopenLastVault) {
     try {
       const last = await api.getLastVault();
@@ -1607,6 +1627,7 @@ async function init(): Promise<void> {
 function closeActiveNote(): void {
   session.close();
   showNote(false);
+  screens.showList();
   setInlineTitle(null);
   editor.clear();
   refreshEditorStats();
@@ -1668,6 +1689,7 @@ async function openNote(path: string, { isNew, steps, keepFocus }: OpenOptions =
     if (steps) trail.go(steps);
     else trail.visit(path);
     showNote(true);
+    screens.showNote();
     setInlineTitle(path);
     setSaveStatus(takeCopyNotice() ?? "Saved");
     editor.setContent(content);
@@ -1678,7 +1700,7 @@ async function openNote(path: string, { isNew, steps, keepFocus }: OpenOptions =
     // The first note opens in the configured view (focuses the editor, or renders
     // the preview). After that the view stays as it is, so following links while
     // reading doesn't switch to editing.
-    setPreviewMode(!isNew && (isFirst ? settings.defaultView === "preview" : previewMode), keepFocus);
+    setPreviewMode(!isNew && (isFirst ? settings.defaultView === "preview" : previewMode), keepFocus || isPhone());
     renderLists();
     mentions.show([]); // not those of the last note
     await loadMentions();
@@ -1796,6 +1818,26 @@ function editTitle(): void {
 // The notes opened since the vault was, the last one first.
 let recentNotes: string[] = [];
 let closeQuickOpen: (() => void) | null = null;
+
+/** What the back button of a phone does: close what is on top, or go to the screen before
+ * this one. False if there is nothing to go back from. */
+function goBack(): boolean {
+  if (closeMenu()) return true;
+  if (document.querySelector(".modal-overlay")) {
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    return true;
+  }
+  if (Page.shown) {
+    Page.shown.back();
+    return true;
+  }
+  if (screens.back()) return true;
+  if (el.search.value || view.kind !== "all") {
+    showView({ kind: "all" });
+    return true;
+  }
+  return false;
+}
 
 /** Whether something is open over the window. */
 function isDialogOpen(): boolean {
@@ -1997,6 +2039,9 @@ function chooseWhereTo(entry: Entry): void {
   });
 }
 
+/** In a menu. Android's way of choosing where a file goes isn't supported yet. */
+const exportItem = (label: string, ctx: ExportContext) => (isAndroid ? [] : [{ label, run: () => void openExport(ctx) }]);
+
 async function openExport(ctx: ExportContext): Promise<void> {
   if (isExporting) return;
   const request = await askExport(ctx, settings);
@@ -2044,7 +2089,7 @@ function noteActions(path: string): MenuItem[] {
     { label: "Rename", run: () => (isOpen ? editTitle() : void renameEntry(entry)) },
     { label: "Move to a folder…", run: () => chooseWhereTo(entry) },
     { label: "Show in graph", run: () => void openGraph(path) },
-    { label: "Export…", run: () => void openExport({ activePath: path, selectedDir: parentDir(path) }) },
+    ...exportItem("Export…", { activePath: path, selectedDir: parentDir(path) }),
     ...(isMac ? [{ label: "Print…", ...(isOpen ? { hint: keys("P") } : {}), run: () => void printPaper(path) }] : []),
     ...(gitLine.status?.hasHead ? [{ label: "History", run: () => void openHistory(path) }] : []),
     "line",
@@ -2061,10 +2106,7 @@ function folderActions(path: string): MenuItem[] {
     "line",
     { label: "Rename…", run: () => void renameEntry(entry) },
     { label: "Move to a folder…", run: () => chooseWhereTo(entry) },
-    {
-      label: "Export…",
-      run: () => void openExport({ activePath: null, selectedDir: path }),
-    },
+    ...exportItem("Export…", { activePath: null, selectedDir: path }),
     { label: "Join into one note…", run: () => void compileFolder(path) },
     "line",
     { label: "Delete", danger: true, run: () => void deleteEntry(entry) },
@@ -2075,20 +2117,18 @@ function folderActions(path: string): MenuItem[] {
 async function openVaultMenu(): Promise<void> {
   const { vaultRoot } = getState();
   const others = (await recentVaults()).filter((path) => path !== vaultRoot);
-  openMenu(el.btnVault, [
-    ...others.map((path) => ({
-      label: baseName(path),
-      run: () => void switchVault(path),
-    })),
-    { label: "Open another folder…", run: () => void openVault() },
-    ...(isGitHubOffered ? [{ label: "Open from GitHub…", run: () => void openFromGitHub() }] : []),
-    "line",
-    {
-      label: "Export all notes…",
-      run: () => void openExport({ activePath: null, selectedDir: "" }),
-    },
-    { label: "Join all into one note…", run: () => void compileFolder("") },
+  const items = inGroups([
+    [
+      ...others.map((path) => ({ label: baseName(path), run: () => void switchVault(path) })),
+      ...(isAndroid ? [] : [{ label: "Open another folder…", run: () => void openVault() }]),
+      ...(isGitHubOffered ? [{ label: "Open from GitHub…", run: () => void openFromGitHub() }] : []),
+    ],
+    [
+      ...exportItem("Export all notes…", { activePath: null, selectedDir: "" }),
+      { label: "Join all into one note…", run: () => void compileFolder("") },
+    ],
   ]);
+  openMenu(el.btnVault, items);
 }
 
 /** Move a note/folder into `toDir` ("" = vault root) via drag & drop. */
@@ -2150,6 +2190,8 @@ el.btnNewFolder.addEventListener("click", () => void newFolder());
 el.btnGraph.addEventListener("click", () => void openGraph());
 el.btnSettings.addEventListener("click", () => void openSettings());
 el.btnLists.addEventListener("click", () => showLists(el.layout.classList.contains("lists-hidden")));
+el.btnFolders.addEventListener("click", () => screens.openFolders());
+el.btnNotes.addEventListener("click", () => screens.showList());
 el.btnBack.addEventListener("click", () => goThroughHistory(-1));
 el.btnForward.addEventListener("click", () => goThroughHistory(1));
 el.btnMore.addEventListener("click", () => {
@@ -2177,6 +2219,7 @@ el.noteScroll.addEventListener("contextmenu", (e) => {
   const { activePath } = getState();
   const target = e.target as Element;
   if (!activePath || el.inlineTitle.contains(target) || el.mentions.contains(target)) return;
+  if (isTouch(e)) return;
   if (!previewMode) {
     editor.openMenu(e);
     return;
@@ -2207,6 +2250,7 @@ async function openSettings(): Promise<void> {
   } catch {
     /* non-critical — About just shows placeholders */
   }
+  screens.closeFolders();
   settingsPanel.open(settings, { ...info, vaultPath: getState().vaultRoot ?? null });
 }
 
@@ -2366,6 +2410,13 @@ void api.onBeforeClose(async () => {
     closing = "no";
   }
 });
+
+// Android has a button, or a swipe from the side, that goes back.
+if (isAndroid) {
+  void api.onBackButton(() => {
+    if (!goBack()) void session.save().finally(() => api.leaveApp());
+  });
+}
 
 // Auto-reopen the last vault (or show recent vaults).
 void init();
