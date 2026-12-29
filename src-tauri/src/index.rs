@@ -1,7 +1,7 @@
 //! Vault-wide link/tag index (Phase 3).
 //!
-//! Built by scanning every `.md` file once and extracting its wikilink targets
-//! and tags ([`crate::markdown::extract`]). From that we derive:
+//! Built by scanning every `.md` file once and extracting its links and tags
+//! ([`crate::markdown::extract`]). From that we derive:
 //!   - a **resolution map** (Obsidian-style: a target resolves by relative path
 //!     or by basename; on basename collisions the shortest path wins),
 //!   - **backlinks** (who links to a note),
@@ -17,8 +17,8 @@ use std::path::Path;
 use serde::Serialize;
 
 use crate::error::AppResult;
-use crate::markdown;
-use crate::vault::{name_key, note_name, strip_md_ext, tree};
+use crate::markdown::{self, Extracted, ResolvedLink};
+use crate::vault::{is_markdown, join, name_key, note_name, parent, strip_md_ext, tree};
 
 /// One indexed note's extracted metadata.
 #[derive(Debug, Clone)]
@@ -27,8 +27,8 @@ struct NoteEntry {
     path: String,
     /// Display title (frontmatter `title`, else basename without extension).
     title: String,
-    /// Raw wikilink targets (alias/heading already stripped).
-    raw_links: Vec<String>,
+    /// Paths of the notes it links to, whichever way the links are written.
+    links: BTreeSet<String>,
     /// Tags (without the leading `#`).
     tags: Vec<String>,
 }
@@ -41,12 +41,23 @@ pub struct VaultIndex {
     images: Resolver,
 }
 
-/// Finds the note (or image) that a wikilink leads to.
+/// Finds the note (or image) that a link leads to.
 #[derive(Debug, Default)]
 pub struct Resolver {
     /// Lookup key ([`name_key`]) → note path. Keys are both the full path-without-
     /// extension and the bare basename-without-extension.
     paths: HashMap<String, String>,
+}
+
+/// How [`Resolver::follow`] found a note, the more exact way first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Found {
+    /// By its path from the folder of the note with the link.
+    FromNote,
+    /// By its path in the vault.
+    InVault,
+    /// By its name, wherever it is.
+    ByName,
 }
 
 /// A node in the relationship graph.
@@ -101,25 +112,35 @@ pub fn build(root: &Path) -> AppResult<VaultIndex> {
         let abs = root.join(&path);
         // An unreadable file shouldn't fail the whole index — treat as empty.
         let content = std::fs::read_to_string(&abs).unwrap_or_default();
-        let extracted = markdown::extract(&content);
-        let title = extracted
-            .title
-            .unwrap_or_else(|| note_name(&path).to_string());
-        notes.push(NoteEntry {
-            path,
-            title,
-            raw_links: extracted.links,
-            tags: extracted.tags,
-        });
+        notes.push((path, markdown::extract(&content)));
     }
 
-    let resolver = Resolver::new(notes.iter().map(|note| note.path.as_str()));
     let images = tree::collect_images(root)?;
-    let images = Resolver::new(images.iter().map(String::as_str));
-    Ok(VaultIndex { notes, resolver, images })
+    Ok(VaultIndex::new(notes, Resolver::new(images.iter().map(String::as_str))))
 }
 
 impl VaultIndex {
+    fn new(notes: Vec<(String, Extracted)>, images: Resolver) -> Self {
+        let resolver = Resolver::new(notes.iter().map(|(path, _)| path.as_str()));
+        let notes = notes
+            .into_iter()
+            .map(|(path, found)| {
+                let by_name = found.links.iter().filter_map(|target| resolver.resolve(target));
+                let by_path = found
+                    .file_links
+                    .iter()
+                    .filter_map(|target| resolver.follow(&path, target).map(|(note, _)| note));
+                NoteEntry {
+                    title: found.title.unwrap_or_else(|| note_name(&path).to_string()),
+                    links: by_name.chain(by_path).map(str::to_string).collect(),
+                    tags: found.tags,
+                    path,
+                }
+            })
+            .collect();
+        Self { notes, resolver, images }
+    }
+
     /// Where the images in the vault are.
     pub fn images(&self) -> &Resolver {
         &self.images
@@ -130,16 +151,25 @@ impl VaultIndex {
         self.resolver.resolve(target).map(str::to_string)
     }
 
+    /// Where a Markdown link in `note` leads: to a note, or to one that isn't there
+    /// (yet). None if `target` isn't about a note at all.
+    pub fn follow(&self, note: &str, target: &str) -> Option<ResolvedLink> {
+        if let Some((path, _)) = self.resolver.follow(note, target) {
+            return Some(ResolvedLink { target: target.to_string(), path: Some(path.to_string()) });
+        }
+        let folder = if target.starts_with('/') { "" } else { parent(note) };
+        let missing = join(folder, target).filter(|path| is_markdown(Path::new(path)))?;
+        Some(ResolvedLink { target: strip_md_ext(&missing).to_string(), path: None })
+    }
+
     /// Build the relationship graph (nodes for every note, edges for resolved
     /// links). Edges are de-duplicated and self-links dropped.
     pub fn graph(&self) -> GraphData {
         let mut edge_set: BTreeSet<(String, String)> = BTreeSet::new();
         for note in &self.notes {
-            for raw in &note.raw_links {
-                if let Some(target) = self.resolve(raw) {
-                    if target != note.path {
-                        edge_set.insert((note.path.clone(), target));
-                    }
+            for target in &note.links {
+                if *target != note.path {
+                    edge_set.insert((note.path.clone(), target.clone()));
                 }
             }
         }
@@ -174,12 +204,7 @@ impl VaultIndex {
         let mut refs: Vec<NoteRef> = self
             .notes
             .iter()
-            .filter(|n| n.path != path)
-            .filter(|n| {
-                n.raw_links
-                    .iter()
-                    .any(|raw| self.resolve(raw).as_deref() == Some(path))
-            })
+            .filter(|n| n.path != path && n.links.contains(path))
             .map(|n| NoteRef {
                 path: n.path.clone(),
                 title: n.title.clone(),
@@ -236,10 +261,34 @@ impl Resolver {
         Self { paths: map }
     }
 
-    /// The path of the note that `target` (alias/heading stripped) leads to.
+    /// The path of the note that a wikilink's `target` (alias/heading stripped)
+    /// leads to.
     pub fn resolve(&self, target: &str) -> Option<&str> {
         let key = name_key(strip_md_ext(&target.replace('\\', "/")));
         self.paths.get(&key).map(String::as_str)
+    }
+
+    /// The path of the note that a Markdown link in `note` leads to, and how it was
+    /// found. Only a name on its own is looked for everywhere, as Obsidian does.
+    pub fn follow(&self, note: &str, target: &str) -> Option<(&str, Found)> {
+        let target = target.replace('\\', "/");
+        if target.ends_with('/') {
+            return None; // a folder
+        }
+        // The map has names too, and "a/b" is only ever a path.
+        let at = |folder: &str| {
+            let path = join(folder, &target)?;
+            let found = self.resolve(&path)?;
+            (name_key(strip_md_ext(found)) == name_key(strip_md_ext(&path))).then_some(found)
+        };
+        let from_note = if target.starts_with('/') { None } else { at(parent(note)) };
+        from_note
+            .map(|path| (path, Found::FromNote))
+            .or_else(|| Some((at("")?, Found::InVault)))
+            .or_else(|| {
+                let by_name = if target.contains('/') { None } else { self.resolve(&target) };
+                Some((by_name?, Found::ByName))
+            })
     }
 }
 
@@ -262,18 +311,54 @@ fn segment_count(path: &str) -> usize {
 mod tests {
     use super::*;
 
-    fn note(path: &str, links: &[&str], tags: &[&str]) -> NoteEntry {
-        NoteEntry {
-            path: path.to_string(),
-            title: note_name(path).to_string(),
-            raw_links: links.iter().map(|s| s.to_string()).collect(),
+    fn note(path: &str, links: &[&str], tags: &[&str]) -> (String, Extracted) {
+        let found = Extracted {
+            links: links.iter().map(|s| s.to_string()).collect(),
             tags: tags.iter().map(|s| s.to_string()).collect(),
-        }
+            ..Default::default()
+        };
+        (path.to_string(), found)
     }
 
-    fn index(notes: Vec<NoteEntry>) -> VaultIndex {
-        let resolver = Resolver::new(notes.iter().map(|note| note.path.as_str()));
-        VaultIndex { notes, resolver, images: Resolver::default() }
+    fn index(notes: Vec<(String, Extracted)>) -> VaultIndex {
+        VaultIndex::new(notes, Resolver::default())
+    }
+
+    #[test]
+    fn follows_markdown_links() {
+        let paths = ["Plan.md", "x/Plan.md", "x/y/Čaj i kava.md", "z/Samo ovdje.md", "z/v1.2.md"];
+        let resolver = Resolver::new(paths);
+        for (note, target, want) in [
+            ("a.md", "Plan.md", Some(("Plan.md", Found::FromNote))),
+            ("x/a.md", "Plan.md", Some(("x/Plan.md", Found::FromNote))),
+            ("x/a.md", "./plan", Some(("x/Plan.md", Found::FromNote))),
+            ("x/a.md", "../Plan.md", Some(("Plan.md", Found::FromNote))),
+            ("x/a.md", "/Plan.md", Some(("Plan.md", Found::InVault))),
+            ("z/a.md", "x/Plan.md", Some(("x/Plan.md", Found::InVault))),
+            ("z/a.md", "../x/y/C\u{30c}aj i kava.md", Some(("x/y/Čaj i kava.md", Found::FromNote))),
+            ("x/a.md", "Samo ovdje.md", Some(("z/Samo ovdje.md", Found::ByName))),
+            ("x/a.md", "v1.2", Some(("z/v1.2.md", Found::ByName))),
+            ("x/a.md", "q/Samo ovdje.md", None), // a path that isn't there
+            ("x/a.md", "../../Plan.md", None),   // out of the vault
+            ("x/a.md", "Plan/", None),
+            ("x/a.md", "", None),
+        ] {
+            assert_eq!(resolver.follow(note, target), want, "{target} in {note}");
+        }
+
+        let mut with_links = note("x/a.md", &["Plan"], &[]);
+        with_links.1.file_links = vec!["Plan.md".into(), "nema.md".into(), "y/Čaj i kava.md".into()];
+        let idx = index(paths.iter().map(|path| note(path, &[], &[])).chain([with_links]).collect());
+        for path in ["Plan.md", "x/Plan.md", "x/y/Čaj i kava.md"] {
+            assert_eq!(idx.backlinks(path).len(), 1, "{path}");
+        }
+        assert_eq!(idx.graph().edges.len(), 3);
+        // A note that could be made, and things that aren't notes.
+        let missing = idx.follow("x/a.md", "../q/Nova.md").unwrap();
+        assert_eq!((missing.target.as_str(), missing.path), ("q/Nova", None));
+        assert_eq!(idx.follow("x/a.md", "/Nova.md").unwrap().target, "Nova");
+        assert!(idx.follow("x/a.md", "prilog.pdf").is_none());
+        assert!(idx.follow("x/a.md", "../../Nova.md").is_none());
     }
 
     #[test]

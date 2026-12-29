@@ -8,7 +8,7 @@ use std::path::Path;
 
 use percent_encoding::percent_decode_str;
 
-use super::{compose, resolve_in_vault, tree};
+use super::{compose, is_web_address, join, parent, resolve_in_vault, tree};
 use crate::error::{AppError, AppResult};
 use crate::index::Resolver;
 
@@ -56,7 +56,7 @@ pub fn find_known(root: &Path, known: &Resolver, note: &str, src: &str) -> Optio
         return None;
     }
     let decoded = percent_decode_str(src).decode_utf8().unwrap_or_default();
-    let folder = note.rsplit_once('/').map_or("", |(folder, _)| folder);
+    let folder = parent(note);
 
     for src in [&*decoded, src] {
         let src = src.replace('\\', "/");
@@ -135,33 +135,10 @@ fn file_stem(name: &str) -> String {
     }
 }
 
-/// Whether `src` starts like `https:` or `//`. A single letter is a Windows drive.
-fn is_web_address(src: &str) -> bool {
-    let is_scheme = |scheme: &str| {
-        scheme.len() > 1
-            && scheme.starts_with(|c: char| c.is_ascii_alphabetic())
-            && scheme.bytes().all(|b| b.is_ascii_alphanumeric() || b"+.-".contains(&b))
-    };
-    src.starts_with("//") || src.split_once(':').is_some_and(|(scheme, _)| is_scheme(scheme))
-}
-
 /// Whether `path` is an image in the vault (and not a link to one outside it).
 fn exists(root: &Path, path: &str) -> bool {
     media_type(Path::new(path)).is_some()
         && resolve_in_vault(root, path).is_ok_and(|absolute| absolute.is_file())
-}
-
-/// `path` as seen from `folder`, or None if it leads out of the vault.
-fn join(folder: &str, path: &str) -> Option<String> {
-    let mut parts: Vec<&str> = folder.split('/').filter(|part| !part.is_empty()).collect();
-    for part in path.split('/') {
-        match part {
-            "" | "." => {}
-            ".." => drop(parts.pop()?),
-            part => parts.push(part),
-        }
-    }
-    (!parts.is_empty()).then(|| parts.join("/"))
 }
 
 #[cfg(test)]

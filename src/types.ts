@@ -25,6 +25,14 @@ export interface TextHit {
   to: number;
 }
 
+/** Old target → new target, for the links in one note. Mirrors `LinkChanges` in Rust. */
+export interface LinkChanges {
+  /** Of wikilinks. */
+  names: Record<string, string>;
+  /** Of Markdown links. */
+  files: Record<string, string>;
+}
+
 /** Result of renaming or moving something. Mirrors `Renamed` in Rust. */
 export interface Renamed {
   tree: FileNode;
@@ -35,8 +43,8 @@ export interface Renamed {
     failed: string[];
     /** The new name can't be written in a link, so some links are broken now. */
     unlinkable: boolean;
-    /** Old target → new target, for the links in the open note. */
-    openLinks: Record<string, string>;
+    /** What to change in the open note, if anything. */
+    openLinks: LinkChanges | null;
   };
 }
 

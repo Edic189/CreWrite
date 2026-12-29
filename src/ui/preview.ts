@@ -3,7 +3,7 @@
 // via innerHTML is safe here. Frontmatter *values* are still set via
 // textContent — they're data, never markup.
 //
-// Phase 3 adds: click handling for wikilinks (navigate / create-on-missing) and
+// Phase 3 adds: click handling for links to notes (navigate / create-on-missing) and
 // tags (filter), plus lazy Mermaid rendering for ```mermaid fenced blocks.
 
 import { convertFileSrc } from "@tauri-apps/api/core";
@@ -11,9 +11,9 @@ import { convertFileSrc } from "@tauri-apps/api/core";
 import type { RenderedNote } from "../types";
 
 export interface PreviewCallbacks {
-  /** A resolved wikilink was clicked → open this note path. */
+  /** A link to a note was clicked → open this note path. */
   onOpenPath: (path: string) => void;
-  /** A missing wikilink was clicked → offer to create this target. */
+  /** A link to a missing note was clicked → offer to create this target. */
   onMissingLink: (target: string) => void;
   /** A tag chip was clicked. */
   onTag: (tag: string) => void;

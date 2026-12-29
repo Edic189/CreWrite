@@ -7,6 +7,7 @@
 //!   - `[[target]]`, `[[target|alias]]`, `[[target#heading]]` → `<a>` anchors,
 //!     resolved against the vault index (existing vs. missing).
 //!   - `#tag` → `<span class="tag">` chips.
+//! Markdown links to notes (`[text](note.md)`) become the same kind of anchor.
 //! The transformed body is parsed as GFM and the resulting HTML is **sanitized**
 //! (`ammonia`) before reaching the webview — notes are untrusted input and the
 //! webview has IPC access.
@@ -21,13 +22,15 @@ use std::path::Path;
 use std::sync::LazyLock;
 
 use ammonia::Builder;
-use pulldown_cmark::{html, Event, LinkType, Options, Parser, Tag};
+use percent_encoding::percent_decode_str;
+use pulldown_cmark::{html, Event, LinkType, Options, Parser, Tag, TagEnd};
 use regex::Regex;
 use serde::Serialize;
 
 use crate::vault::images::media_type;
+use crate::vault::is_web_address;
 
-/// One wikilink discovered while rendering, with its resolution result.
+/// One link to a note, with its resolution result.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ResolvedLink {
@@ -60,6 +63,8 @@ pub struct Extracted {
     pub title: Option<String>,
     /// Raw wikilink targets (alias/heading stripped).
     pub links: Vec<String>,
+    /// What Markdown links to files lead to (decoded, heading stripped).
+    pub file_links: Vec<String>,
     /// Tags from the body and frontmatter (de-duplicated).
     pub tags: Vec<String>,
 }
@@ -94,8 +99,13 @@ fn gfm_options() -> Options {
 }
 
 /// Render raw note text into sanitized HTML, parsed frontmatter, and the
-/// links/tags discovered. `resolve` maps a raw wikilink target to a note path.
-pub fn render(content: &str, resolve: impl Fn(&str) -> Option<String>) -> RenderedNote {
+/// links/tags discovered. `resolve` maps a raw wikilink target to a note path, and
+/// `follow` the target of a Markdown link to a note, if it is about one.
+pub fn render(
+    content: &str,
+    resolve: impl Fn(&str) -> Option<String>,
+    follow: impl Fn(&str) -> Option<ResolvedLink>,
+) -> RenderedNote {
     let (frontmatter, frontmatter_error, body) = parse_frontmatter(content);
 
     let mut links: Vec<ResolvedLink> = Vec::new();
@@ -110,6 +120,7 @@ pub fn render(content: &str, resolve: impl Fn(&str) -> Option<String>) -> Render
 
     let mut raw_html = String::new();
     let mut task = 0usize;
+    let mut in_note_link = false;
     let events = Parser::new_ext(&transformed, gfm_options()).map(|event| match event {
         // Number each checkbox so a click can be traced to its task in the source
         // (see `toggle_task`). A checkbox written as raw HTML gets no number.
@@ -118,6 +129,18 @@ pub fn render(content: &str, resolve: impl Fn(&str) -> Option<String>) -> Render
             let input = format!("<input disabled=\"\" type=\"checkbox\" data-task=\"{task}\"{state}/>\n");
             task += 1;
             Event::InlineHtml(input.into())
+        }
+        Event::Start(Tag::Link { link_type, ref dest_url, ref title, .. }) => {
+            match file_target(link_type, dest_url).and_then(|target| follow(&target)) {
+                Some(link) => {
+                    in_note_link = true;
+                    Event::InlineHtml(note_anchor(&link.target, link.path.as_deref(), title).into())
+                }
+                None => event,
+            }
+        }
+        Event::End(TagEnd::Link) if std::mem::take(&mut in_note_link) => {
+            Event::InlineHtml("</a>".into())
         }
         other => other,
     });
@@ -140,7 +163,8 @@ pub fn extract(content: &str) -> Extracted {
     let mut seen: BTreeSet<String> = BTreeSet::new();
     let mut tags: BTreeSet<String> = BTreeSet::new();
 
-    scan_text(body, |chunk| {
+    let parts = find_parts(body);
+    map_text(body, &parts.literal, |chunk| {
         for caps in WIKILINK_RE.captures_iter(chunk) {
             let (target, _) = clean_wikilink(&caps[1]);
             if !target.is_empty() && seen.insert(target.clone()) {
@@ -167,6 +191,7 @@ pub fn extract(content: &str) -> Extracted {
     Extracted {
         title,
         links,
+        file_links: parts.file_links.into_iter().map(|link| link.target).collect(),
         tags: tags.into_iter().collect(),
     }
 }
@@ -215,14 +240,38 @@ pub fn label_wikilinks(body: &str) -> String {
     })
 }
 
-/// Give each `[[wikilink]]` in a note the target that `new_target` returns for its
-/// present one (alias/heading stripped), if any. None if that changes nothing.
-/// The rest of the text stays exactly as it is.
-pub fn retarget_wikilinks(
+/// The target of a link, without a heading.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Target<'a> {
+    /// Of a `[[wikilink]]`.
+    Name(&'a str),
+    /// Of a Markdown link to a file, decoded.
+    File(&'a str),
+}
+
+/// Give each link in a note the target that `new_target` returns for its present
+/// one, if any. None if that changes nothing. The rest of the text stays exactly as
+/// it is.
+pub fn retarget_links(
     content: &str,
-    mut new_target: impl FnMut(&str) -> Option<String>,
+    mut new_target: impl FnMut(Target) -> Option<String>,
 ) -> Option<String> {
     let mut changed = false;
+
+    let body = body_without_frontmatter(content);
+    let frontmatter = &content[..content.len() - body.len()];
+    let mut body = body.to_string();
+    let mut places = file_link_places(&body);
+    places.sort_by_key(|(range, _)| std::cmp::Reverse(range.start));
+    places.dedup();
+    for (range, target) in places {
+        if let Some(new) = new_target(Target::File(&target)) {
+            changed = true;
+            let in_brackets = body[..range.start].ends_with('<');
+            body.replace_range(range, &encode_path(&new, in_brackets));
+        }
+    }
+
     let mut replace = |text: &str, in_frontmatter: bool| {
         WIKILINK_RE
             .replace_all(text, |caps: &regex::Captures| {
@@ -236,7 +285,7 @@ pub fn retarget_wikilinks(
                 };
                 let target = part.trim();
                 let new = (!target.is_empty())
-                    .then(|| new_target(&target.replace('\\', "/")))
+                    .then(|| new_target(Target::Name(&target.replace('\\', "/"))))
                     .flatten()
                     // There, a link is inside a quoted string.
                     .filter(|new| !in_frontmatter || !new.contains(['"', '\'']));
@@ -253,19 +302,127 @@ pub fn retarget_wikilinks(
             .into_owned()
     };
 
-    let body = body_without_frontmatter(content);
-    let frontmatter = replace(&content[..content.len() - body.len()], true);
-    let body = scan_text(body, |chunk| replace(chunk, false));
+    let frontmatter = replace(frontmatter, true);
+    let body = scan_text(&body, |chunk| replace(chunk, false));
     changed.then(|| frontmatter + &body)
 }
 
+/// Where in `body` the targets of Markdown links to files are written (without the
+/// heading), and what they are.
+fn file_link_places(body: &str) -> Vec<(Range<usize>, String)> {
+    let mut places = Vec::new();
+    let mut add = |start: usize, dest_url: &str| {
+        let Some(target) = file_target(LinkType::Inline, dest_url) else { return };
+        let Some(range) = written_url(body, start) else { return };
+        // Make sure this is it, as the parser reads it.
+        let (open, close) = if body[..range.start].ends_with('<') { ("<", ">") } else { ("", " ") };
+        let written = format!("[x]({open}{}{close})", &body[range.clone()]);
+        let is_it = Parser::new_ext(&written, gfm_options()).any(|event| {
+            matches!(event, Event::Start(Tag::Link { dest_url: url, .. }) if &*url == dest_url)
+        });
+        if is_it {
+            let url = &body[range.clone()];
+            // The "#" of "&#35;" isn't the start of a heading.
+            let heading = url.match_indices('#').find(|(at, _)| !url[..*at].ends_with('&'));
+            let end = heading.map_or(range.end, |(at, _)| range.start + at);
+            places.push((range.start..end, target));
+        }
+    };
+
+    for link in find_parts(body).file_links {
+        if let Some(text_end) = link.text_end {
+            if let Some(at) = body[text_end..link.range.end].find("](") {
+                add(text_end + at + 2, &link.dest_url);
+            }
+        }
+    }
+    if !body.contains("]:") {
+        return places;
+    }
+    let events = Parser::new_ext(body, gfm_options()).into_offset_iter();
+    for (_, def) in events.reference_definitions().iter() {
+        // `[label]: url`
+        let mut escaped = false;
+        let label_end = body[def.span.clone()].find(|c| {
+            let is_end = c == ']' && !escaped;
+            escaped = c == '\\' && !escaped;
+            is_end
+        });
+        if let Some(at) = label_end {
+            add(def.span.start + at + 2, &def.dest);
+        }
+    }
+    places
+}
+
+/// Where the URL is in `body`, after the `(` or `:` that ends at `start`.
+fn written_url(body: &str, start: usize) -> Option<Range<usize>> {
+    let rest = body.get(start..)?;
+    let start = start + (rest.len() - rest.trim_start().len());
+    let in_brackets = body[start..].starts_with('<');
+    let start = start + usize::from(in_brackets);
+    let mut depth = 0;
+    let mut escaped = false;
+    let len = body[start..].find(|c: char| {
+        if std::mem::take(&mut escaped) {
+            return false;
+        }
+        match c {
+            '\\' => escaped = true,
+            '\n' => return true,
+            '>' if in_brackets => return true,
+            _ if in_brackets => {}
+            '(' => depth += 1,
+            ')' if depth == 0 => return true,
+            ')' => depth -= 1,
+            c => return c.is_ascii_whitespace(),
+        }
+        false
+    });
+    Some(start..start + len.unwrap_or(body.len() - start))
+}
+
+/// The file that a Markdown link leads to: decoded, without a heading. None for web
+/// and mail addresses, and for links within the note.
+fn file_target(link_type: LinkType, dest_url: &str) -> Option<String> {
+    if link_type == LinkType::Email || is_web_address(dest_url) {
+        return None;
+    }
+    let path = dest_url.split('#').next().filter(|path| !path.is_empty())?;
+    Some(percent_decode_str(path).decode_utf8().ok()?.into_owned())
+}
+
+/// `path` as it is written in a Markdown link. Only what would mean something else
+/// there is encoded; within `<` and `>` that is less.
+fn encode_path(path: &str, in_brackets: bool) -> String {
+    let mut out = String::with_capacity(path.len());
+    for c in path.chars() {
+        let encode = c.is_ascii_control() || "%#?:&<>|`\\".contains(c) || (" ()".contains(c) && !in_brackets);
+        if encode {
+            out.push_str(&format!("%{:02X}", c as u32));
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 /// Walk `body`, calling `on_text` with each run of text that can hold wikilinks
-/// and tags, and passing the rest (see [`literal_ranges`]) through verbatim.
+/// and tags, and passing the rest (see [`Parts::literal`]) through verbatim.
 /// Returns the rebuilt string (`on_text`'s outputs spliced back in).
-fn scan_text<F: FnMut(&str) -> String>(body: &str, mut on_text: F) -> String {
+fn scan_text<F: FnMut(&str) -> String>(body: &str, on_text: F) -> String {
+    map_text(body, &find_parts(body).literal, on_text)
+}
+
+/// [`scan_text`], where the literal parts are already known.
+fn map_text<F: FnMut(&str) -> String>(
+    body: &str,
+    literal: &[Range<usize>],
+    mut on_text: F,
+) -> String {
     let mut out = String::with_capacity(body.len());
     let mut pos = 0;
-    for range in literal_ranges(body) {
+    for range in literal {
         if range.start > pos {
             out.push_str(&on_text(&body[pos..range.start]));
         }
@@ -281,15 +438,54 @@ fn scan_text<F: FnMut(&str) -> String>(body: &str, mut on_text: F) -> String {
     out
 }
 
-/// The parts of `body` where `[[..]]` and `#..` mean nothing special: code,
-/// Markdown links (`[x](#heading)`), their definitions, and HTML tags. Found by
-/// the Markdown parser itself, so this always agrees with what gets rendered.
-fn literal_ranges(body: &str) -> Vec<Range<usize>> {
+/// What the Markdown parser finds in a note's body, so that this always agrees with
+/// what gets rendered.
+struct Parts {
+    /// Where `[[..]]` and `#..` mean nothing special: code, Markdown links
+    /// (`[x](#heading)`), their definitions, and HTML tags. Sorted by their start.
+    literal: Vec<Range<usize>>,
+    /// The Markdown links to files.
+    file_links: Vec<FileLink>,
+}
+
+struct FileLink {
+    range: Range<usize>,
+    /// See [`file_target`].
+    target: String,
+    dest_url: String,
+    /// Where the text shown ends, if the URL is written after it.
+    text_end: Option<usize>,
+}
+
+fn find_parts(body: &str) -> Parts {
     let events = Parser::new_ext(body, gfm_options()).into_offset_iter();
     let mut ranges: Vec<Range<usize>> =
         events.reference_definitions().iter().map(|(_, def)| def.span.clone()).collect();
+    let mut file_links: Vec<FileLink> = Vec::new();
 
     for (event, range) in events {
+        // What is within the last link moves the end of its text.
+        if let Some(FileLink { range: link, text_end: Some(end), .. }) = file_links.last_mut() {
+            if range.start > link.start && range.end < link.end {
+                *end = range.end.max(*end);
+            }
+        }
+        if let Event::Start(Tag::Link { link_type, dest_url, .. }) = &event {
+            let is_wikilink = match link_type {
+                LinkType::Shortcut => {
+                    body[..range.start].ends_with('[') && body[range.end..].starts_with(']')
+                }
+                _ => WIKILINK_RE.find(&body[range.clone()]).is_some_and(|m| m.start() == 0),
+            };
+            if let Some(target) = file_target(*link_type, dest_url).filter(|_| !is_wikilink) {
+                file_links.push(FileLink {
+                    target,
+                    dest_url: dest_url.to_string(),
+                    text_end: (*link_type == LinkType::Inline).then_some(range.start + 1),
+                    range: range.clone(),
+                });
+            }
+        }
         match event {
             Event::Start(Tag::CodeBlock(_)) | Event::Code(_) | Event::InlineHtml(_) => {
                 ranges.push(range);
@@ -320,7 +516,7 @@ fn literal_ranges(body: &str) -> Vec<Range<usize>> {
         }
     }
     ranges.sort_by_key(|range| range.start);
-    ranges
+    Parts { literal: ranges, file_links }
 }
 
 /// Transform one chunk of text: replace wikilinks/tags with inline HTML,
@@ -425,18 +621,22 @@ fn wikilink_html(
         });
     }
 
+    format!("{}{}</a>", note_anchor(&target, path.as_deref(), ""), escape_text(&label))
+}
+
+/// The start of an `<a>` to the note at `path`, or to one that doesn't exist.
+fn note_anchor(target: &str, path: Option<&str>, title: &str) -> String {
+    let target = escape_text(target);
+    let title = match title {
+        "" => String::new(),
+        title => format!(" title=\"{}\"", escape_text(title)),
+    };
     match path {
-        Some(p) => format!(
-            "<a class=\"wikilink\" data-path=\"{}\" data-target=\"{}\">{}</a>",
-            escape_text(&p),
-            escape_text(&target),
-            escape_text(&label),
+        Some(path) => format!(
+            "<a class=\"wikilink\" data-path=\"{}\" data-target=\"{target}\"{title}>",
+            escape_text(path),
         ),
-        None => format!(
-            "<a class=\"wikilink missing\" data-target=\"{}\">{}</a>",
-            escape_text(&target),
-            escape_text(&label),
-        ),
+        None => format!("<a class=\"wikilink missing\" data-target=\"{target}\"{title}>"),
     }
 }
 
@@ -595,6 +795,126 @@ pub fn split_frontmatter(content: &str) -> (Option<&str>, &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// For notes without Markdown links to others.
+    fn render(content: &str, resolve: impl Fn(&str) -> Option<String>) -> RenderedNote {
+        super::render(content, resolve, |_| None)
+    }
+
+    #[test]
+    fn markdown_links_lead_to_notes() {
+        let follow = |target: &str| {
+            let is_note = target.ends_with(".md");
+            is_note.then(|| ResolvedLink {
+                target: target.to_string(),
+                path: (!target.contains("nema")).then(|| format!("x/{target}")),
+            })
+        };
+        let html = |md: &str| super::render(md, no_resolve, follow).html;
+        let out = html("[**Moj** `čaj`](Zeleni%20%C4%8Daj.md#kako \"Ovo & ono\") i [nema](<ne ma/nema.md>), [r][1]\n\n[1]: r.md");
+        assert!(out.contains("data-path=\"x/Zeleni čaj.md\"") && out.contains("title=\"Ovo &amp; ono\""), "{out}");
+        assert!(out.contains("><strong>Moj</strong> <code>čaj</code></a> i <a class=\"wikilink missing\""), "{out}");
+        assert!(out.contains("data-target=\"ne ma/nema.md\"") && out.contains("data-path=\"x/r.md\""), "{out}");
+        assert_eq!(out.matches("</a>").count(), 3);
+        // Everything else is a link as before.
+        for md in ["[a](https://x.hr/a.md)", "[a](//x.hr/a.md)", "[a](mailto:a@b.md)", "<a@b.md>", "[a](#b.md)", "[a](b.pdf)"] {
+            let out = html(md);
+            assert!(!out.contains("wikilink") && out.contains("href="), "{md}: {out}");
+        }
+        assert!(html("[![a.md](b.png)](c.md)").contains("data-path=\"x/c.md\""));
+        assert!(!html("`[a](b.md)`").contains("wikilink"));
+        assert!(!html("[a](%22onclick=%22alert(1).md)").contains("\"onclick"));
+    }
+
+    #[test]
+    fn retargeting_changes_nothing_but_the_targets() {
+        const PARTS: &[&str] = &[
+            "[", "]", "(", ")", "](", "[x](", "<", ">", "a.md", "š%20b.md#h", "c d.md", "\\(", "\\]", "\\", "`", "``", "!",
+            "![i](j.png)", "[[W]]", "[[W|", "|", "\n", "\n\n", "\r\n", "\n> ", "\n- ", "\n1. ", "    ", " ", "*", "**", "_", "~~",
+            "&amp;", "&#35;", "&#40;", " \"t\"", " 't)'", "\n\n[x]: ", "[x]", "[x][]", "[y][x]", "\n[a\\]b]: <", "<b>", "</b>",
+            "<!--", "-->", "\n| a | b |\n|---|---|\n| ", " | ", "\n```\n", "<https://x.hr>", "<a@b.md>", "#tag", "[^1]", "\n[^1]: ",
+            "https://x.hr", "\n---\n", "\n# ", "[k](l.md)", "[**m**](<n o.md> \"p\")", "š", "\t",
+        ];
+        let mut seed = 2026u64;
+        let mut random = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 33) as usize % n
+        };
+        let new = |target: &str| format!("x: ({}%).md", target.replace('\\', "/"));
+        let link = |target: String| Some(ResolvedLink { path: Some(target.clone()), target });
+        let (mut changed, mut left) = (0, 0);
+        for _ in 0..6_000 {
+            let md: String = (0..2 + random(16)).map(|_| PARTS[random(PARTS.len())]).collect();
+            if md.contains("![") && md.contains("]:") {
+                continue; // an image and a link can share a definition
+            }
+            let found = extract(&md);
+            let Some(updated) = retarget_links(&md, |target| match target {
+                Target::File(file) => Some(new(file)),
+                Target::Name(_) => None,
+            }) else {
+                left += usize::from(!found.file_links.is_empty());
+                continue;
+            };
+            let after = extract(&updated);
+            let want: Vec<String> = found.file_links.iter().map(|target| new(target)).collect();
+            if after.file_links != want {
+                left += 1;
+                continue;
+            }
+            changed += 1;
+            assert_eq!((&after.links, &after.tags), (&found.links, &found.tags), "{md:?} → {updated:?}");
+            let before = super::render(&md, no_resolve, |target| link(new(target))).html;
+            let after = super::render(&updated, no_resolve, |target| link(target.to_string())).html;
+            assert_eq!(before, after, "{md:?} → {updated:?}");
+        }
+        // Some places can't be told for sure, and are left as they were.
+        assert!(changed > 1000 && left < 5, "changed {changed}, left {left}");
+    }
+
+    #[test]
+    fn extracts_markdown_links() {
+        let md = "[a](a%20b.md#c) [b](https://x.hr/b.md) <c@d.md> [[W]](1893) [[V]](v.md) `[x](x.md)`\n[d][e] [f]\n\n\
+                  [[f]] [see [[Q]]](q.md)\n\n[e]: <e e.md>\n[f]: f.md\n[unused]: u.md";
+        let found = extract(md);
+        assert_eq!(found.file_links, ["a b.md", "e e.md", "f.md", "q.md"]);
+        assert_eq!(found.links, ["W", "V", "f"]);
+    }
+
+    #[test]
+    fn retargets_markdown_links() {
+        let retarget = |md: &str, new: &str| {
+            retarget_links(md, |target| match target {
+                Target::File("Čaj (1).md") => Some(new.to_string()),
+                _ => None,
+            })
+        };
+        for (md, want) in [
+            ("a [x](Čaj%20(1).md) b", "a [x](N%20%231.md) b"),
+            ("[x](Čaj%20\\(1\\).md#a(b) \"t\")", "[x](N%20%231.md#a(b) \"t\")"),
+            ("[x]( <Čaj (1).md#a b> 't')", "[x]( <N %231.md#a b> 't')"),
+            ("[x](%C4%8Caj%20&#40;1).md)", ""), // the brackets don't match: no link
+            ("[x](Čaj%20&#40;1&#41;.md#h)", "[x](N%20%231.md#h)"),
+            ("[\\]( `](`](Čaj%20(1).md)", "[\\]( `](`](N%20%231.md)"),
+            ("[](Čaj%20(1).md)", "[](N%20%231.md)"),
+            ("[![](Čaj%20(1).md)](Čaj%20(1).md)", "[![](Čaj%20(1).md)](N%20%231.md)"),
+            ("> [x](\n> Čaj%20(1).md)", ""), // left as it is
+            ("| a |\n|---|\n| [x](Čaj%20(1).md) |", "| a |\n|---|\n| [x](N%20%231.md) |"),
+            ("[x][r] [r]\n\n[r]: Čaj%20(1).md#z 'T'\r\n[a\\]: b]: <Čaj (1).md>", "[x][r] [r]\n\n[r]: N%20%231.md#z 'T'\r\n[a\\]: b]: <N %231.md>"),
+            ("---\na: [x](Čaj%20(1).md)\n---\n`[x](Čaj%20(1).md)` [x](Drugo.md)", ""),
+            ("[x](Čaj%20(1).md) [[Čaj (1).md]] [y](Čaj%20(1).md)", "[x](N%20%231.md) [[Čaj (1).md]] [y](N%20%231.md)"),
+        ] {
+            assert_eq!(retarget(md, "N #1.md").as_deref().unwrap_or(""), want, "{md}");
+        }
+        // Any name comes back out as it went in.
+        for new in ["a%20b.md", "a&amp;b.md", "š (č.md", "a) b.md", "../x: y?.md", "a`b|c<d>.md", "[a](b).md", " a\t.md"] {
+            for md in ["[x](Čaj%20(1).md)", "[x](<Čaj (1).md>)", "[x]\n\n[x]: Čaj%20(1).md"] {
+                assert_eq!(extract(&retarget(md, new).unwrap()).file_links, [new], "{md}");
+            }
+        }
+    }
 
     fn no_resolve(_: &str) -> Option<String> {
         None

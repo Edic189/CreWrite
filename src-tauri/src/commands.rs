@@ -20,7 +20,7 @@ use crate::export;
 use crate::git;
 use crate::index::{self, GraphData, NoteRef, TagCount};
 use crate::markdown::{self, RenderedNote};
-use crate::relink::{self, OpenNote, Relinked};
+use crate::relink::{self, LinkChanges, OpenNote, Relinked};
 use crate::search::{self, TextHit};
 use crate::state::AppState;
 use crate::vault::{fs_ops, images, tree};
@@ -165,13 +165,13 @@ pub async fn rename_entry(
     Ok(renamed)
 }
 
-/// Replace the targets of the wikilinks in `content`, given as old → new.
+/// Make the changes that `rename_entry` gave for the links in the open note.
 #[tauri::command]
 pub async fn retarget_links(
     content: String,
-    links: HashMap<String, String>,
+    links: LinkChanges,
 ) -> AppResult<String> {
-    let updated = markdown::retarget_wikilinks(&content, |target| links.get(target).cloned());
+    let updated = markdown::retarget_links(&content, |target| links.get(target));
     Ok(updated.unwrap_or(content))
 }
 
@@ -192,9 +192,13 @@ pub async fn delete_entry(state: State<'_, AppState>, path: String) -> AppResult
 #[tauri::command]
 pub async fn render_markdown(
     state: State<'_, AppState>,
+    path: String,
     content: String,
 ) -> AppResult<RenderedNote> {
-    state.with_index(|index| Ok(markdown::render(&content, |target| index.resolve(target))))
+    state.with_index(|index| {
+        let resolve = |target: &str| index.resolve(target);
+        Ok(markdown::render(&content, resolve, |target| index.follow(&path, target)))
+    })
 }
 
 /// Answer a request for an image that a note shows. Only gives out image files

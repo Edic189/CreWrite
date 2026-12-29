@@ -11,6 +11,7 @@ import type {
   ExportImages,
   ExportImagesNeeded,
   FileNode,
+  LinkChanges,
   GitStatus,
   GraphData,
   NoteRef,
@@ -177,8 +178,8 @@ export function searchNotes(query: string): Promise<TextHit[]> {
   return invoke<TextHit[]>("search_notes", { query });
 }
 
-/** Replace the targets of the wikilinks in `content`, given as old → new. */
-export function retargetLinks(content: string, links: Record<string, string>): Promise<string> {
+/** Make the changes that `renameEntry` gave for the links in the open note. */
+export function retargetLinks(content: string, links: LinkChanges): Promise<string> {
   return invoke<string>("retarget_links", { content, links });
 }
 
@@ -195,9 +196,10 @@ export function deleteEntry(path: string): Promise<FileNode> {
   return invoke<FileNode>("delete_entry", { path });
 }
 
-/** Render raw note text into sanitized HTML + parsed frontmatter + links/tags. */
-export function renderMarkdown(content: string): Promise<RenderedNote> {
-  return invoke<RenderedNote>("render_markdown", { content });
+/** Render the text of the note at `path` into sanitized HTML + parsed frontmatter +
+ * links/tags. */
+export function renderMarkdown(path: string, content: string): Promise<RenderedNote> {
+  return invoke<RenderedNote>("render_markdown", { path, content });
 }
 
 /** Toggle the index-th task-list checkbox in `content`; returns updated text. */

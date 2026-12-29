@@ -1,9 +1,10 @@
-//! Renaming and moving notes without breaking the `[[wikilinks]]` to them.
+//! Renaming and moving notes without breaking the links to them.
 //!
-//! A link names a note by its name or its path in the vault, so both renaming and
-//! moving can leave it leading nowhere, or to another note of the same name. After
-//! the change, every link that no longer leads where it did gets a new target. All
-//! other links, and everything around them, stay as they were written.
+//! A link names a note by its name or its path, so both renaming and moving can
+//! leave it leading nowhere, or to another note of the same name. The path in a
+//! Markdown link starts at the note with the link, so it matters where that one is
+//! too. After the change, every link that no longer leads where it did gets a new
+//! target. All other links, and everything around them, stay as they were written.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -11,9 +12,9 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::error::AppResult;
-use crate::index::Resolver;
-use crate::markdown;
-use crate::vault::{fs_ops, note_name, resolve_in_vault, strip_md_ext, to_relative, tree};
+use crate::index::{Found, Resolver};
+use crate::markdown::{self, Target};
+use crate::vault::{fs_ops, note_name, parent, resolve_in_vault, strip_md_ext, to_relative, tree};
 
 /// The note open in the editor, which may have text that isn't saved yet.
 #[derive(Debug, Deserialize)]
@@ -32,9 +33,35 @@ pub struct Relinked {
     pub failed: Vec<String>,
     /// The new name can't be written in a link, so some links are broken now.
     pub unlinkable: bool,
-    /// Old target → new target, for the links in the open note. That one isn't
-    /// changed on disk: the editor has its text.
-    pub open_links: HashMap<String, String>,
+    /// What to change in the open note, if anything. That one isn't changed on disk:
+    /// the editor has its text.
+    pub open_links: Option<LinkChanges>,
+}
+
+/// Old target → new target, for the links in one note.
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct LinkChanges {
+    /// Of wikilinks.
+    names: HashMap<String, String>,
+    /// Of Markdown links.
+    files: HashMap<String, String>,
+}
+
+impl LinkChanges {
+    pub fn get(&self, target: Target) -> Option<String> {
+        match target {
+            Target::Name(name) => self.names.get(name),
+            Target::File(file) => self.files.get(file),
+        }
+        .cloned()
+    }
+
+    fn add(&mut self, target: Target, new: String) {
+        match target {
+            Target::Name(name) => self.names.insert(name.to_string(), new),
+            Target::File(file) => self.files.insert(file.to_string(), new),
+        };
+    }
 }
 
 /// Rename or move a note or folder, and update the links that this would break.
@@ -54,7 +81,8 @@ pub fn rename(root: &Path, from: &str, to: &str, open: Option<&OpenNote>) -> App
     let after = Resolver::new(paths.iter().map(String::as_str));
     let mut out = Relinked::default();
 
-    for path in &paths {
+    for old_path in &old_paths {
+        let path = &moved(old_path, &from, &to);
         let open = open.filter(|note| moved(&note.path, &from, &to) == *path);
         let content = match open {
             Some(note) => note.content.clone(),
@@ -64,26 +92,40 @@ pub fn rename(root: &Path, from: &str, to: &str, open: Option<&OpenNote>) -> App
                 Err(_) => continue,
             },
         };
-        if !content.contains("[[") {
+        if !["[[", "](", "]:"].iter().any(|link| content.contains(link)) {
             continue;
         }
 
-        let mut links = HashMap::new();
-        let updated = markdown::retarget_wikilinks(&content, |target| {
-            let note = moved(before.resolve(target)?, &from, &to);
-            if after.resolve(target) == Some(&note) {
-                return None; // still leads there
-            }
-            let new = target_for(&note, target, &after);
+        let mut links = LinkChanges::default();
+        let updated = markdown::retarget_links(&content, |target| {
+            let new = match target {
+                Target::Name(name) => {
+                    let note = moved(before.resolve(name)?, &from, &to);
+                    if after.resolve(name) == Some(&note) {
+                        return None; // still leads there
+                    }
+                    name_for(&note, name, &after)
+                }
+                Target::File(file) => {
+                    let (note, found) = before.follow(old_path, file)?;
+                    let note = moved(note, &from, &to);
+                    // Other apps may not look for it as widely, so it must not
+                    // become harder to find either.
+                    if after.follow(path, file).is_some_and(|(there, now)| there == note && now <= found) {
+                        return None;
+                    }
+                    file_for(&note, file, found, path, &after)
+                }
+            };
             match &new {
-                Some(new) => drop(links.insert(target.to_string(), new.clone())),
+                Some(new) => links.add(target, new.clone()),
                 None => out.unlinkable = true,
             }
             new
         });
         let Some(updated) = updated else { continue };
         if open.is_some() {
-            out.open_links = links;
+            out.open_links = Some(links);
         } else if fs_ops::save_note(root, path, &updated, &content).is_ok() {
             out.updated += 1;
         } else {
@@ -102,9 +144,9 @@ fn moved(path: &str, from: &str, to: &str) -> String {
     }
 }
 
-/// A link target that leads to `note`, written the way `old` was: a bare name if
+/// A wikilink target that leads to `note`, written the way `old` was: a bare name if
 /// that is enough, and with the extension if it had one. None if there is none.
-fn target_for(note: &str, old: &str, resolver: &Resolver) -> Option<String> {
+fn name_for(note: &str, old: &str, resolver: &Resolver) -> Option<String> {
     let path = strip_md_ext(note);
     let name = note_name(note);
     let extension = &old[strip_md_ext(old).len()..];
@@ -117,6 +159,39 @@ fn target_for(note: &str, old: &str, resolver: &Resolver) -> Option<String> {
                 && !target.contains(['[', ']', '|', '#', '^', '\\', '\n'])
                 && resolver.resolve(target) == Some(note)
         })
+}
+
+/// A Markdown link target that leads from the note at `from` to `note`, written the
+/// way `old` was, which was `found` so. None if there is none.
+fn file_for(note: &str, old: &str, found: Found, from: &str, resolver: &Resolver) -> Option<String> {
+    let has_extension = strip_md_ext(old) != old;
+    let path = if has_extension { note } else { strip_md_ext(note) };
+    let as_before = match found {
+        Found::FromNote => None,
+        Found::InVault if old.starts_with('/') => Some(format!("/{path}")),
+        Found::InVault => Some(path.to_string()),
+        Found::ByName => path.rsplit('/').next().map(str::to_string),
+    };
+    as_before
+        .into_iter()
+        .chain([path_from(parent(from), path)])
+        .find(|target| resolver.follow(from, target).is_some_and(|(there, _)| there == note))
+}
+
+/// The target that a Markdown link to `file`, in the note at `from`, needs in the one
+/// at `to` to lead to the same note. None if it does, or doesn't lead to any.
+pub fn file_from(file: &str, from: &str, to: &str, resolver: &Resolver) -> Option<String> {
+    let (note, found) = resolver.follow(from, file)?;
+    let same = resolver.follow(to, file).is_some_and(|(there, now)| there == note && now <= found);
+    if same { None } else { file_for(note, file, found, to, resolver) }
+}
+
+/// The path that leads from `folder` to `path`, both in the vault.
+fn path_from(folder: &str, path: &str) -> String {
+    let folders: Vec<&str> = folder.split('/').filter(|part| !part.is_empty()).collect();
+    let parts: Vec<&str> = path.split('/').collect();
+    let shared = folders.iter().zip(&parts[..parts.len() - 1]).take_while(|(a, b)| a == b).count();
+    "../".repeat(folders.len() - shared) + &parts[shared..].join("/")
 }
 
 #[cfg(test)]
@@ -165,7 +240,7 @@ mod tests {
             ("d.md", "Čaj, [[Nema]] i [Čaj](Čaj.md)"),
         ]);
         let out = vault.rename("Čaj.md", "Kava.md");
-        assert_eq!((out.updated, out.failed.len(), out.unlinkable), (4, 0, false));
+        assert_eq!((out.updated, out.failed.len(), out.unlinkable), (5, 0, false));
         assert_eq!(vault.read("Kava.md"), "sebi: [[Kava]]");
         assert_eq!(
             vault.read("a.md"),
@@ -176,7 +251,46 @@ mod tests {
             "| a |\n|---|\n| [[Kava\\|alias]] |\n\n`[[Čaj]]`\n\n```\n[[Čaj]]\n```\n"
         );
         assert_eq!(vault.read("c.md"), "---\nrelated: \"[[Kava]]\"\n---\nnema");
-        assert_eq!(vault.read("d.md"), "Čaj, [[Nema]] i [Čaj](Čaj.md)");
+        assert_eq!(vault.read("d.md"), "Čaj, [[Nema]] i [Čaj](Kava.md)");
+    }
+
+    #[test]
+    fn markdown_links_follow_notes() {
+        let vault = Vault::new(&[
+            ("x/Plan.md", "[dom](../Dom.md) [dom](/Dom.md) [q](y/Q.md#a) [q]( <y/Q.md> \"t\") [Q](Q.md)"),
+            ("x/y/Q.md", "[natrag](../Plan.md) [ja](Q.md) [x](x/Plan.md) [web](https://x.hr/Plan.md)"),
+            ("Dom.md", "[p](x/Plan.md) [p](x/Plan) [nema](x/Nema.md) [d][1]\n\n[1]: x/y/Q.md 'q'\n"),
+        ]);
+        // The note moves, so both the links to it and the links in it change.
+        assert_eq!(vault.rename("x/Plan.md", "z/Novi plan (1).md").updated, 3);
+        assert_eq!(
+            vault.read("z/Novi plan (1).md"),
+            "[dom](../Dom.md) [dom](/Dom.md) [q](../x/y/Q.md#a) [q]( <../x/y/Q.md> \"t\") [Q](Q.md)"
+        );
+        assert_eq!(
+            vault.read("x/y/Q.md"),
+            "[natrag](../../z/Novi%20plan%20%281%29.md) [ja](Q.md) [x](z/Novi%20plan%20%281%29.md) [web](https://x.hr/Plan.md)"
+        );
+        assert_eq!(
+            vault.read("Dom.md"),
+            "[p](z/Novi%20plan%20%281%29.md) [p](z/Novi%20plan%20%281%29) [nema](x/Nema.md) [d][1]\n\n[1]: x/y/Q.md 'q'\n"
+        );
+        // A folder moves: links within it stay.
+        assert_eq!(vault.rename("x/y", "y").updated, 3);
+        assert!(vault.read("y/Q.md").starts_with("[natrag](../z/Novi%20plan%20%281%29.md) [ja](Q.md)"));
+        assert!(vault.read("Dom.md").ends_with("[1]: y/Q.md 'q'\n"));
+        // A name that a wikilink can't have is fine here.
+        assert!(!vault.rename("Dom.md", "C# [dom].md").unlinkable);
+        assert!(vault.read("z/Novi plan (1).md").starts_with("[dom](../C%23%20[dom].md) [dom](/C%23%20[dom].md)"));
+    }
+
+    #[test]
+    fn a_markdown_link_does_not_get_harder_to_find() {
+        // By name it would still be found here, but not in other apps.
+        let vault = Vault::new(&[("a.md", "[p](Plan.md)"), ("Plan.md", ""), ("b/c.md", "[a](a.md)")]);
+        vault.rename("a.md", "x/a.md");
+        assert_eq!(vault.read("x/a.md"), "[p](../Plan.md)");
+        assert_eq!(vault.read("b/c.md"), "[a](x/a.md)");
     }
 
     #[test]
@@ -214,17 +328,18 @@ mod tests {
     #[test]
     fn the_open_note_is_left_to_the_editor() {
         let vault = Vault::new(&[("Stara.md", ""), ("a.md", "[[Stara]]"), ("b.md", "[[Stara]]")]);
-        let open = OpenNote { path: "a.md".into(), content: "nespremljeno [[Stara|s]]".into() };
+        let open = OpenNote { path: "a.md".into(), content: "nespremljeno [[Stara|s]] [s](Stara.md)".into() };
         let out = rename(&vault.0, "Stara.md", "Nova.md", Some(&open)).unwrap();
         assert_eq!(out.updated, 1);
         assert_eq!(vault.read("a.md"), "[[Stara]]");
-        let updated = markdown::retarget_wikilinks(&open.content, |t| out.open_links.get(t).cloned());
-        assert_eq!(updated.unwrap(), "nespremljeno [[Nova|s]]");
+        let changes = out.open_links.unwrap();
+        let updated = markdown::retarget_links(&open.content, |target| changes.get(target));
+        assert_eq!(updated.unwrap(), "nespremljeno [[Nova|s]] [s](Nova.md)");
 
         // The open note is the one renamed, and links to itself.
         let open = OpenNote { path: "Nova.md".into(), content: "[[Nova#a]]".into() };
         let out = rename(&vault.0, "Nova.md", "x/Treća.md", Some(&open)).unwrap();
-        assert_eq!(out.open_links["Nova"], "Treća");
+        assert_eq!(out.open_links.unwrap().names["Nova"], "Treća");
         assert_eq!(vault.read("b.md"), "[[Treća]]");
     }
 
@@ -260,9 +375,13 @@ mod tests {
             for dir in dirs {
                 for name in names {
                     if random(3) > 0 {
-                        let links: Vec<String> = (0..4)
+                        let mut links: Vec<String> = (0..4)
                             .map(|_| format!("[[{}{}]]", dirs[random(4) * random(2)], names[random(4)]))
                             .collect();
+                        links.extend((0..4).map(|_| {
+                            let start = ["", "", "../", "/"][random(4)];
+                            format!("[x](<{start}{}{}.md>)", dirs[random(4) * random(2)], names[random(4)])
+                        }));
                         notes.push((format!("{dir}{name}.md"), links.join("\n")));
                     }
                 }
@@ -275,11 +394,15 @@ mod tests {
             let leads_to = |vault: &Vault| -> Vec<(String, Vec<Option<String>>)> {
                 let index = crate::index::build(&vault.0).unwrap();
                 let files = tree::collect_files(&vault.0).unwrap();
+                let lead = |path: &str, link: &str| match link.strip_prefix("[x](<") {
+                    Some(file) => index.follow(path, file.strip_suffix(">)").unwrap())?.path,
+                    None => index.resolve(link.trim_matches(['[', ']'])),
+                };
                 files
                     .into_iter()
                     .map(|path| {
                         let text = vault.read(&path);
-                        let targets = text.lines().map(|l| index.resolve(l.trim_matches(['[', ']']))).collect();
+                        let targets = text.lines().map(|link| lead(&path, link)).collect();
                         (path, targets)
                     })
                     .collect()

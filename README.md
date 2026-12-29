@@ -77,7 +77,8 @@ takes the opposite stance:
   permanent delete.
 - **Search** by note name and in the text of all notes, regardless of case. Opening a
   result goes to the match.
-- **Links follow** — renaming or moving a note or folder updates the `[[links]]` to it.
+- **Links follow** — renaming or moving a note or folder updates the links to it, both
+  `[[wikilinks]]` and Markdown links.
 - **Live external-change sync** — a Rust file watcher keeps the tree, index, and open
   note in sync when files change on disk. If a note changes while you're editing it,
   CreWrite pauses autosave and lets you keep your version, the other one, or both.
@@ -106,7 +107,8 @@ takes the opposite stance:
 - **External links** open in your system browser (never inside the app webview).
 
 ### Knowledge graph
-- **`[[wikilinks]]`** resolve to notes; missing links can create the target note.
+- **`[[wikilinks]]`** and Markdown links (`[text](folder/note.md)`) resolve to notes;
+  missing links can create the target note.
 - **`#tags`** are clickable and aggregated into a tag cloud with counts.
 - **Backlinks panel** shows every note that links to the one you're reading.
 - **Graph view** visualizes the relationships between notes.

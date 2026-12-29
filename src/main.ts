@@ -19,6 +19,7 @@ import {
   type Drawing,
   type ExportImages,
   type FileNode,
+  type LinkChanges,
   type TextHit,
   type NoteRef,
   type Settings,
@@ -629,7 +630,7 @@ async function renameOnDisk(from: string, to: string): Promise<void> {
     if (selectedEntry) {
       selectedEntry = { ...selectedEntry, path: movedPath(selectedEntry.path, from, to) };
     }
-    if (Object.keys(links.openLinks).length > 0 && (await retargetOpenNote(links.openLinks))) {
+    if (links.openLinks && (await retargetOpenNote(links.openLinks))) {
       links.updated++;
     }
     return links;
@@ -654,7 +655,7 @@ async function renameOnDisk(from: string, to: string): Promise<void> {
 
 /** Update the links in the open note's text, saved or not. False if there was
  * nothing to change, or another note was opened meanwhile. */
-async function retargetOpenNote(links: Record<string, string>): Promise<boolean> {
+async function retargetOpenNote(links: LinkChanges): Promise<boolean> {
   const { activePath } = getState();
   for (;;) {
     const current = editor.getContent();
@@ -894,7 +895,7 @@ async function updatePreview(): Promise<void> {
     return;
   }
   try {
-    const rendered = await api.renderMarkdown(editor.getContent());
+    const rendered = await api.renderMarkdown(activePath, editor.getContent());
     // A slower, older render must not replace what's shown now: its checkboxes
     // would toggle tasks in a different note.
     if (request === previewRequest) await preview.render(rendered, activePath);

@@ -1,7 +1,8 @@
 //! Folder "compile": concatenate all notes under a folder into one document.
 //!
 //! Walks every `.md` under `dir` (recursive, tree order), strips each note's
-//! YAML frontmatter, and prefixes it with an `# H1` of its filename. The result
+//! YAML frontmatter, and prefixes it with an `# H1` of its filename. Markdown links
+//! to notes are changed to lead there from the result. The result
 //! typically goes to a file *outside* the folder. The `output` path is excluded
 //! so re-compiling never ingests its own result.
 //!
@@ -10,7 +11,9 @@
 use std::path::Path;
 
 use crate::error::{AppError, AppResult};
-use crate::markdown;
+use crate::index::Resolver;
+use crate::markdown::{self, Target};
+use crate::relink;
 use crate::vault::{fs_ops, note_name, resolve_in_vault, tree};
 
 /// Compile `dir` into the note `output`. If that note exists, `overwrite` must be
@@ -34,8 +37,9 @@ fn compile_folder(root: &Path, dir: &str, output: &str) -> AppResult<String> {
         format!("{dir}/")
     };
 
+    let resolver = Resolver::new(files.iter().map(String::as_str));
     let mut sections: Vec<String> = Vec::new();
-    for rel in files {
+    for rel in &files {
         if rel == output {
             continue; // never include the compile target itself
         }
@@ -43,11 +47,16 @@ fn compile_folder(root: &Path, dir: &str, output: &str) -> AppResult<String> {
             continue;
         }
 
-        let abs = root.join(&rel);
+        let abs = root.join(rel);
         let content = std::fs::read_to_string(&abs).map_err(|e| AppError::io(&abs, e))?;
+        let relinked = markdown::retarget_links(&content, |target| match target {
+            Target::Name(_) => None, // leads to the same note from anywhere
+            Target::File(file) => relink::file_from(file, rel, output, &resolver),
+        });
+        let content = relinked.unwrap_or(content);
         let body = markdown::body_without_frontmatter(&content).trim();
 
-        let mut section = format!("# {}\n", note_name(&rel));
+        let mut section = format!("# {}\n", note_name(rel));
         if !body.is_empty() {
             section.push('\n');
             section.push_str(body);
@@ -85,6 +94,18 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn links_lead_to_the_same_notes() {
+        let root = tmp();
+        write(&root, "k/a.md", "[b](x/b.md) [[b]] [Dom](../Dom.md) [web](https://x.hr/b.md)");
+        write(&root, "k/x/b.md", "---\nt: 1\n---\n[a](../a.md#h) [b](b.md)");
+        write(&root, "Dom.md", "");
+        let out = compile_folder(&root, "k", "k.md").unwrap();
+        assert!(out.contains("[b](k/x/b.md) [[b]] [Dom](Dom.md) [web](https://x.hr/b.md)"), "{out}");
+        assert!(out.contains("[a](k/a.md#h) [b](k/x/b.md)") && !out.contains("t: 1"), "{out}");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
