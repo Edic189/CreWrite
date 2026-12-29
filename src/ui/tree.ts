@@ -1,175 +1,147 @@
-// File-tree view: renders a FileNode recursively into a collapsible <ul>.
-// Pure DOM, no virtual-DOM — the tree is small and we rebuild it on changes.
-//
-// Interactions:
-//  - Click a file  -> onOpenFile (and the editor sets the active dir to its parent).
-//  - Click a folder -> toggle expand AND onSelectDir (folder becomes the
-//    "active directory" that New note/folder create into).
-//  - Drag a file/folder onto a folder (or the empty root area) -> onMove.
+// The vault's folders, in the first column. Notes and folders can be dropped on them
+// to be moved there.
 
 import type { FileNode } from "../types";
 import { iconSvg } from "./icons.ts";
 
-export interface TreeCallbacks {
-  /** A note was clicked. */
-  onOpenFile: (path: string) => void;
-  /** A folder was selected as the active directory ("" = vault root). */
-  onSelectDir: (path: string) => void;
-  /** An item was dragged onto a folder ("" = vault root) to be moved there. */
-  onMove: (fromPath: string, toDir: string) => void;
+export interface FolderCallbacks {
+  onSelect: (path: string) => void;
+  /** An item was dropped on a folder ("" = the vault itself). */
+  onMove: (from: string, toDir: string) => void;
+  /** A folder was right-clicked. */
+  onMenu: (path: string, at: { x: number; y: number }) => void;
 }
 
-/** Per-render display state. */
-export interface TreeHighlight {
-  /** Path of the currently-selected row (a note or a folder); null = none. */
-  selectedPath: string | null;
-  /** Show file extensions (e.g. `.md`) in file labels. */
-  showExtensions?: boolean;
+interface FolderState {
+  /** The folder whose notes are listed, if any. */
+  selected: string | null;
+  /** Notes in each folder. */
+  counts: Map<string, number>;
 }
 
-/** Folder open/closed state, keyed by relative path, survives re-renders. */
+/** Folders that show their subfolders. */
 const expanded = new Set<string>();
 
-/** Render `root.children` into `container` with the given highlight state. */
-export function renderTree(
+/** Draw the folders of `root` into `container`. */
+export function renderFolders(
   container: HTMLElement,
-  root: FileNode | null,
-  highlight: TreeHighlight,
-  cb: TreeCallbacks,
+  root: FileNode,
+  state: FolderState,
+  cb: FolderCallbacks,
 ): void {
-  container.replaceChildren();
-  if (!root) return;
-
-  const ul = document.createElement("ul");
-  ul.className = "tree-root";
-  for (const child of root.children) {
-    ul.appendChild(renderNode(child, highlight, cb));
-  }
-  container.appendChild(ul);
-
-  // The empty area of the container is a drop target for the vault root, and
-  // clicking it clears the folder selection (back to root).
-  makeDropTarget(container, "", cb, () => container.classList.remove("drop-root"), () =>
-    container.classList.add("drop-root"),
-  );
-  // Assigned, not added: the container outlives each render, so listeners added
-  // here would pile up and one click or drop would run many times.
-  container.onclick = (e) => {
-    if (e.target === container) cb.onSelectDir("");
+  const draw = () => renderFolders(container, root, state, cb);
+  const rows: HTMLElement[] = [];
+  const add = (folder: FileNode, depth: number) => {
+    const folders = folder.children.filter((child) => child.isDir);
+    rows.push(folderRow(folder, depth, folders.length > 0, state, cb, draw));
+    if (expanded.has(folder.path)) folders.forEach((child) => add(child, depth + 1));
   };
+  root.children.filter((child) => child.isDir).forEach((folder) => add(folder, 0));
+  container.replaceChildren(...rows);
 }
 
-function renderNode(node: FileNode, highlight: TreeHighlight, cb: TreeCallbacks): HTMLLIElement {
-  const li = document.createElement("li");
-  li.className = node.isDir ? "tree-dir" : "tree-file";
+function folderRow(
+  folder: FileNode,
+  depth: number,
+  hasFolders: boolean,
+  state: FolderState,
+  cb: FolderCallbacks,
+  draw: () => void,
+): HTMLElement {
+  const { path } = folder;
+  const isSelected = path === state.selected;
+  const isOpen = expanded.has(path);
+  const row = sideRow("folder", folder.name, state.counts.get(path) ?? 0, isSelected);
+  row.style.paddingLeft = `${10 + depth * 14}px`;
+  row.title = folder.name;
 
+  if (hasFolders) {
+    const toggle = document.createElement("span");
+    toggle.className = isOpen ? "side-toggle open" : "side-toggle";
+    toggle.innerHTML = iconSvg("forward");
+    toggle.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (isOpen) expanded.delete(path);
+      else expanded.add(path);
+      draw();
+    });
+    row.append(toggle);
+  }
+
+  row.addEventListener("click", () => {
+    expanded.add(path);
+    cb.onSelect(path);
+  });
+  row.addEventListener("contextmenu", (e) => {
+    e.preventDefault();
+    cb.onMenu(path, { x: e.clientX, y: e.clientY });
+  });
+  makeDraggable(row, path);
+  makeDropTarget(row, path, cb.onMove);
+  return row;
+}
+
+/** A row of the first column. */
+export function sideRow(
+  icon: Parameters<typeof iconSvg>[0],
+  label: string,
+  count: number,
+  isSelected: boolean,
+): HTMLElement {
   const row = document.createElement("div");
-  row.className = "tree-row";
+  row.className = isSelected ? "side-row selected" : "side-row";
+  row.setAttribute("role", "button");
+  row.tabIndex = 0;
+  row.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && e.target === row) row.click();
+  });
+  row.innerHTML = iconSvg(icon);
+  const name = document.createElement("span");
+  name.className = "side-label";
+  name.textContent = label;
+  const number = document.createElement("span");
+  number.className = "side-count";
+  number.textContent = count ? String(count) : "";
+  row.append(name, number);
+  return row;
+}
+
+/** Let `row` be dragged to a folder, to move `path` there. */
+export function makeDraggable(row: HTMLElement, path: string): void {
   row.draggable = true;
   row.addEventListener("dragstart", (e) => {
-    e.stopPropagation();
-    e.dataTransfer?.setData("text/plain", node.path);
+    e.dataTransfer?.setData("text/plain", path);
     if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
   });
-
-  if (node.path === highlight.selectedPath) row.classList.add("selected");
-
-  if (node.isDir) {
-    const isOpen = expanded.has(node.path);
-    // The folder icon (closed/open) doubles as the expand indicator.
-    const icon = document.createElement("span");
-    icon.className = "row-icon folder-icon";
-    icon.innerHTML = iconSvg(isOpen ? "folderOpen" : "folder");
-
-    const label = document.createElement("span");
-    label.className = "tree-label";
-    label.textContent = node.name;
-
-    row.append(icon, label);
-
-    row.addEventListener("click", (e) => {
-      e.stopPropagation();
-      if (expanded.has(node.path)) expanded.delete(node.path);
-      else expanded.add(node.path);
-      cb.onSelectDir(node.path); // triggers a re-render reflecting expand + selection
-    });
-
-    // Folders are drop targets.
-    makeDropTarget(
-      row,
-      node.path,
-      cb,
-      () => row.classList.remove("drop-target"),
-      () => row.classList.add("drop-target"),
-    );
-
-    li.appendChild(row);
-
-    const childUl = document.createElement("ul");
-    childUl.hidden = !isOpen;
-    for (const child of node.children) {
-      childUl.appendChild(renderNode(child, highlight, cb));
-    }
-    li.appendChild(childUl);
-  } else {
-    const icon = document.createElement("span");
-    icon.className = "row-icon file-icon";
-    icon.innerHTML = iconSvg("description");
-
-    const label = document.createElement("span");
-    label.className = "tree-label";
-    // Drop the ".md" for a cleaner, Obsidian-like look (unless the user opted in).
-    label.textContent = highlight.showExtensions
-      ? node.name
-      : node.name.replace(/\.(md|markdown)$/i, "");
-
-    row.append(icon, label);
-    row.addEventListener("click", (e) => {
-      e.stopPropagation();
-      cb.onOpenFile(node.path);
-    });
-    li.appendChild(row);
-  }
-
-  return li;
 }
 
-/** Wire `el` as a drop target that moves the dragged item into `toDir`. */
-function makeDropTarget(
+/** Move what is dropped on `el` to `toDir`. Can be called again for the same one. */
+export function makeDropTarget(
   el: HTMLElement,
   toDir: string,
-  cb: TreeCallbacks,
-  clearHighlight: () => void,
-  setHighlight: () => void,
+  onMove: FolderCallbacks["onMove"],
 ): void {
+  // Assigned, not added: with one listener for each call, a drop would move it many
+  // times.
   el.ondragover = (e) => {
     e.preventDefault();
     e.stopPropagation();
     if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
-    setHighlight();
+    el.classList.add("drop-target");
   };
-  el.ondragleave = clearHighlight;
+  el.ondragleave = () => el.classList.remove("drop-target");
   el.ondrop = (e) => {
     e.preventDefault();
     e.stopPropagation();
-    clearHighlight();
+    el.classList.remove("drop-target");
     const from = e.dataTransfer?.getData("text/plain");
-    if (from) cb.onMove(from, toDir);
+    if (from) onMove(from, toDir);
   };
 }
 
-/** Ensure all ancestor folders of `path` are expanded (e.g. after creating). */
+/** Open the folders that `path` is in, so it can be seen. */
 export function expandTo(path: string): void {
-  const parts = path.split("/");
-  parts.pop(); // drop the file/last segment itself
-  let acc = "";
-  for (const p of parts) {
-    acc = acc ? `${acc}/${p}` : p;
-    expanded.add(acc);
+  for (let at = path.indexOf("/"); at >= 0; at = path.indexOf("/", at + 1)) {
+    expanded.add(path.slice(0, at));
   }
-}
-
-/** Mark a folder path itself as expanded (so a newly-created folder opens). */
-export function expandFolder(path: string): void {
-  if (path) expanded.add(path);
 }

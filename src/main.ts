@@ -1,6 +1,6 @@
-// App entry point: builds the split-pane shell, wires the toolbar/tree/editor
-// to the typed API in `api.ts`, and keeps the UI in sync with the Rust file
-// watcher. Vanilla TS — DOM is constructed imperatively, state lives in store.
+// App entry point: builds the window (folders, notes, the open note), wires it to the
+// typed API in `api.ts`, and keeps the UI in sync with the Rust file watcher.
+// Vanilla TS — DOM is constructed imperatively, state lives in store.
 
 import "./styles.css";
 
@@ -8,8 +8,19 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { openUrl } from "@tauri-apps/plugin-opener";
 
 import * as api from "./api";
+import { NoteHistory } from "./noteHistory";
 import { NoteSession } from "./noteSession";
-import { changesTree, movedPath } from "./paths";
+import {
+  dateLabel,
+  folderCounts,
+  isInView,
+  newNotePath,
+  noteName,
+  notesIn,
+  parentDir,
+  type View,
+} from "./notesView";
+import { changesTree, inTree, movedPath } from "./paths";
 import { getState, setState } from "./store";
 import {
   DEFAULT_SETTINGS,
@@ -21,23 +32,27 @@ import {
   type FileNode,
   type LinkChanges,
   type TextHit,
-  type NoteRef,
+  type NoteInfo,
   type Settings,
+  type TagCount,
   type VaultInfo,
 } from "./types";
 import { Editor } from "./ui/editor";
-import { ExportPanel, type ExportOptions } from "./ui/export";
+import { type ExportContext, type ExportOptions, ExportPanel } from "./ui/export";
 import { GraphView } from "./ui/graph";
 import { iconSvg } from "./ui/icons";
 import { glyphToPngBase64 } from "./ui/glyphImage";
+import { Mentions } from "./ui/mentions";
+import { type MenuItem, openMenu } from "./ui/menu";
 import { drawMermaid } from "./ui/mermaidImage";
 import { confirmDialog, promptText } from "./ui/modal";
+import { type ListedNote, NoteList } from "./ui/noteList";
 import { imageName, readBase64 } from "./ui/pasteImages";
 import { quickOpen } from "./ui/quickOpen";
 import { Preview } from "./ui/preview";
-import { GitPanel } from "./ui/git";
+import { GitLine } from "./ui/git";
 import { SettingsPanel } from "./ui/settings";
-import { expandFolder, expandTo, renderTree } from "./ui/tree";
+import { expandTo, makeDropTarget, renderFolders, sideRow } from "./ui/tree";
 import { drawVaultImage } from "./ui/vaultImage";
 
 /** Trailing-edge debounce. */
@@ -59,136 +74,134 @@ function debounce<A extends unknown[]>(
 // Shell markup
 // ---------------------------------------------------------------------------
 
+const isMac = /Mac/.test(navigator.platform);
+/** How a shortcut is written here: "N" is ⌘N or Ctrl+N. */
+const keys = (key: string) => (isMac ? `⌘${key}` : `Ctrl+${key}`);
+
 const app = document.querySelector<HTMLDivElement>("#app")!;
 app.innerHTML = `
-  <div class="layout">
-    <aside class="sidebar">
-      <header class="sidebar-header">
-        <span class="vault-name" id="vault-name">No vault</span>
-        <div class="sidebar-actions">
-          <button id="btn-graph" title="Graph view" disabled></button>
-          <button id="btn-export" title="Export…" disabled></button>
-          <button id="btn-compile" title="Compile folder into one file" disabled></button>
-          <button id="btn-new-folder" title="New folder" disabled></button>
-          <button id="btn-new" title="New note" disabled></button>
-          <button id="btn-rename" title="Rename selected" disabled></button>
-          <button id="btn-delete" title="Delete selected" disabled></button>
-          <button id="btn-open" title="Open vault"></button>
+  <div class="layout no-vault">
+    <nav class="folders" aria-label="Folders and tags">
+      <button class="vault-button" id="btn-vault" aria-haspopup="menu">
+        <span class="vault-name" id="vault-name"></span>${iconSvg("down")}
+      </button>
+      <div class="folders-scroll">
+        <div id="smart-views"></div>
+        <div class="side-heading">Folders
+          <button class="icon-btn small" id="btn-new-folder" title="New folder">${iconSvg("plus")}</button>
         </div>
+        <div id="folder-list"></div>
+        <div class="side-heading" id="tags-heading">Tags</div>
+        <div id="tag-list"></div>
+      </div>
+      <button class="side-row" id="btn-git" aria-haspopup="menu" hidden></button>
+      <button class="side-row" id="btn-graph">${iconSvg("graph")}Graph</button>
+      <button class="side-row" id="btn-settings" title="Settings (${keys(",")})">${iconSvg("settings")}Settings</button>
+    </nav>
+    <section class="notes" aria-label="Notes">
+      <header class="notes-header">
+        <h2 class="notes-title" id="notes-title"></h2>
+        <button class="icon-btn accent" id="btn-new" title="New note (${keys("N")})">${iconSvg("newNote")}</button>
       </header>
       <input
-        id="sidebar-search"
-        class="sidebar-search"
-        type="text"
-        placeholder="Search notes…"
+        id="search"
+        class="search-field"
+        type="search"
+        placeholder="Search"
+        title="Search all notes (${isMac ? "⇧⌘F" : "Ctrl+Shift+F"})"
         spellcheck="false"
-        disabled
       />
-      <nav class="tree" id="tree">
-        <div class="empty-hint">Open a vault to begin.</div>
-      </nav>
-      <div class="search-results" id="search-results" hidden></div>
-      <div id="git-mount"></div>
-      <footer class="sidebar-footer">
-        <button id="btn-settings" title="Settings"></button>
-      </footer>
-    </aside>
-    <main class="editor-pane">
-      <header class="editor-header">
-        <span class="note-title" id="note-title">—</span>
-        <div class="editor-header-right">
-          <span class="editor-stats" id="editor-stats"></span>
-          <span class="save-status" id="save-status"></span>
-          <button id="btn-preview" class="toggle-btn" title="Show preview"></button>
-        </div>
+      <div class="note-list" id="note-list" tabindex="0"></div>
+    </section>
+    <main class="note-pane">
+      <header class="note-header">
+        <button class="icon-btn" id="btn-lists" title="Hide or show the lists (${isMac ? "⌥⌘S" : "Ctrl+Alt+S"})">${iconSvg("lists")}</button>
+        <button class="icon-btn" id="btn-back" title="Back (${isMac ? "⌥⌘←" : "Ctrl+Alt+←"})" disabled>${iconSvg("back")}</button>
+        <button class="icon-btn" id="btn-forward" title="Forward (${isMac ? "⌥⌘→" : "Ctrl+Alt+→"})" disabled>${iconSvg("forward")}</button>
+        <span class="note-status" id="save-status"></span>
+        <span class="note-words" id="editor-stats"></span>
+        <button class="text-btn" id="btn-preview" title="Read or write (${keys("E")})" aria-pressed="false" hidden>${iconSvg("book")}Reading</button>
+        <button class="icon-btn" id="btn-more" title="More" aria-haspopup="menu" hidden>${iconSvg("more")}</button>
       </header>
-      <input
-        id="inline-title"
-        class="inline-title"
-        type="text"
-        placeholder="Untitled"
-        spellcheck="false"
-        hidden
-        disabled
-      />
       <div class="conflict-bar" id="conflict-bar" role="alert" hidden>
         <span class="conflict-text">This note was changed outside CreWrite while you were editing. Autosave is paused.</span>
         <button class="modal-btn" id="conflict-mine" title="Overwrite the file with your version">Keep mine</button>
         <button class="modal-btn" id="conflict-disk" title="Load the file's version and drop your edits">Use theirs</button>
         <button class="modal-btn primary" id="conflict-both" title="Load the file's version and save yours as a copy next to it">Keep both</button>
       </div>
-      <div class="editor-body mode-edit" id="editor-body">
-        <div class="editor-mount" id="editor-mount"></div>
-        <div class="preview" id="preview"></div>
+      <div class="note-scroll" id="note-scroll">
+        <article class="note" id="note" hidden>
+          <textarea
+            id="inline-title"
+            class="note-title"
+            rows="1"
+            placeholder="Untitled"
+            aria-label="Name of the note"
+            spellcheck="false"
+          ></textarea>
+          <div class="note-body mode-edit" id="note-body">
+            <div class="editor-mount" id="editor-mount"></div>
+            <div class="preview" id="preview"></div>
+          </div>
+          <section class="mentions" id="mentions" aria-label="Notes that link here"></section>
+        </article>
+        <div class="welcome" id="welcome"></div>
       </div>
-      <section class="context-panel" id="context-panel">
-        <header class="context-header">
-          <span class="context-title" id="context-title">Backlinks</span>
-          <button id="btn-tags" class="toggle-btn" title="All tags"></button>
-        </header>
-        <div class="context-list" id="context-list"></div>
-      </section>
     </main>
   </div>
 `;
 
+const byId = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const el = {
-  vaultName: document.querySelector<HTMLSpanElement>("#vault-name")!,
-  btnGraph: document.querySelector<HTMLButtonElement>("#btn-graph")!,
-  btnExport: document.querySelector<HTMLButtonElement>("#btn-export")!,
-  btnCompile: document.querySelector<HTMLButtonElement>("#btn-compile")!,
-  btnNewFolder: document.querySelector<HTMLButtonElement>("#btn-new-folder")!,
-  btnNew: document.querySelector<HTMLButtonElement>("#btn-new")!,
-  btnRename: document.querySelector<HTMLButtonElement>("#btn-rename")!,
-  btnDelete: document.querySelector<HTMLButtonElement>("#btn-delete")!,
-  btnOpen: document.querySelector<HTMLButtonElement>("#btn-open")!,
-  sidebarSearch: document.querySelector<HTMLInputElement>("#sidebar-search")!,
-  tree: document.querySelector<HTMLElement>("#tree")!,
-  searchResults: document.querySelector<HTMLDivElement>("#search-results")!,
-  noteTitle: document.querySelector<HTMLSpanElement>("#note-title")!,
-  inlineTitle: document.querySelector<HTMLInputElement>("#inline-title")!,
-  editorStats: document.querySelector<HTMLSpanElement>("#editor-stats")!,
-  saveStatus: document.querySelector<HTMLSpanElement>("#save-status")!,
-  btnPreview: document.querySelector<HTMLButtonElement>("#btn-preview")!,
-  conflictBar: document.querySelector<HTMLDivElement>("#conflict-bar")!,
-  conflictMine: document.querySelector<HTMLButtonElement>("#conflict-mine")!,
-  conflictDisk: document.querySelector<HTMLButtonElement>("#conflict-disk")!,
-  conflictBoth: document.querySelector<HTMLButtonElement>("#conflict-both")!,
-  editorBody: document.querySelector<HTMLDivElement>("#editor-body")!,
-  editorMount: document.querySelector<HTMLDivElement>("#editor-mount")!,
-  preview: document.querySelector<HTMLDivElement>("#preview")!,
-  btnTags: document.querySelector<HTMLButtonElement>("#btn-tags")!,
-  contextTitle: document.querySelector<HTMLSpanElement>("#context-title")!,
-  contextList: document.querySelector<HTMLDivElement>("#context-list")!,
-  btnSettings: document.querySelector<HTMLButtonElement>("#btn-settings")!,
-  gitMount: document.querySelector<HTMLDivElement>("#git-mount")!,
+  layout: document.querySelector<HTMLElement>(".layout")!,
+  btnVault: byId<HTMLButtonElement>("btn-vault"),
+  vaultName: byId("vault-name"),
+  foldersScroll: document.querySelector<HTMLElement>(".folders-scroll")!,
+  smartViews: byId("smart-views"),
+  btnNewFolder: byId("btn-new-folder"),
+  folderList: byId("folder-list"),
+  tagsHeading: byId("tags-heading"),
+  tagList: byId("tag-list"),
+  btnGit: byId<HTMLButtonElement>("btn-git"),
+  btnGraph: byId("btn-graph"),
+  btnSettings: byId("btn-settings"),
+  notesTitle: byId("notes-title"),
+  btnNew: byId("btn-new"),
+  search: byId<HTMLInputElement>("search"),
+  noteList: byId("note-list"),
+  btnLists: byId("btn-lists"),
+  btnBack: byId<HTMLButtonElement>("btn-back"),
+  btnForward: byId<HTMLButtonElement>("btn-forward"),
+  saveStatus: byId("save-status"),
+  editorStats: byId("editor-stats"),
+  btnPreview: byId<HTMLButtonElement>("btn-preview"),
+  btnMore: byId<HTMLButtonElement>("btn-more"),
+  conflictBar: byId("conflict-bar"),
+  conflictMine: byId("conflict-mine"),
+  conflictDisk: byId("conflict-disk"),
+  conflictBoth: byId("conflict-both"),
+  noteScroll: byId("note-scroll"),
+  note: byId("note"),
+  inlineTitle: byId<HTMLTextAreaElement>("inline-title"),
+  noteBody: byId("note-body"),
+  editorMount: byId("editor-mount"),
+  preview: byId("preview"),
+  mentions: byId("mentions"),
+  welcome: byId("welcome"),
 };
-
-// Material Symbols icons for the toolbar controls (replaces emoji glyphs).
-el.btnGraph.innerHTML = iconSvg("hub");
-el.btnExport.innerHTML = iconSvg("download");
-el.btnCompile.innerHTML = iconSvg("merge");
-el.btnNewFolder.innerHTML = iconSvg("createNewFolder");
-el.btnNew.innerHTML = iconSvg("noteAdd");
-el.btnRename.innerHTML = iconSvg("rename");
-el.btnDelete.innerHTML = iconSvg("delete");
-el.btnOpen.innerHTML = iconSvg("folderOpen");
-el.btnPreview.innerHTML = iconSvg("visibility");
-el.btnTags.innerHTML = iconSvg("tag");
-el.btnSettings.innerHTML = iconSvg("settings");
 
 // ---------------------------------------------------------------------------
 // Editor
 // ---------------------------------------------------------------------------
 
-const editor = new Editor(el.editorMount, {
+const editor = new Editor(el.editorMount, el.noteScroll, {
   onInput: markEditing,
   onChange: () => void session.save(),
   onSaveShortcut: () => {
     void session.save().then((result) => result === "saved" && setSaveStatus("Saved"));
   },
   getLinkTargets: noteNames,
-  getTags: () => cachedTags,
+  getTags: () => tags.map(({ tag }) => tag),
   onImages: (images) => void insertImages(images),
 });
 
@@ -213,10 +226,13 @@ const session = new NoteSession({
   onError: reportError,
 });
 
-const preview = new Preview(el.preview, {
+const preview = new Preview(el.preview, el.noteScroll, {
   onOpenPath: (path, place) => void openLink(path, place),
   onMissingLink: (target) => void createMissingNote(target),
-  onTag: (tag) => void showTagResults(tag),
+  onTag: (tag) => {
+    showLists(true);
+    showView({ kind: "tag", tag });
+  },
   onToggleTask: (index) => void toggleTask(index),
   onOpenExternal: (url) => void openExternal(url),
 });
@@ -226,17 +242,21 @@ let previewMode = false;
 // The line at the top of the pane when it was last switched to.
 let switchedAt = 0;
 
-// The "active directory" new notes/folders are created into, and the drop
-// fallback. "" = vault root. Set by clicking a folder or opening a note.
-let selectedDir = "";
+// What the list of notes shows, and what is known about every note and tag. Read again
+// when the index has been rebuilt.
+let view: View = { kind: "all" };
+let notes: NoteInfo[] = [];
+let tags: TagCount[] = [];
 
-// The last-selected tree item — the target of the Delete button. Set when a
-// folder is selected or a note is opened; the confirm dialog names it.
-let selectedEntry: { path: string; isDir: boolean } | null = null;
-
-// Tag names cached for the editor's `#` autocomplete (note names come straight
-// from the tree). Refreshed on vault open and after the index rebuilds.
-let cachedTags: string[] = [];
+const trail = new NoteHistory();
+const mentions = new Mentions(el.mentions, (hit) => void openResult(hit.path, hit));
+const noteList = new NoteList(el.noteList, {
+  onOpen: ({ path, text }, byArrow) => {
+    if (byArrow) void openNote(path, { keepFocus: true });
+    else void openResult(path, typeof text === "string" ? undefined : text);
+  },
+  onMenu: (path, at) => openMenu(at, noteActions(path)),
+});
 
 const graph = new GraphView(document.body, {
   onOpenNote: (path) => void openNote(path),
@@ -246,11 +266,11 @@ const graph = new GraphView(document.body, {
 // the persisted values during init(); behavior fields are read at action time.
 let settings: Settings = { ...DEFAULT_SETTINGS };
 
-// Editor font choices map to CSS font stacks (applied via the --editor-font var).
+// Font choices map to CSS font stacks (applied via the --note-font var).
 const FONT_STACKS: Record<Settings["editorFontFamily"], string> = {
   mono: "var(--font-mono)",
   sans: "var(--font-ui)",
-  serif: 'Georgia, Cambria, "Times New Roman", serif',
+  serif: 'ui-serif, Georgia, Cambria, "Times New Roman", serif',
 };
 
 // Persisting on every keystroke of a color drag would spam the disk, so debounce
@@ -265,9 +285,9 @@ const settingsPanel = new SettingsPanel(document.body, {
   },
 });
 
-// --- Git panel (in-app vault versioning) -----------------------------------
+// --- Git (in-app vault versioning) -----------------------------------------
 
-const gitPanel = new GitPanel(el.gitMount, {
+const gitLine = new GitLine(el.btnGit, {
   onInit: () => void gitInitVault(),
   onCommit: () => void gitCommitVault(),
   onDiscard: () => void gitDiscardVault(),
@@ -295,7 +315,7 @@ async function autoCommitTick(): Promise<void> {
   try {
     const status = await api.gitStatus();
     if (status.isRepo && status.filesChanged > 0) {
-      gitPanel.render(await api.gitCommit(`Auto-commit — ${new Date().toLocaleString()}`));
+      gitLine.render(await api.gitCommit(`Auto-commit — ${new Date().toLocaleString()}`));
     }
   } catch (err) {
     console.warn("[auto-commit]", err); // non-critical
@@ -305,11 +325,11 @@ async function autoCommitTick(): Promise<void> {
 /** Re-read and render the vault's Git status (hidden when no vault is open). */
 async function refreshGitStatus(): Promise<void> {
   if (!settings.gitEnabled || !getState().vaultRoot) {
-    gitPanel.render(null); // Git turned off, or no vault open
+    gitLine.render(null); // Git turned off, or no vault open
     return;
   }
   try {
-    gitPanel.render(await api.gitStatus());
+    gitLine.render(await api.gitStatus());
   } catch (err) {
     console.warn("[gitStatus]", err); // non-critical; leave the panel as-is
   }
@@ -317,7 +337,7 @@ async function refreshGitStatus(): Promise<void> {
 
 async function gitInitVault(): Promise<void> {
   try {
-    gitPanel.render(await api.gitInit());
+    gitLine.render(await api.gitInit());
     setSaveStatus("Git repository created");
   } catch (err) {
     reportError("gitInit", err);
@@ -333,7 +353,7 @@ async function gitCommitVault(): Promise<void> {
   if (!message) return; // cancelled or left empty
   try {
     setSaveStatus("Committing…");
-    gitPanel.render(await api.gitCommit(message));
+    gitLine.render(await api.gitCommit(message));
     setSaveStatus("Committed");
   } catch (err) {
     reportError("gitCommit", err);
@@ -362,7 +382,7 @@ async function gitDiscardVault(): Promise<void> {
     }
     // No autosave may land between the discard and the reload.
     await session.exclusive(async () => {
-      gitPanel.render(await api.gitDiscard());
+      gitLine.render(await api.gitDiscard());
       await reloadAfterDiskChange(); // the working tree changed on disk
     });
     setSaveStatus(created.length > 0 ? `Changes discarded, ${count} moved to Trash` : "Changes discarded");
@@ -375,7 +395,6 @@ async function gitDiscardVault(): Promise<void> {
 async function reloadAfterDiskChange(): Promise<void> {
   try {
     setState({ tree: await api.readVaultTree() });
-    refreshTreeView();
     const { activePath } = getState();
     if (activePath) {
       try {
@@ -389,8 +408,7 @@ async function reloadAfterDiskChange(): Promise<void> {
     }
     refreshEditorStats();
     await api.refreshIndex();
-    await refreshContext();
-    await refreshTagCache();
+    await loadNotes();
   } catch (err) {
     reportError("reloadAfterDiskChange", err);
   }
@@ -401,9 +419,9 @@ function applySettings(s: Settings): void {
   const root = document.documentElement;
   root.setAttribute("data-theme", s.theme);
   applyAccent(s.accentColor);
-  root.style.setProperty("--editor-font-size", `${s.editorFontSize}px`);
-  root.style.setProperty("--editor-font", FONT_STACKS[s.editorFontFamily] ?? FONT_STACKS.mono);
-  root.style.setProperty("--editor-line-height", String(s.editorLineHeight));
+  root.style.setProperty("--note-font-size", `${s.editorFontSize}px`);
+  root.style.setProperty("--note-font", FONT_STACKS[s.editorFontFamily] ?? FONT_STACKS.serif);
+  root.style.setProperty("--note-line-height", String(s.editorLineHeight));
   root.style.setProperty("--content-width", `${s.contentWidth}px`);
   root.classList.toggle("readable-width", s.readableLineWidth);
   // Clear any zoom left by an older build that had the (removed) UI-scale setting.
@@ -418,15 +436,19 @@ function applySettings(s: Settings): void {
   configureAutoCommit(s.gitEnabled ? s.gitAutoCommitMinutes : 0);
   if (s.gitEnabled !== lastGitEnabled) {
     lastGitEnabled = s.gitEnabled;
-    void refreshGitStatus(); // show or hide the Git panel
+    void refreshGitStatus(); // show or hide the Git line
   }
-  refreshTreeView(); // reflect the show-extensions setting
+  fitTitle();
+  renderLists(); // reflect the show-extensions setting
 }
 
 /** Apply a custom accent (deriving hover/contrast/active-line), or clear it. */
 function applyAccent(hex: string | null): void {
   const root = document.documentElement;
-  const props = ["--accent", "--accent-hover", "--accent-text", "--accent-contrast", "--active-line"];
+  const props = [
+    "--accent", "--accent-hover", "--accent-text", "--accent-contrast", "--active-line",
+    "--selected", "--selected-text",
+  ];
   if (!hex || !/^#[0-9a-fA-F]{6}$/.test(hex)) {
     for (const p of props) root.style.removeProperty(p); // fall back to the theme
     return;
@@ -442,7 +464,10 @@ function applyAccent(hex: string | null): void {
     lum < 0.5 ? mixHex(r, g, b, 255, 255, 255, 0.16) : mixHex(r, g, b, 0, 0, 0, 0.14),
   );
   root.style.setProperty("--accent-text", hex);
-  root.style.setProperty("--accent-contrast", lum > 0.55 ? "#10171f" : "#ffffff");
+  const onAccent = lum > 0.18 ? "#10171f" : "#ffffff"; // whichever is easier to read
+  root.style.setProperty("--accent-contrast", onAccent);
+  root.style.setProperty("--selected", hex);
+  root.style.setProperty("--selected-text", onAccent);
   root.style.setProperty("--active-line", `rgba(${r}, ${g}, ${b}, 0.1)`);
 }
 
@@ -556,12 +581,6 @@ async function runExport(opts: ExportOptions): Promise<void> {
   }
 }
 
-// Context panel (backlinks / tag results / all tags) state, so we can refresh
-// the right view after the index rebuilds.
-type ContextMode = "backlinks" | "tag" | "tags";
-let contextMode: ContextMode = "backlinks";
-let currentTag: string | null = null;
-
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
@@ -570,7 +589,7 @@ let currentTag: string | null = null;
 function reportError(context: string, err: unknown): void {
   const msg = isAppError(err) ? `${err.kind}: ${err.message}` : String(err);
   console.error(`[${context}]`, err);
-  el.saveStatus.textContent = `⚠ ${msg}`;
+  el.saveStatus.textContent = el.saveStatus.title = `⚠ ${msg}`;
   el.saveStatus.classList.add("error");
 }
 
@@ -580,32 +599,20 @@ function clearError(): void {
 
 function setSaveStatus(text: string): void {
   clearError();
-  el.saveStatus.textContent = text;
+  el.saveStatus.textContent = el.saveStatus.title = text;
 }
 
-/** Filename of a note path, without its `.md`/`.markdown` extension. */
-function noteName(path: string): string {
-  const base = path.split("/").pop() ?? path;
-  return base.replace(/\.(md|markdown)$/i, "");
-}
-
-/** Parent directory of a path ("" if at the vault root). */
-function parentDir(path: string): string {
-  const i = path.lastIndexOf("/");
-  return i >= 0 ? path.slice(0, i) : "";
-}
-
-/** Sync the editable inline title to the active note (hidden when none). */
+/** Sync the title above the text to the open note. */
 function setInlineTitle(path: string | null): void {
-  if (!path) {
-    el.inlineTitle.hidden = true;
-    el.inlineTitle.disabled = true;
-    el.inlineTitle.value = "";
-    return;
-  }
-  el.inlineTitle.hidden = false;
-  el.inlineTitle.disabled = false;
-  el.inlineTitle.value = noteName(path);
+  el.inlineTitle.value = path ? noteName(path) : "";
+  el.inlineTitle.title = path ?? "";
+  fitTitle();
+}
+
+/** Make the title as high as its text, which can take more than one line. */
+function fitTitle(): void {
+  el.inlineTitle.style.height = "0";
+  el.inlineTitle.style.height = `${el.inlineTitle.scrollHeight}px`;
 }
 
 /**
@@ -626,14 +633,11 @@ async function renameOnDisk(from: string, to: string): Promise<void> {
     const moved = activePath && movedPath(activePath, from, to);
     if (moved !== activePath) {
       setState({ activePath: moved });
-      el.noteTitle.textContent = moved;
       setInlineTitle(moved);
     }
-    selectedDir = movedPath(selectedDir, from, to);
+    if (view.kind === "folder") view = { kind: "folder", path: movedPath(view.path, from, to) };
     recentNotes = recentNotes.map((path) => movedPath(path, from, to));
-    if (selectedEntry) {
-      selectedEntry = { ...selectedEntry, path: movedPath(selectedEntry.path, from, to) };
-    }
+    trail.moved(from, to);
     if (links.openLinks && (await retargetOpenNote(links.openLinks))) {
       links.updated++;
     }
@@ -641,8 +645,7 @@ async function renameOnDisk(from: string, to: string): Promise<void> {
   });
 
   void updatePreview(); // links may lead elsewhere now
-  refreshTreeView();
-  await refreshContext();
+  await loadNotes();
   const saved = await session.save(); // before the message below, or it's replaced
   const notes = (n: number) => `${n} note${n === 1 ? "" : "s"}`;
   if (links.failed.length > 0) {
@@ -678,15 +681,15 @@ async function renameActiveNote(newName: string): Promise<void> {
   const { activePath } = getState();
   if (!activePath) return;
   const current = noteName(activePath);
-  const name = newName.trim();
+  const name = newName.trim().replace(/\s*\n\s*/g, " ");
 
   if (!name || name === current) {
-    el.inlineTitle.value = current; // no-op: restore display
+    setInlineTitle(activePath); // no-op: restore display
     return;
   }
   if (/[/\\]/.test(name)) {
     reportError("rename", { kind: "InvalidPath", message: "Name can't contain slashes" });
-    el.inlineTitle.value = current;
+    setInlineTitle(activePath);
     return;
   }
 
@@ -695,29 +698,136 @@ async function renameActiveNote(newName: string): Promise<void> {
   try {
     await renameOnDisk(activePath, dest);
   } catch (err) {
-    el.inlineTitle.value = current;
+    setInlineTitle(getState().activePath);
     reportError("renameActiveNote", err);
   }
 }
 
-function refreshTreeView(): void {
+// --- The lists: folders and tags, and the notes in the chosen one -----------
+
+/** Read what the lists show, once the index is up to date, and the backlinks. */
+async function loadNotes(): Promise<void> {
+  const root = getState().vaultRoot;
+  if (!root) return;
+  try {
+    const loaded = await Promise.all([api.listNotes(), api.getTags()]);
+    if (getState().vaultRoot !== root) return; // another vault was opened meanwhile
+    [notes, tags] = loaded;
+    const paths = new Set(notes.map((note) => note.path));
+    trail.keepOnly((path) => paths.has(path));
+    renderLists();
+    if (!getState().activePath) void renderWelcome();
+    await loadMentions();
+  } catch (err) {
+    reportError("loadNotes", err);
+  }
+}
+
+/** Show the notes that link to the open one. */
+async function loadMentions(): Promise<void> {
+  const { activePath } = getState();
+  const hits = activePath ? await api.getBacklinks(activePath) : [];
+  // Guard against a slower request landing after the user switched notes.
+  if (getState().activePath === activePath) mentions.show(hits);
+}
+
+/** Choose what the list of notes shows. */
+function showView(next: View): void {
+  view = next;
+  el.search.value = "";
+  runSearch("");
+}
+
+let showAllTags = false;
+const FEW_TAGS = 12;
+
+/** Draw the lists as things are now. */
+function renderLists(): void {
+  updateHistoryButtons();
   const { tree } = getState();
-  renderTree(
-    el.tree,
+  if (!tree) return;
+  if (view.kind === "folder" && !inTree(tree, view.path)) view = { kind: "all" }; // it was deleted
+  const now = Date.now();
+  const isSearching = el.search.value.trim() !== "";
+  const isShown = (kind: View["kind"]) => !isSearching && view.kind === kind;
+
+  const all = sideRow("notes", "All notes", notes.length, isShown("all"));
+  all.addEventListener("click", () => showView({ kind: "all" }));
+  makeDropTarget(all, "", (from) => void moveEntry(from, ""));
+  const todayCount = notes.filter((note) => isInView(note, { kind: "today" }, now)).length;
+  const today = sideRow("calendar", "Today", todayCount, isShown("today"));
+  today.addEventListener("click", () => showView({ kind: "today" }));
+  el.smartViews.replaceChildren(all, today);
+
+  renderFolders(
+    el.folderList,
     tree,
-    { selectedPath: selectedEntry?.path ?? null, showExtensions: settings.showMdExtension },
     {
-      onOpenFile: (p) => void openNote(p),
-      onSelectDir: (p) => {
-        selectedDir = p;
-        selectedEntry = p ? { path: p, isDir: true } : null;
-        refreshTreeView();
-      },
+      selected: view.kind === "folder" && !isSearching ? view.path : null,
+      counts: folderCounts(notes),
+    },
+    {
+      onSelect: (path) => showView({ kind: "folder", path }),
       onMove: (from, toDir) => void moveEntry(from, toDir),
+      onMenu: (path, at) => openMenu(at, folderActions(path)),
     },
   );
-  // Keep search results in sync if a query is active.
-  if (el.sidebarSearch.value.trim()) runSearch(el.sidebarSearch.value);
+
+  el.tagsHeading.hidden = tags.length === 0;
+  const shownTag = view.kind === "tag" && !isSearching ? view.tag.toLowerCase() : null;
+  const tagRows = (showAllTags ? tags : tags.slice(0, FEW_TAGS)).map(({ tag, count }) => {
+    const row = sideRow("tag", tag, count, tag.toLowerCase() === shownTag);
+    row.title = `#${tag}`;
+    row.addEventListener("click", () => showView({ kind: "tag", tag }));
+    return row;
+  });
+  if (tags.length > FEW_TAGS) {
+    const more = document.createElement("button");
+    more.className = "side-more";
+    more.textContent = showAllTags ? "Show fewer" : `Show all ${tags.length}`;
+    more.addEventListener("click", () => {
+      showAllTags = !showAllTags;
+      renderLists();
+    });
+    tagRows.push(more);
+  }
+  el.tagList.replaceChildren(...tagRows);
+
+  if (isSearching) runSearch(el.search.value); // which also draws the list
+  else renderNoteList(now);
+}
+
+// What the list showed when it was last drawn, to know if it is another one now.
+let shownList = "";
+
+function showNotes(title: string, key: string, rows: ListedNote[], empty: string): void {
+  el.notesTitle.textContent = el.notesTitle.title = title;
+  noteList.show(rows, getState().activePath, key === shownList, empty);
+  shownList = key;
+}
+
+function renderNoteList(now: number): void {
+  const [title, empty] = {
+    all: ["All notes", "No notes yet."],
+    today: ["Today", "Nothing changed today."],
+    folder: [view.kind === "folder" ? baseName(view.path) : "", "This folder has no notes."],
+    tag: [view.kind === "tag" ? `#${view.tag}` : "", "No notes have this tag."],
+  }[view.kind];
+  const rows = notesIn(notes, view, now).map((note) => listed(note, note.excerpt, now));
+  showNotes(title, JSON.stringify(view), rows, empty);
+}
+
+/** A note for the list, with its folder unless the whole list is from there. */
+function listed(note: NoteInfo, text: ListedNote["text"], now: number): ListedNote {
+  const dir = parentDir(note.path);
+  const isObvious = view.kind === "folder" && view.path === dir && typeof text === "string";
+  const date = note.modified ? dateLabel(note.modified, now) : "";
+  return {
+    path: note.path,
+    title: settings.showMdExtension ? (note.path.split("/").pop() ?? "") : noteName(note.path),
+    text,
+    details: [date, isObvious ? "" : dir].filter(Boolean).join(" · "),
+  };
 }
 
 // --- Editor support (dirty flag + autocomplete data) -----------------------
@@ -732,7 +842,7 @@ function markEditing(): void {
   refreshEditorStats();
 }
 
-/** Live word + character count for the open note (cleared when none is open). */
+/** Live word count for the open note (cleared when none is open). */
 function refreshEditorStats(): void {
   if (!getState().activePath) {
     el.editorStats.textContent = "";
@@ -741,8 +851,8 @@ function refreshEditorStats(): void {
   const text = editor.getContent().replace(/\r\n/g, "\n");
   const words = (text.trim().match(/\S+/g) ?? []).length;
   const chars = [...text].length; // count code points, not UTF-16 units
-  el.editorStats.textContent =
-    `${words.toLocaleString()} word${words === 1 ? "" : "s"} · ${chars.toLocaleString()} character${chars === 1 ? "" : "s"}`;
+  el.editorStats.textContent = `${words.toLocaleString()} word${words === 1 ? "" : "s"}`;
+  el.editorStats.title = `${chars.toLocaleString()} character${chars === 1 ? "" : "s"}`;
 }
 
 /** Unique note names for the editor's `[[` autocomplete. */
@@ -752,15 +862,6 @@ function noteNames(): string[] {
   const files: { path: string; name: string }[] = [];
   flattenFiles(tree, files);
   return [...new Set(files.map((f) => f.name))].sort((a, b) => a.localeCompare(b));
-}
-
-/** Refresh the cached tag list used by the editor's `#` autocomplete. */
-async function refreshTagCache(): Promise<void> {
-  try {
-    cachedTags = (await api.getTags()).map((tc) => tc.tag);
-  } catch {
-    /* non-critical; keep the previous cache */
-  }
 }
 
 // --- Search (names: over the in-memory tree; text: in the backend) ----------
@@ -773,12 +874,6 @@ function flattenFiles(node: FileNode, out: { path: string; name: string }[]): vo
   }
 }
 
-/** Show the file tree (hide search results). */
-function showTree(): void {
-  el.tree.hidden = false;
-  el.searchResults.hidden = true;
-}
-
 /** Text as it is compared in search: without case, and with accents written one
  * way (macOS can store "č" as "c" plus an accent). */
 function searchKey(text: string): string {
@@ -788,13 +883,13 @@ function searchKey(text: string): string {
 // Results of the search in the notes' text, and the query they are for.
 let textHits: { query: string; hits: TextHit[] } = { query: "", hits: [] };
 
-/** Show the notes that match in name (at once) or in text (as soon as the backend
- * has looked), or the tree if there is no query. */
+/** List the notes that match in name (at once) or in text (as soon as the backend
+ * has looked), or those in the view if there is no query. */
 function runSearch(query: string): void {
   const q = searchKey(query.trim());
   if (!q || !getState().tree) {
     textHits = { query: "", hits: [] };
-    showTree();
+    renderLists();
     return;
   }
   renderSearchResults(q);
@@ -804,7 +899,7 @@ function runSearch(query: string): void {
 const searchInText = debounce((q: string) => {
   void (async () => {
     // Skip queries that were typed over meanwhile, before and after asking.
-    const isCurrent = () => searchKey(el.sidebarSearch.value.trim()) === q;
+    const isCurrent = () => searchKey(el.search.value.trim()) === q;
     if (!isCurrent()) return;
     try {
       const hits = await api.searchNotes(q);
@@ -838,46 +933,20 @@ function renderSearchResults(q: string): void {
 
   // Until the new ones come, the previous hits stay, so the list doesn't flicker.
   const hits = new Map(textHits.hits.map((hit) => [hit.path, hit]));
-  const rows = byName.map((f) => searchRow(f.path, hits.get(f.path)));
-  const named = new Set(byName.map((f) => f.path));
-  for (const hit of textHits.hits) {
-    if (!named.has(hit.path)) rows.push(searchRow(hit.path, hit));
-  }
-
-  if (rows.length === 0) {
-    const empty = document.createElement("div");
-    empty.className = "empty-hint";
-    empty.textContent = textHits.query === q ? "No matching notes." : "Searching…";
-    rows.push(empty);
-  }
-  el.searchResults.replaceChildren(...rows);
-  el.tree.hidden = true;
-  el.searchResults.hidden = false;
+  const info = new Map(notes.map((note) => [note.path, note]));
+  const now = Date.now();
+  const paths = new Set([...byName.map((f) => f.path), ...hits.keys()]);
+  const rows = Array.from(paths, (path) => {
+    const note = info.get(path) ?? { path, excerpt: "", modified: 0, tags: [] };
+    return listed(note, hits.get(path) ?? note.excerpt, now);
+  });
+  showNotes("Search", `search ${q}`, rows, textHits.query === q ? "No matching notes." : "Searching…");
 }
 
-function searchRow(path: string, hit: TextHit | undefined): HTMLElement {
-  const span = (className: string, text: string) => {
-    const part = document.createElement("span");
-    part.className = className;
-    part.textContent = text;
-    return part;
-  };
-  const row = document.createElement("div");
-  row.className = "search-item";
-  row.append(span("search-item-title", noteName(path)), span("search-item-path", path));
-  if (hit) {
-    const line = span("search-item-text", hit.before);
-    line.append(span("search-item-match", hit.matched), hit.after);
-    row.append(line);
-  }
-  row.addEventListener("click", () => void openResult(path, hit));
-  return row;
-}
-
-/** Open a search result, at the match if it is in the text. */
+/** Open a note from a list, at the match or link if there is one. */
 async function openResult(path: string, hit: TextHit | undefined): Promise<void> {
   if (getState().activePath !== path) await openNote(path);
-  if (!hit || getState().activePath !== path) return;
+  if (!hit?.matched || getState().activePath !== path) return;
   if (previewMode) {
     await previewShown;
     await preview.reveal(hit.matched);
@@ -896,7 +965,7 @@ async function openLink(path: string, place: string): Promise<void> {
 
 /** Open the first search result (Enter in the search box). */
 function openFirstResult(): void {
-  el.searchResults.querySelector<HTMLElement>(".search-item")?.click();
+  el.noteList.querySelector<HTMLElement>(".note-row")?.click();
 }
 
 let previewRequest = 0;
@@ -921,22 +990,31 @@ async function renderPreview(): Promise<void> {
     const rendered = await api.renderMarkdown(activePath, editor.getContent());
     // A slower, older render must not replace what's shown now: its checkboxes
     // would toggle tasks in a different note.
-    if (request === previewRequest) await preview.render(rendered, activePath);
+    if (request !== previewRequest || !previewMode) return;
+    showPane(); // not before, or the note would be empty for a moment
+    await preview.render(rendered, activePath);
   } catch (err) {
+    setPreviewMode(false);
     reportError("renderMarkdown", err);
   }
 }
 
-/** Switch between editing and reading (preview) — full-width, never split. */
-function setPreviewMode(enabled: boolean): void {
+/** Show the text to write in, or the one to read. */
+function showPane(): void {
+  el.noteBody.classList.toggle("mode-preview", previewMode);
+  el.noteBody.classList.toggle("mode-edit", !previewMode);
+}
+
+/** Switch between editing and reading (preview), never side by side. */
+function setPreviewMode(enabled: boolean, keepFocus = false): void {
   previewMode = enabled;
-  el.editorBody.classList.toggle("mode-preview", enabled);
-  el.editorBody.classList.toggle("mode-edit", !enabled);
-  el.btnPreview.classList.toggle("active", enabled);
-  el.btnPreview.innerHTML = iconSvg(enabled ? "edit" : "visibility");
-  el.btnPreview.title = enabled ? "Back to editing" : "Show preview";
-  if (enabled) void updatePreview();
-  else editor.focus();
+  el.btnPreview.setAttribute("aria-pressed", String(enabled));
+  if (enabled) {
+    void updatePreview();
+  } else {
+    showPane();
+    if (!keepFocus) editor.focus();
+  }
 }
 
 /** Switch to the other pane, at the same place in the note. */
@@ -945,124 +1023,16 @@ function togglePreview(): void {
   // Without scrolling, switching back and forth must not move anything.
   if (!pane.isAt(switchedAt)) switchedAt = pane.topLine();
   if (!previewMode) preview.startAt(switchedAt);
-  else if (!editor.isAt(switchedAt)) editor.showLine(switchedAt);
   setPreviewMode(!previewMode);
+  if (!previewMode && !editor.isAt(switchedAt)) editor.showLine(switchedAt);
 }
 
-// ---------------------------------------------------------------------------
-// Context panel (backlinks / tag results / all tags) + graph
-// ---------------------------------------------------------------------------
-
-function contextEmpty(text: string): void {
-  el.contextList.replaceChildren();
-  const hint = document.createElement("div");
-  hint.className = "context-empty";
-  hint.textContent = text;
-  el.contextList.appendChild(hint);
-}
-
-function renderNoteList(refs: NoteRef[]): void {
-  if (refs.length === 0) {
-    contextEmpty("Nothing here.");
-    return;
-  }
-  el.contextList.replaceChildren();
-  for (const ref of refs) {
-    const row = document.createElement("div");
-    row.className = "context-item";
-    const title = document.createElement("span");
-    title.className = "context-item-title";
-    title.textContent = ref.title;
-    const path = document.createElement("span");
-    path.className = "context-item-path";
-    path.textContent = ref.path;
-    row.append(title, path);
-    row.addEventListener("click", () => void openNote(ref.path));
-    el.contextList.appendChild(row);
-  }
-}
-
-async function showBacklinks(): Promise<void> {
-  contextMode = "backlinks";
-  currentTag = null;
-  el.contextTitle.textContent = "Backlinks";
-  el.btnTags.classList.remove("active");
-
-  const { activePath, vaultRoot } = getState();
-  if (!vaultRoot) {
-    contextEmpty("Open a vault.");
-    return;
-  }
-  if (!activePath) {
-    contextEmpty("No note open.");
-    return;
-  }
-  try {
-    const refs = await api.getBacklinks(activePath);
-    // Guard against a slower request landing after the user switched notes.
-    if (getState().activePath === activePath) renderNoteList(refs);
-  } catch (err) {
-    reportError("getBacklinks", err);
-  }
-}
-
-async function showTagResults(tag: string): Promise<void> {
-  contextMode = "tag";
-  currentTag = tag;
-  el.contextTitle.textContent = `#${tag}`;
-  el.btnTags.classList.remove("active");
-  try {
-    renderNoteList(await api.notesWithTag(tag));
-  } catch (err) {
-    reportError("notesWithTag", err);
-  }
-}
-
-async function showAllTags(): Promise<void> {
-  contextMode = "tags";
-  currentTag = null;
-  el.contextTitle.textContent = "Tags";
-  el.btnTags.classList.add("active");
-  try {
-    const tags = await api.getTags();
-    if (tags.length === 0) {
-      contextEmpty("No tags yet.");
-      return;
-    }
-    el.contextList.replaceChildren();
-    const cloud = document.createElement("div");
-    cloud.className = "tag-cloud";
-    for (const t of tags) {
-      const chip = document.createElement("span");
-      chip.className = "tag-chip";
-      chip.textContent = `#${t.tag}`;
-      const count = document.createElement("span");
-      count.className = "tag-count";
-      count.textContent = String(t.count);
-      chip.appendChild(count);
-      chip.addEventListener("click", () => void showTagResults(t.tag));
-      cloud.appendChild(chip);
-    }
-    el.contextList.appendChild(cloud);
-  } catch (err) {
-    reportError("getTags", err);
-  }
-}
-
-/** Re-render whichever context view is currently active. */
-async function refreshContext(): Promise<void> {
-  if (contextMode === "tag" && currentTag) await showTagResults(currentTag);
-  else if (contextMode === "tags") await showAllTags();
-  else await showBacklinks();
-}
-
-/** Rebuild the index after edits settle, then refresh the context view. */
+/** Rebuild the index after edits settle, then refresh what depends on it. */
 const scheduleIndexRefresh = debounce(() => {
   void (async () => {
     try {
       await api.refreshIndex();
-      await refreshContext();
-      await refreshTagCache();
+      await loadNotes();
       await refreshGitStatus(); // saved edits change the working tree
     } catch (err) {
       reportError("refreshIndex", err);
@@ -1127,30 +1097,25 @@ async function toggleTask(index: number): Promise<void> {
 function applyVault(info: VaultInfo): void {
   closeActiveNote();
   setState({ vaultRoot: info.root, tree: info.tree });
-  selectedDir = ""; // reset folder context to root
   recentNotes = [];
-  selectedEntry = null;
-  el.vaultName.textContent = info.root.split(/[\\/]/).pop() || info.root;
+  trail.clear();
+  notes = [];
+  tags = [];
+  view = { kind: "all" };
+  showAllTags = false;
+  el.vaultName.textContent = baseName(info.root);
   el.vaultName.title = info.root;
-  for (const b of [
-    el.btnNew,
-    el.btnNewFolder,
-    el.btnGraph,
-    el.btnExport,
-    el.btnCompile,
-    el.btnRename,
-    el.btnDelete,
-  ]) {
-    b.disabled = false;
-  }
-  el.sidebarSearch.disabled = false;
-  el.sidebarSearch.value = "";
+  el.layout.classList.remove("no-vault");
+  el.search.value = "";
   runSearch("");
   setSaveStatus(takeCopyNotice() ?? "");
-  refreshTreeView();
-  void showBacklinks();
-  void refreshTagCache(); // seed editor #-autocomplete
-  void refreshGitStatus(); // show the vault's Git panel
+  void loadNotes();
+  void refreshGitStatus(); // show the vault's Git line
+}
+
+/** Last part of a path on this computer. */
+function baseName(path: string): string {
+  return path.split(/[\\/]/).pop() || path;
 }
 
 /** Open the native folder picker and load the chosen vault. */
@@ -1170,47 +1135,72 @@ async function openVault(): Promise<void> {
   }
 }
 
+/** Leave this vault for one at a known path. */
+async function switchVault(path: string): Promise<void> {
+  if (!(await leaveNote())) return;
+  try {
+    // As in openVault: no save of the old note may land in the new vault.
+    await session.exclusive(() => openVaultByPath(path));
+  } catch (err) {
+    reportError("switchVault", err);
+  }
+}
+
 /** Open a vault at a known path (auto-reopen / recent vault). */
 async function openVaultByPath(path: string): Promise<void> {
   applyVault(await api.openVault(path));
 }
 
-/** Render the empty (no-vault) state with a clickable list of recent vaults. */
-async function renderEmptyState(): Promise<void> {
-  let recent: string[] = [];
+async function recentVaults(): Promise<string[]> {
   try {
-    recent = await api.getRecentVaults();
+    return await api.getRecentVaults();
   } catch {
-    /* no config yet — show the plain hint */
+    return []; // no config yet
   }
+}
 
-  el.tree.replaceChildren();
-  const hint = document.createElement("div");
-  hint.className = "empty-hint";
-  hint.textContent = recent.length
-    ? "Open a vault, or pick a recent one:"
-    : "Open a vault to begin.";
-  el.tree.appendChild(hint);
+/** Fill the place of the note while none is open. */
+async function renderWelcome(): Promise<void> {
+  const hasVault = getState().vaultRoot !== null;
+  const vaults = hasVault ? [] : await recentVaults();
+  if (getState().activePath || hasVault !== (getState().vaultRoot !== null)) return;
 
-  if (recent.length === 0) return;
-  const list = document.createElement("div");
-  list.className = "recent-list";
-  for (const path of recent) {
-    const item = document.createElement("div");
-    item.className = "recent-item";
-    const name = document.createElement("span");
-    name.className = "recent-name";
-    name.textContent = path.split(/[\\/]/).pop() || path;
-    const full = document.createElement("span");
-    full.className = "recent-path";
-    full.textContent = path;
-    item.append(name, full);
-    item.addEventListener("click", () => {
-      void openVaultByPath(path).catch((err) => reportError("openRecent", err));
-    });
-    list.appendChild(item);
+  const add = (tag: string, className: string, text: string, onClick?: () => void) => {
+    const part = document.createElement(tag);
+    part.className = className;
+    part.textContent = text;
+    if (onClick) part.addEventListener("click", onClick);
+    return part;
+  };
+  const row = (name: string, details: string, onClick: () => void) => {
+    const button = add("button", "welcome-row", "", onClick);
+    button.append(add("strong", "", name), add("span", "", details));
+    return button;
+  };
+  const parts: HTMLElement[] = [];
+  if (hasVault) {
+    parts.push(
+      add("h1", "", notes.length > 0 ? "No note is open" : "Your first note"),
+      add("button", "modal-btn primary", `New note  ${keys("N")}`, () => void newNote()),
+    );
+    const now = Date.now();
+    for (const note of notesIn(notes, { kind: "all" }, now).slice(0, 5)) {
+      const details = dateLabel(note.modified, now);
+      parts.push(row(noteName(note.path), details, () => void openNote(note.path)));
+    }
+  } else {
+    parts.push(
+      add("h1", "", "Welcome to CreWrite"),
+      add("p", "", "Open a folder and write in it. Your notes are ordinary Markdown files, and they stay on this computer."),
+      add("button", "modal-btn primary", "Open a folder…", () => void openVault()),
+    );
+    for (const path of vaults) {
+      const open = () => void openVaultByPath(path).catch((err) => reportError("openRecent", err));
+      parts.push(row(baseName(path), path, open));
+    }
+    parts.push(row("Settings", keys(","), () => void openSettings()));
   }
-  el.tree.appendChild(list);
+  el.welcome.replaceChildren(...parts);
 }
 
 /** On launch: load settings, then auto-reopen the last vault or show recents. */
@@ -1234,17 +1224,25 @@ async function init(): Promise<void> {
       reportError("autoReopen", err); // vault gone/moved — fall back to recents
     }
   }
-  await renderEmptyState();
+  await renderWelcome();
 }
 
 /** Clear the editor pane (no note open). Unsaved edits are dropped. */
 function closeActiveNote(): void {
   session.close();
-  el.noteTitle.textContent = "—";
+  showNote(false);
   setInlineTitle(null);
   editor.clear();
   refreshEditorStats();
   preview.setEmpty();
+  mentions.show([]);
+  void renderWelcome();
+}
+
+/** Show the note, or what is there while none is open. */
+function showNote(isOpen: boolean): void {
+  el.note.hidden = el.btnPreview.hidden = el.btnMore.hidden = !isOpen;
+  el.welcome.hidden = isOpen;
 }
 
 /**
@@ -1268,8 +1266,16 @@ async function leaveNote(): Promise<boolean> {
 
 let openRequest = 0;
 
-/** Open a note. `isNew`: it was just created, so it is there to be written in. */
-async function openNote(path: string, isNew = false): Promise<void> {
+interface OpenOptions {
+  /** It was just created, so it is there to be written in. */
+  isNew?: boolean;
+  /** Going back or forward leads to it. */
+  steps?: -1 | 1;
+  /** Don't put the cursor in the text. */
+  keepFocus?: boolean;
+}
+
+async function openNote(path: string, { isNew, steps, keepFocus }: OpenOptions = {}): Promise<void> {
   const request = ++openRequest;
   try {
     let content: string;
@@ -1282,27 +1288,37 @@ async function openNote(path: string, isNew = false): Promise<void> {
     const isFirst = getState().activePath === null;
     session.open(path, content);
     recentNotes = [path, ...recentNotes.filter((recent) => recent !== path)];
-    // New notes/folders default to the open note's folder; the note becomes
-    // the delete target.
-    const slash = path.lastIndexOf("/");
-    selectedDir = slash >= 0 ? path.slice(0, slash) : "";
-    selectedEntry = { path, isDir: false };
-    el.noteTitle.textContent = path;
+    if (steps) trail.go(steps);
+    else trail.visit(path);
+    showNote(true);
     setInlineTitle(path);
     setSaveStatus(takeCopyNotice() ?? "Saved");
     editor.setContent(content);
+    el.noteScroll.scrollTop = 0; // not where the last note was
     preview.startAt(0);
     switchedAt = 0;
     refreshEditorStats();
     // The first note opens in the configured view (focuses the editor, or renders
     // the preview). After that the view stays as it is, so following links while
     // reading doesn't switch to editing.
-    setPreviewMode(!isNew && (isFirst ? settings.defaultView === "preview" : previewMode));
-    refreshTreeView();
-    void showBacklinks();
+    setPreviewMode(!isNew && (isFirst ? settings.defaultView === "preview" : previewMode), keepFocus);
+    renderLists();
+    mentions.show([]); // not those of the last note
+    await loadMentions();
   } catch (err) {
     reportError("openNote", err);
   }
+}
+
+/** Go back or forward through the notes that were opened. */
+function goThroughHistory(steps: -1 | 1): void {
+  const path = trail.peek(steps);
+  if (path !== undefined) void openNote(path, { steps });
+}
+
+function updateHistoryButtons(): void {
+  el.btnBack.disabled = trail.peek(-1) === undefined;
+  el.btnForward.disabled = trail.peek(1) === undefined;
 }
 
 // Set when a conflict copy was written, until the user has been told.
@@ -1327,7 +1343,7 @@ async function writeConflictCopy(path: string, content: string): Promise<void> {
   await api.writeNote(copy, content, "");
   copyWritten = true;
   setState({ tree });
-  refreshTreeView();
+  await loadNotes();
 }
 
 /** Bring the open note in line with its file after an outside change. */
@@ -1338,47 +1354,77 @@ async function syncActiveNote(): Promise<void> {
   } else if (result === "removed") {
     closeActiveNote();
     setSaveStatus("File deleted on disk");
-    refreshTreeView();
+    renderLists();
   }
 }
 
-/** Join the active directory with a relative name ("" dir → just the name). */
-function inSelectedDir(name: string): string {
-  return selectedDir ? `${selectedDir}/${name}` : name;
+/** The folder that new notes and folders go to: the one that is shown. */
+function currentDir(): string {
+  return view.kind === "folder" ? view.path : "";
 }
+
+/** The folder that new notes go to. */
+function newNoteDir(): string {
+  return settings.newNoteLocation === "root" ? "" : currentDir();
+}
+
+const inDir = (dir: string, name: string) => (dir ? `${dir}/${name}` : name);
 
 /** Create an empty note called `input` (it can also be a path) and open it. */
 async function createNamed(input: string): Promise<void> {
   const named = /\.(md|markdown)$/i.test(input) ? input : `${input}.md`;
-  await createNote(settings.newNoteLocation === "root" ? named : inSelectedDir(named));
+  await createNote(inDir(newNoteDir(), named));
 }
 
-async function createNote(path: string): Promise<void> {
+/** Create an empty note and open it. False if that failed. */
+async function createNote(path: string): Promise<boolean> {
   try {
-    const tree = await api.createNote(path);
-    expandTo(path);
-    setState({ tree });
-    refreshTreeView();
-    await openNote(path, true);
+    setState({ tree: await api.createNote(path) });
+    showWhereItIs(path);
+    await loadNotes();
+    await openNote(path, { isNew: true });
+    return true;
   } catch (err) {
     reportError("createNote", err);
+    return false;
   }
 }
 
-async function newNote(): Promise<void> {
-  const { vaultRoot } = getState();
-  if (!vaultRoot) return;
-  const input = await promptText({
-    title: selectedDir ? `New note in ${selectedDir}/` : "New note",
-    value: "untitled.md",
-    placeholder: "idea.md",
-  });
-  if (input) await createNamed(input);
+/** Make sure that a new note is in the list. */
+function showWhereItIs(path: string): void {
+  const dir = parentDir(path);
+  expandTo(path);
+  el.search.value = "";
+  const isListed = view.kind === "all" || view.kind === "today" || (view.kind === "folder" && path.startsWith(`${view.path}/`));
+  if (!isListed) view = dir ? { kind: "folder", path: dir } : { kind: "all" };
+}
+
+/** Create a note in `dir`, with the name ready to be typed. */
+async function newNote(dir = newNoteDir()): Promise<void> {
+  await session.idle(); // a rename from the title may be about to free a name
+  const { tree } = getState();
+  if (!tree) return;
+  const files: { path: string; name: string }[] = [];
+  flattenFiles(tree, files);
+  if (await createNote(newNotePath(dir, files.map(({ path }) => path)))) editTitle();
+}
+
+/** Put the cursor in the name of the open note, to type another. */
+function editTitle(): void {
+  el.noteScroll.scrollTop = 0;
+  el.inlineTitle.focus();
+  el.inlineTitle.select();
 }
 
 // The notes opened since the vault was, the last one first.
 let recentNotes: string[] = [];
 let closeQuickOpen: (() => void) | null = null;
+
+/** Whether something is open over the window. */
+function isDialogOpen(): boolean {
+  const overlays = document.querySelectorAll<HTMLElement>(".modal-overlay, .settings-overlay, .graph-overlay");
+  return Array.from(overlays).some((overlay) => !overlay.hidden);
+}
 
 /** Open a note by typing a few letters of its name (⌘O). Again closes it. */
 function toggleQuickOpen(): void {
@@ -1387,17 +1433,16 @@ function toggleQuickOpen(): void {
     return;
   }
   const { tree, activePath } = getState();
-  const overlays = document.querySelectorAll<HTMLElement>(".modal-overlay, .settings-overlay, .graph-overlay");
-  if (!tree || Array.from(overlays).some((overlay) => !overlay.hidden)) return;
+  if (!tree || isDialogOpen()) return;
 
-  const notes: { path: string; name: string }[] = [];
-  flattenFiles(tree, notes);
+  const files: { path: string; name: string }[] = [];
+  flattenFiles(tree, files);
   const backToNote = () => {
     closeQuickOpen = null;
     if (!previewMode && activePath) editor.focus();
   };
   closeQuickOpen = quickOpen({
-    notes,
+    notes: files,
     recent: recentNotes.filter((path) => path !== activePath),
     onOpen: (path) => {
       backToNote();
@@ -1411,21 +1456,20 @@ function toggleQuickOpen(): void {
   });
 }
 
-async function newFolder(): Promise<void> {
-  const { vaultRoot } = getState();
-  if (!vaultRoot) return;
+/** Create a folder in `dir` and show it. */
+async function newFolder(dir = ""): Promise<void> {
+  if (!getState().vaultRoot) return;
   const input = await promptText({
-    title: selectedDir ? `New folder in ${selectedDir}/` : "New folder",
-    placeholder: "ideas",
+    title: dir ? `New folder in ${dir}` : "New folder",
+    placeholder: "Name",
+    confirmLabel: "Create",
   });
   if (!input) return;
-  const path = inSelectedDir(input);
+  const path = inDir(dir, input);
   try {
-    const tree = await api.createFolder(path);
-    expandTo(path); // open ancestor folders…
-    expandFolder(path); // …and the new folder itself
-    setState({ tree });
-    refreshTreeView();
+    setState({ tree: await api.createFolder(path) });
+    expandTo(path);
+    showView({ kind: "folder", path });
   } catch (err) {
     reportError("newFolder", err);
   }
@@ -1447,14 +1491,10 @@ async function compileTo(dir: string, output: string): Promise<FileNode | null> 
   return ok ? api.compileFolder(dir, output, true) : null;
 }
 
-/** Compile the selected folder's notes into a single file (prompts for name). */
-async function compileFolder(): Promise<void> {
-  const { vaultRoot } = getState();
-  if (!vaultRoot) return;
-
+/** Compile the notes in `dir` ("" = all) into a single one (prompts for its name). */
+async function compileFolder(dir: string): Promise<void> {
   // Default the output to a file *outside* the folder (in its parent), named
-  // after the folder. "" (root selected) compiles the whole vault.
-  const dir = selectedDir;
+  // after the folder.
   const folderName = dir ? dir.split("/").pop()! : "vault";
   const parent = parentDir(dir);
   const defaultOutput = parent ? `${parent}/${folderName}.md` : `${folderName}.md`;
@@ -1472,24 +1512,23 @@ async function compileFolder(): Promise<void> {
     await session.save(); // the files are read from disk, so include the latest edits
     const tree = await compileTo(dir, output);
     if (!tree) return;
-    expandTo(output);
     setState({ tree });
-    refreshTreeView();
+    showWhereItIs(output);
+    await loadNotes();
     await openNote(output); // show the result
   } catch (err) {
     reportError("compileFolder", err);
   }
 }
 
-/** Rename the selected note/folder via a popup (kept in its current folder). */
-async function renameSelected(): Promise<void> {
-  await session.idle(); // a rename from the title field may be about to change it
-  const entry = selectedEntry;
-  if (!entry) {
-    setSaveStatus("Select a note or folder to rename");
-    return;
-  }
+/** A note or folder that something is done with. */
+interface Entry {
+  path: string;
+  isDir: boolean;
+}
 
+/** Rename a note or folder via a popup (kept in its current folder). */
+async function renameEntry(entry: Entry): Promise<void> {
   // Preserve a note's extension; folders have none.
   const ext = entry.isDir ? "" : (entry.path.match(/\.(md|markdown)$/i)?.[0] ?? "");
   const currentName = entry.isDir
@@ -1515,22 +1554,14 @@ async function renameSelected(): Promise<void> {
   if (dest === from) return;
 
   try {
-    expandTo(dest);
-    if (entry.isDir) expandFolder(dest);
     await renameOnDisk(from, dest);
   } catch (err) {
-    reportError("renameSelected", err);
+    reportError("renameEntry", err);
   }
 }
 
-/** Move the selected note/folder to the Trash (after confirmation). */
-async function deleteSelected(): Promise<void> {
-  await session.idle(); // a rename from the title field may be about to change it
-  const entry = selectedEntry;
-  if (!entry) {
-    setSaveStatus("Select a note or folder to delete");
-    return;
-  }
+/** Move a note or folder to the Trash (after confirmation). */
+async function deleteEntry(entry: Entry): Promise<void> {
   const what = entry.isDir
     ? `folder "${entry.path}" and everything inside it`
     : `"${entry.path}"`;
@@ -1555,19 +1586,100 @@ async function deleteSelected(): Promise<void> {
       }
       return updated;
     });
-    // Reset the folder context if it pointed into the deleted path.
-    if (selectedDir === entry.path || selectedDir.startsWith(`${entry.path}/`)) {
-      selectedDir = "";
+    if (view.kind === "folder" && (view.path === entry.path || view.path.startsWith(`${entry.path}/`))) {
+      const parent = parentDir(entry.path);
+      view = parent ? { kind: "folder", path: parent } : { kind: "all" };
     }
-    selectedEntry = null;
-
     setState({ tree });
-    refreshTreeView();
-    await refreshContext();
+    await loadNotes();
     setSaveStatus("Moved to Trash");
   } catch (err) {
-    reportError("deleteSelected", err);
+    reportError("deleteEntry", err);
   }
+}
+
+/** Choose a folder to move a note or folder to. */
+function chooseWhereTo(entry: Entry): void {
+  const { tree } = getState();
+  if (!tree || isDialogOpen()) return;
+  const folders = [{ path: "", name: tree.name }];
+  const add = (node: FileNode) => {
+    for (const child of node.children) {
+      if (!child.isDir || child.path === entry.path) continue;
+      folders.push({ path: child.path, name: child.name });
+      add(child);
+    }
+  };
+  add(tree);
+  quickOpen({
+    notes: folders.filter(({ path }) => path !== parentDir(entry.path)),
+    recent: [],
+    placeholder: `Move “${entry.isDir ? entry.path : noteName(entry.path)}” to…`,
+    onOpen: (dir) => void moveEntry(entry.path, dir),
+    onCancel: () => {},
+  });
+}
+
+function openExport(ctx: ExportContext): void {
+  exportPanel.open(ctx, {
+    format: settings.exportFormat,
+    combine: settings.exportCombine,
+    stripFrontmatter: settings.exportStripFrontmatter,
+  });
+}
+
+/** What can be done with a note. */
+function noteActions(path: string): MenuItem[] {
+  const entry = { path, isDir: false };
+  const isOpen = path === getState().activePath;
+  return [
+    { label: "Rename", run: () => (isOpen ? editTitle() : void renameEntry(entry)) },
+    { label: "Move to a folder…", run: () => chooseWhereTo(entry) },
+    {
+      label: "Export to PDF or Word…",
+      run: () => openExport({ activePath: path, selectedDir: parentDir(path) }),
+    },
+    "line",
+    { label: "Delete", danger: true, run: () => void deleteEntry(entry) },
+  ];
+}
+
+/** What can be done with a folder. */
+function folderActions(path: string): MenuItem[] {
+  const entry = { path, isDir: true };
+  return [
+    { label: "New note here", run: () => void newNote(path) },
+    { label: "New folder here…", run: () => void newFolder(path) },
+    "line",
+    { label: "Rename…", run: () => void renameEntry(entry) },
+    { label: "Move to a folder…", run: () => chooseWhereTo(entry) },
+    {
+      label: "Export to PDF or Word…",
+      run: () => openExport({ activePath: null, selectedDir: path }),
+    },
+    { label: "Join into one note…", run: () => void compileFolder(path) },
+    "line",
+    { label: "Delete", danger: true, run: () => void deleteEntry(entry) },
+  ];
+}
+
+/** What can be done with the vault, and the others that can be opened. */
+async function openVaultMenu(): Promise<void> {
+  const { vaultRoot } = getState();
+  const others = (await recentVaults()).filter((path) => path !== vaultRoot);
+  openMenu(el.btnVault, [
+    ...others.map((path) => ({
+      label: baseName(path),
+      run: () => void switchVault(path),
+    })),
+    { label: "Open another folder…", run: () => void openVault() },
+    "line",
+    {
+      label: "Export all notes…",
+      run: () => openExport({ activePath: null, selectedDir: "" }),
+    },
+    { label: "Join all into one note…", run: () => void compileFolder("") },
+  ]);
 }
 
 /** Move a note/folder into `toDir` ("" = vault root) via drag & drop. */
@@ -1585,7 +1697,6 @@ async function moveEntry(fromPath: string, toDir: string): Promise<void> {
     return;
   }
   try {
-    expandTo(dest);
     await renameOnDisk(fromPath, dest);
   } catch (err) {
     reportError("moveEntry", err);
@@ -1612,7 +1723,7 @@ const scheduleTreeRefresh = debounce(() => {
   void (async () => {
     try {
       setState({ tree: await api.readVaultTree() });
-      refreshTreeView();
+      renderLists();
     } catch (err) {
       reportError("watcher.refreshTree", err);
     }
@@ -1624,11 +1735,24 @@ const scheduleTreeRefresh = debounce(() => {
 // Wire up
 // ---------------------------------------------------------------------------
 
-el.btnOpen.addEventListener("click", () => void openVault());
+el.btnVault.addEventListener("click", () => void openVaultMenu());
 el.btnNew.addEventListener("click", () => void newNote());
 el.btnNewFolder.addEventListener("click", () => void newFolder());
 el.btnGraph.addEventListener("click", () => void openGraph());
 el.btnSettings.addEventListener("click", () => void openSettings());
+el.btnLists.addEventListener("click", () => showLists(el.layout.classList.contains("lists-hidden")));
+el.btnBack.addEventListener("click", () => goThroughHistory(-1));
+el.btnForward.addEventListener("click", () => goThroughHistory(1));
+el.btnMore.addEventListener("click", () => {
+  const { activePath } = getState();
+  if (activePath) openMenu(el.btnMore, noteActions(activePath));
+});
+makeDropTarget(el.foldersScroll, "", (from) => void moveEntry(from, ""));
+
+/** Show or hide the folders and the list of notes. */
+function showLists(visible: boolean): void {
+  el.layout.classList.toggle("lists-hidden", !visible);
+}
 
 /** Gather version/config/vault info for the About tab, then open the panel. */
 async function openSettings(): Promise<void> {
@@ -1640,48 +1764,43 @@ async function openSettings(): Promise<void> {
   }
   settingsPanel.open(settings, { ...info, vaultPath: getState().vaultRoot ?? null });
 }
-el.btnExport.addEventListener("click", () =>
-  exportPanel.open(
-    { activePath: getState().activePath, selectedDir },
-    {
-      format: settings.exportFormat,
-      combine: settings.exportCombine,
-      stripFrontmatter: settings.exportStripFrontmatter,
-    },
-  ),
-);
-el.btnCompile.addEventListener("click", () => void compileFolder());
-el.btnRename.addEventListener("click", () => void renameSelected());
-el.btnDelete.addEventListener("click", () => void deleteSelected());
 
-// Sidebar search.
-el.sidebarSearch.addEventListener("input", () => runSearch(el.sidebarSearch.value));
-el.sidebarSearch.addEventListener("keydown", (e) => {
+el.search.addEventListener("input", () => {
+  renderLists(); // nothing is chosen in the first column while searching
+});
+el.search.addEventListener("keydown", (e) => {
   if (e.key === "Enter") {
     e.preventDefault();
     openFirstResult();
   } else if (e.key === "Escape") {
     e.preventDefault();
-    el.sidebarSearch.value = "";
+    el.search.value = "";
     runSearch("");
-    el.sidebarSearch.blur();
+    el.search.blur();
   }
 });
 
-// Inline title: Enter commits (rename), Escape reverts, blur commits.
+// The title: Enter renames and goes on to the text, Escape reverts, blur renames.
+el.inlineTitle.addEventListener("input", fitTitle);
 el.inlineTitle.addEventListener("keydown", (e) => {
-  if (e.key === "Enter") {
-    e.preventDefault();
-    el.inlineTitle.blur();
-  } else if (e.key === "Escape") {
-    e.preventDefault();
-    const { activePath } = getState();
-    el.inlineTitle.value = activePath ? noteName(activePath) : "";
-    el.inlineTitle.blur();
-  }
+  if (e.isComposing || (e.key !== "Enter" && e.key !== "Escape")) return;
+  e.preventDefault();
+  if (e.key === "Escape") setInlineTitle(getState().activePath);
+  el.inlineTitle.blur();
+  if (!previewMode) editor.focus();
 });
 el.inlineTitle.addEventListener("blur", () => void renameActiveNote(el.inlineTitle.value));
+new ResizeObserver(fitTitle).observe(el.noteScroll);
 el.btnPreview.addEventListener("click", togglePreview);
+
+// Below a short text there is still room to click and write.
+el.note.addEventListener("mousedown", (e) => {
+  const isEmptyPlace = e.target === el.note || e.target === el.noteBody;
+  const isBelow = e.clientY > el.editorMount.getBoundingClientRect().bottom;
+  if (!isEmptyPlace || !isBelow || previewMode) return;
+  e.preventDefault();
+  editor.focusEnd();
+});
 
 // Changed-on-disk bar.
 el.conflictMine.addEventListener("click", () => void session.keepMine());
@@ -1691,11 +1810,6 @@ el.conflictDisk.addEventListener("click", () => {
 el.conflictBoth.addEventListener("click", () => {
   void session.useDisk(true).then((ok) => ok && setSaveStatus(takeCopyNotice() ?? "Loaded from disk"));
 });
-el.btnTags.addEventListener("click", () => {
-  if (contextMode === "tags") void showBacklinks();
-  else void showAllTags();
-});
-
 // (The editor reports keystrokes via its onInput callback → markEditing.)
 
 void api.onVaultChanged((event) => void handleVaultChanged(event));
@@ -1710,17 +1824,53 @@ document.addEventListener("visibilitychange", () => {
 });
 window.addEventListener("beforeunload", () => void session.save());
 
-const isMac = /Mac/.test(navigator.platform);
+/** What a key does together with ⌘ (or Ctrl). */
+function shortcut(e: KeyboardEvent): (() => void) | undefined {
+  // With Alt, the key gives another character, so go by its place on the keyboard.
+  if (e.altKey) {
+    if (e.shiftKey) return undefined;
+    return {
+      KeyS: () => showLists(el.layout.classList.contains("lists-hidden")),
+      ArrowLeft: () => goThroughHistory(-1),
+      ArrowRight: () => goThroughHistory(1),
+    }[e.code];
+  }
+  const key = e.key.toLowerCase();
+  if (e.shiftKey) {
+    if (key !== "f") return undefined;
+    return () => {
+      showLists(true);
+      el.search.focus();
+      el.search.select();
+    };
+  }
+  return {
+    n: () => void newNote(),
+    e: () => getState().activePath && togglePreview(),
+    ",": () => void openSettings(),
+  }[key];
+}
+
 document.addEventListener(
   "keydown",
   (e) => {
     const isMod = isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
-    if (!isMod || e.altKey || e.shiftKey || e.key.toLowerCase() !== "o") return;
+    if (!isMod) return;
+    // This one closes its own box too.
+    const isQuickOpen = e.key.toLowerCase() === "o" && !e.altKey && !e.shiftKey;
+    const run = isQuickOpen ? toggleQuickOpen : shortcut(e);
+    if (!run) return;
     e.preventDefault();
-    if (!e.repeat) toggleQuickOpen();
+    // What was typed as a title counts, though the cursor is still in it.
+    if (document.activeElement === el.inlineTitle) el.inlineTitle.blur();
+    const isUsable = getState().vaultRoot !== null || e.key === ",";
+    if (!e.repeat && (isQuickOpen || (isUsable && !isDialogOpen()))) run();
   },
   true, // before the editor, which may have its own use for it
 );
+
+// "Today" can be over since the lists were drawn.
+window.addEventListener("focus", renderLists);
 
 // A file dropped where nothing takes it would open in place of the app.
 for (const type of ["dragover", "drop"] as const) {

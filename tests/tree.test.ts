@@ -1,13 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { newElement } from "./fakeDom.ts";
+import { byText, newElement } from "./fakeDom.ts";
 import { changesTree, movedPath } from "../src/paths.ts";
 import type { FileNode } from "../src/types.ts";
-
-// Loaded here, not above: all of a file's static imports are resolved before any
-// of them runs, which would be before fakeDom can deal with the icons.
-const { renderTree } = await import("../src/ui/tree.ts");
+import { expandTo, makeDropTarget, renderFolders } from "../src/ui/tree.ts";
 
 const node = (path: string, children?: FileNode[]): FileNode => ({
   name: path.split("/").pop()!,
@@ -15,25 +12,46 @@ const node = (path: string, children?: FileNode[]): FileNode => ({
   isDir: children !== undefined,
   children: children ?? [],
 });
-const tree = node("", [node("Škola", [node("Škola/Vježba.md")]), node("A.md")]);
+const tree = node("", [
+  node("Škola", [node("Škola/Razred", [node("Škola/Razred/1A", [])]), node("Škola/Vježba.md")]),
+  node("A.md"),
+]);
 
-test("a click on the empty area runs once, however often the tree was drawn", () => {
+test("shows folders, and those within when they are opened", () => {
   const container = newElement();
-  let clicks = 0;
+  const names = () => container.children.map((row) => row.children[0].textContent);
+  const selected: string[] = [];
   const draw = () =>
-    renderTree(container as unknown as HTMLElement, tree, { selectedPath: null }, {
-      onOpenFile() {},
-      onSelectDir() {
-        clicks++;
-        draw(); // like the app: selecting redraws
+    renderFolders(container as unknown as HTMLElement, tree, { selected: null, counts: new Map([["Škola", 1]]) }, {
+      onSelect(path) {
+        selected.push(path);
+        draw(); // like the app
       },
       onMove() {},
+      onMenu() {},
     });
-  for (let i = 0; i < 5; i++) draw();
+  draw();
+  assert.deepEqual(names(), ["Škola"]);
+  assert.equal(container.children[0].children[1].textContent, "1");
+  byText("Škola", container)!.click();
+  assert.deepEqual([names(), selected], [["Škola", "Razred"], ["Škola"]]);
+  // The arrow closes them again, without choosing the folder.
+  container.children[0].children[2].click();
+  assert.deepEqual([names(), selected], [["Škola"], ["Škola"]]);
+  expandTo("Škola/Razred/1A/Nova.md");
+  draw();
+  assert.deepEqual(names(), ["Škola", "Razred", "1A"]);
+});
 
-  container.click();
-  container.click();
-  assert.equal(clicks, 2);
+test("a drop moves once, however often the lists were drawn", () => {
+  const target = newElement();
+  const moves: string[] = [];
+  for (let i = 0; i < 5; i++) {
+    makeDropTarget(target as unknown as HTMLElement, "Škola", (from, toDir) => moves.push(`${from} > ${toDir}`));
+  }
+  const event = { preventDefault() {}, stopPropagation() {}, dataTransfer: { getData: () => "A.md" } };
+  (target as unknown as HTMLElement).ondrop!(event as unknown as DragEvent);
+  assert.deepEqual(moves, ["A.md > Škola"]);
 });
 
 test("a path follows its entry when that is renamed or moved", () => {

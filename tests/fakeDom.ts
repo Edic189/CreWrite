@@ -1,14 +1,6 @@
 // Just enough DOM for the dialogs and the file tree: elements, focus and events
 // that bubble. Import it before the module under test.
 
-import { registerHooks } from "node:module";
-
-// Vite turns icon files into strings; Node needs to be told how.
-registerHooks({
-  load: (url, context, next) =>
-    url.includes(".svg") ? { format: "module", source: "export default ''", shortCircuit: true } : next(url, context),
-});
-
 class FakeElement {
   parent: FakeElement | null = null;
   children: FakeElement[] = [];
@@ -16,6 +8,9 @@ class FakeElement {
   textContent = "";
   innerHTML = "";
   value = "";
+  hidden = false;
+  style: Record<string, string> = {};
+  attributes = new Map<string, string>();
   classList = { add() {}, remove() {}, toggle() {} };
   onclick: ((e: unknown) => void) | null = null;
   private listeners = new Map<string, Set<(e: unknown) => void>>();
@@ -45,7 +40,20 @@ class FakeElement {
     fakeDocument.activeElement = this;
   }
   select() {}
+  setAttribute(name: string, value: string) {
+    this.attributes.set(name, value);
+  }
+  contains(other: FakeElement | null) {
+    for (let at = other; at; at = at.parent) if (at === this) return true;
+    return false;
+  }
+  getBoundingClientRect() {
+    return { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
+  }
   scrollIntoView() {}
+  querySelector(): FakeElement | null {
+    return null;
+  }
   click() {
     this.fire("click");
   }
@@ -83,4 +91,7 @@ export function byText(text: string, from: FakeElement = fakeDocument.body): Fak
 export const press = (key: string) => fakeDocument.fire("keydown", { key });
 export const newElement = () => new FakeElement();
 
-Object.assign(globalThis, { document: fakeDocument });
+Object.assign(globalThis, {
+  document: fakeDocument,
+  window: Object.assign(new FakeElement(), { innerWidth: 1000, innerHeight: 800 }),
+});

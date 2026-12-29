@@ -1,9 +1,9 @@
-// Git panel: a compact versioning strip in the sidebar (just above the settings
-// gear). Before a repo exists it shows a single "Initialize Git" button; once
-// it does, it shows the change counts (+added / −removed / files) and two
-// buttons — Commit and Discard. Pure DOM, matching the app's style.
+// Git in the first column: one line with how much has changed. A click on it opens a
+// menu with what can be done.
 
 import type { GitStatus } from "../types";
+import { iconSvg } from "./icons.ts";
+import { type MenuItem, openMenu } from "./menu.ts";
 
 export interface GitCallbacks {
   /** Create a Git repo in the vault. */
@@ -14,83 +14,46 @@ export interface GitCallbacks {
   onDiscard: () => void;
 }
 
-export class GitPanel {
-  private root: HTMLElement;
+export class GitLine {
+  private status: GitStatus | null = null;
 
-  constructor(mount: HTMLElement, private cb: GitCallbacks) {
-    this.root = document.createElement("section");
-    this.root.className = "git-panel";
-    this.root.hidden = true; // shown once a vault is open
-    mount.appendChild(this.root);
+  constructor(private button: HTMLButtonElement, private cb: GitCallbacks) {
+    button.addEventListener("click", () => openMenu(button, this.items()));
+    this.render(null);
   }
 
-  /** Render the panel for `status`; `null` hides it (no vault open). */
+  /** Show `status`; `null` hides the line (no vault open, or Git turned off). */
   render(status: GitStatus | null): void {
-    this.root.replaceChildren();
-    if (!status) {
-      this.root.hidden = true;
-      return;
-    }
-    this.root.hidden = false;
-
-    const label = document.createElement("div");
-    label.className = "git-label";
-    label.textContent = "Git";
-    this.root.appendChild(label);
-
-    if (!status.isRepo) {
-      this.root.appendChild(
-        this.button("Initialize Git", "git-btn git-init", "Create a Git repository in this vault", false, this.cb.onInit),
-      );
-      return;
-    }
-
-    const hasChanges = status.filesChanged > 0;
-
-    const stat = document.createElement("div");
-    stat.className = "git-stat";
-    if (!hasChanges) {
-      const clean = document.createElement("span");
-      clean.className = "git-clean";
-      clean.textContent = "✓ No changes";
-      stat.appendChild(clean);
-    } else {
-      const added = document.createElement("span");
-      added.className = "git-added";
-      added.textContent = `+${status.added}`;
-      const removed = document.createElement("span");
-      removed.className = "git-removed";
-      removed.textContent = `−${status.removed}`;
-      const files = document.createElement("span");
-      files.className = "git-files";
-      files.textContent = `${status.filesChanged} file${status.filesChanged === 1 ? "" : "s"}`;
-      stat.append(added, removed, files);
-    }
-    this.root.appendChild(stat);
-
-    const actions = document.createElement("div");
-    actions.className = "git-actions";
-    actions.append(
-      this.button("Commit", "git-btn", "Commit all changes", !hasChanges, this.cb.onCommit),
-      this.button(
-        "Discard",
-        "git-btn git-danger",
-        status.hasHead ? "Discard all changes since the last commit" : "Commit first to enable discard",
-        !hasChanges || !status.hasHead,
-        this.cb.onDiscard,
-      ),
+    this.status = status;
+    this.button.hidden = !status;
+    if (!status) return;
+    const { isRepo, filesChanged } = status;
+    this.button.innerHTML = iconSvg("git");
+    this.button.append(
+      !isRepo ? "Git is off" : filesChanged ? count(filesChanged, "change") : "No changes",
     );
-    this.root.appendChild(actions);
   }
 
-  private button(text: string, cls: string, title: string, disabled: boolean, onClick: () => void): HTMLButtonElement {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = cls;
-    btn.textContent = text;
-    btn.title = title;
-    btn.disabled = disabled;
-    btn.addEventListener("click", onClick);
-    return btn;
+  private items(): MenuItem[] {
+    const { status, cb } = this;
+    if (!status) return [];
+    if (!status.isRepo) {
+      return [
+        { text: "Git can keep every version of your notes." },
+        { label: "Turn on for this vault", run: cb.onInit },
+      ];
+    }
+    if (!status.filesChanged) return [{ text: "Everything is committed." }];
+    const items: MenuItem[] = [
+      { text: `+${status.added} −${status.removed} lines in ${count(status.filesChanged, "file")}` },
+      { label: "Commit…", run: cb.onCommit },
+    ];
+    // Without a commit there is nothing to go back to.
+    if (status.hasHead) items.push({ label: "Discard all changes…", danger: true, run: cb.onDiscard });
+    return items;
   }
+}
+
+function count(number: number, noun: string): string {
+  return `${number} ${noun}${number === 1 ? "" : "s"}`;
 }

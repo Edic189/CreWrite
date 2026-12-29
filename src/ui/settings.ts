@@ -30,14 +30,14 @@ const TABS: { id: TabId; label: string }[] = [
 
 /** Representative colors for each theme's preview swatch (from styles.css). */
 const THEME_SWATCHES: { value: Theme; label: string; bg: string; accent: string }[] = [
-  { value: "dark", label: "Dark", bg: "#1e1e1e", accent: "#4fa3ff" },
-  { value: "light", label: "Light", bg: "#ffffff", accent: "#0969da" },
+  { value: "light", label: "Light", bg: "#ffffff", accent: "#a30f38" },
+  { value: "dark", label: "Dark", bg: "#17171a", accent: "#f2849f" },
   { value: "grey", label: "Grey", bg: "#1f2123", accent: "#7fa8c9" },
   { value: "forest", label: "Forest", bg: "#14201a", accent: "#6fbf73" },
   { value: "winter", label: "Winter", bg: "#131b2b", accent: "#6fb6ff" },
   { value: "sea", label: "Sea", bg: "#0e2226", accent: "#34c3c3" },
-  { value: "retro", label: "Retro", bg: "#f4ecd8", accent: "#b85c38" },
-  { value: "summer", label: "Summer", bg: "#fffdf5", accent: "#e8559b" },
+  { value: "retro", label: "Retro", bg: "#f4ecd8", accent: "#9a4d2f" },
+  { value: "summer", label: "Summer", bg: "#fffdf5", accent: "#ad4074" },
   { value: "dracula", label: "Dracula", bg: "#282a36", accent: "#bd93f9" },
   { value: "nord", label: "Nord", bg: "#2e3440", accent: "#88c0d0" },
   { value: "gruvbox", label: "Gruvbox", bg: "#282828", accent: "#fe8019" },
@@ -152,13 +152,13 @@ export class SettingsPanel {
 
     this.section("Typography", [
       this.number("Font size", s.editorFontSize, { min: 10, max: 28, step: 1, unit: "px" },
-        (v) => this.update("editorFontSize", v), "Size of the editor text."),
+        (v) => this.update("editorFontSize", v), "Size of the text in notes."),
       this.select("Font family", s.editorFontFamily, [
-        { value: "mono", label: "Monospace" },
-        { value: "sans", label: "Sans-serif" },
         { value: "serif", label: "Serif" },
+        { value: "sans", label: "Sans-serif" },
+        { value: "mono", label: "Monospace" },
       ], (v) => this.update("editorFontFamily", v as Settings["editorFontFamily"]),
-        "Typeface used for the editor (preview is unaffected)."),
+        "Typeface of notes, while writing and reading."),
       this.number("Line height", s.editorLineHeight, { min: 1.2, max: 2.4, step: 0.1 },
         (v) => this.update("editorLineHeight", v), "Vertical spacing between lines."),
     ]);
@@ -166,7 +166,7 @@ export class SettingsPanel {
     this.section("Layout", [
       this.checkbox("Readable line width", s.readableLineWidth,
         (v) => this.update("readableLineWidth", v),
-        "Cap the editor and preview to a centered, comfortable column."),
+        "Keep notes in a centered column of a comfortable width."),
       this.number("Column width", s.contentWidth, { min: 480, max: 1200, step: 20, unit: "px" },
         (v) => this.update("contentWidth", v),
         "Width of that column when readable line width is on."),
@@ -217,7 +217,7 @@ export class SettingsPanel {
       this.checkbox("Reopen last vault on launch", s.reopenLastVault,
         (v) => this.update("reopenLastVault", v), "Automatically open the vault you used last."),
       this.checkbox("Show file extensions", s.showMdExtension,
-        (v) => this.update("showMdExtension", v), "Show .md in the file tree (hidden by default)."),
+        (v) => this.update("showMdExtension", v), "Show .md in the list of notes (hidden by default)."),
     ]);
   }
 
@@ -225,7 +225,7 @@ export class SettingsPanel {
     const s = this.settings!;
     this.section("Versioning", [
       this.checkbox("Enable Git", s.gitEnabled, (v) => this.update("gitEnabled", v),
-        "Show the Git panel in the sidebar and turn on versioning for vaults."),
+        "Show Git below the folders and turn on versioning for vaults."),
       this.number("Auto-commit (minutes)", s.gitAutoCommitMinutes, { min: 0, max: 240, step: 1 },
         (v) => this.update("gitAutoCommitMinutes", v),
         "Automatically commit changes on this interval. 0 turns auto-commit off."),
@@ -249,7 +249,7 @@ export class SettingsPanel {
         "Remove YAML frontmatter from exported documents."),
     ]);
     this.section("Notes", [
-      this.note("Export is built in — no Pandoc or other tools needed. Mermaid diagrams are embedded as images in PDF; in Word they export as their source text. Start an export from the toolbar's download button."),
+      this.note("Export is built in — no Pandoc or other tools needed. Mermaid diagrams are embedded as images in PDF; in Word they export as their source text. Start an export from the menu of a note, a folder or the vault."),
     ]);
   }
 

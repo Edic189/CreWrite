@@ -4,10 +4,10 @@
  * height it is shown at. */
 export type LinePlace = [line: number, top: number];
 
-/** The places from `found` that can be translated between: neither the lines nor
- * the heights ever go back. */
-export function ascending(found: LinePlace[]): LinePlace[] {
-  const places: LinePlace[] = [[0, 0]];
+/** The places from `found` (at least one) that can be translated between: neither the
+ * lines nor the heights ever go back. */
+export function ascending([first, ...found]: LinePlace[]): LinePlace[] {
+  const places: LinePlace[] = [first];
   for (const place of found) {
     const [line, top] = places[places.length - 1];
     if (place[0] >= line && place[1] >= top) places.push(place);

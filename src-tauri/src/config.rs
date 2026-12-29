@@ -21,15 +21,18 @@ const MAX_RECENT: usize = 8;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
-    /// "dark" | "light" | "grey" | "forest" | "winter" | "sea" | "retro" | "summer".
+    /// Which look these settings are for. Files from before the redesign don't have it.
+    #[serde(default)]
+    pub look: u8,
+    /// One of the themes in `styles.css`: "light" | "dark" | "grey" | …
     pub theme: String,
     /// Custom accent color (hex, e.g. "#4fa3ff); `None` = use the theme's accent.
     pub accent_color: Option<String>,
-    /// Editor font size in px.
+    /// Font size of notes in px.
     pub editor_font_size: u8,
-    /// Editor font family: "mono" | "sans" | "serif".
+    /// Font of notes: "serif" | "sans" | "mono".
     pub editor_font_family: String,
-    /// Editor line height (unitless multiplier, e.g. 1.7).
+    /// Line height of notes (unitless multiplier, e.g. 1.6).
     pub editor_line_height: f32,
     /// Cap the editor/preview content to a readable column width.
     pub readable_line_width: bool,
@@ -78,12 +81,13 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            theme: "dark".into(),
+            look: 1,
+            theme: "light".into(),
             accent_color: None,
-            editor_font_size: 15,
-            editor_font_family: "mono".into(),
-            editor_line_height: 1.7,
-            readable_line_width: false,
+            editor_font_size: 18,
+            editor_font_family: "serif".into(),
+            editor_line_height: 1.6,
+            readable_line_width: true,
             content_width: 720,
             line_wrap: true,
             spellcheck: false,
@@ -95,7 +99,7 @@ impl Default for Settings {
             new_note_location: "current".into(),
             autosave_ms: 600,
             confirm_delete: true,
-            highlight_active_line: true,
+            highlight_active_line: false,
             reopen_last_vault: true,
             show_md_extension: false,
             git_enabled: true,
@@ -105,6 +109,33 @@ impl Default for Settings {
             export_combine: true,
             export_strip_frontmatter: false,
         }
+    }
+}
+
+impl Settings {
+    /// Files from before the redesign have all the old defaults written in them. Swap
+    /// those for the new ones, and keep what the user has chosen.
+    fn renewed(mut self) -> Self {
+        if self.look > 0 {
+            return self;
+        }
+        let new = Self::default();
+        if self.theme == "dark" {
+            self.theme = new.theme;
+        }
+        if self.editor_font_family == "mono" {
+            self.editor_font_family = new.editor_font_family;
+        }
+        if self.editor_font_size == 15 {
+            self.editor_font_size = new.editor_font_size;
+        }
+        if self.editor_line_height == 1.7 {
+            self.editor_line_height = new.editor_line_height;
+        }
+        self.readable_line_width = new.readable_line_width;
+        self.highlight_active_line = new.highlight_active_line;
+        self.look = new.look;
+        self
     }
 }
 
@@ -196,7 +227,7 @@ pub fn recent_vaults(app: &AppHandle) -> Vec<String> {
 
 /// The current user settings.
 pub fn settings(app: &AppHandle) -> Settings {
-    load(app).settings
+    load(app).settings.renewed()
 }
 
 /// Replace and persist the user settings.
@@ -212,6 +243,23 @@ mod tests {
 
     fn paths(items: &[&str]) -> Vec<PathBuf> {
         items.iter().map(PathBuf::from).collect()
+    }
+
+    #[test]
+    fn old_defaults_give_way_to_the_new_look() {
+        let read = |json: &str| serde_json::from_str::<Settings>(json).unwrap().renewed();
+        let new = Settings::default();
+        let old = r#"{"theme":"dark","editorFontSize":15,"editorFontFamily":"mono","editorLineHeight":1.7,"readableLineWidth":false,"highlightActiveLine":true}"#;
+        for json in [old, "{}"] {
+            let got = read(json);
+            assert_eq!(serde_json::to_string(&got).unwrap(), serde_json::to_string(&new).unwrap());
+        }
+        // What was chosen stays, and so does what is chosen after.
+        let got = read(r#"{"theme":"nord","editorFontSize":17,"editorFontFamily":"sans","autosaveMs":100}"#);
+        assert_eq!((got.theme.as_str(), got.editor_font_size, got.editor_font_family.as_str()), ("nord", 17, "sans"));
+        assert_eq!(got.autosave_ms, 100);
+        let got = read(r#"{"look":1,"theme":"dark","editorFontFamily":"mono","readableLineWidth":false}"#);
+        assert_eq!((got.theme.as_str(), got.editor_font_family.as_str(), got.readable_line_width), ("dark", "mono", false));
     }
 
     #[test]

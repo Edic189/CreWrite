@@ -16,8 +16,8 @@ use crate::vault::{name_key, note_name, tree};
 const CONTEXT_BEFORE: usize = 30;
 const CONTEXT_AFTER: usize = 90;
 
-/// A note whose text matches, with the best place in it.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+/// A note, with a place in its text: the best match, or a link to another note.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TextHit {
     pub path: String,
@@ -105,9 +105,9 @@ impl Query {
                 let from = line_start + units(&line[..start]);
                 let hit = TextHit {
                     path: path.to_string(),
-                    before: shorten_start(line[..start].trim_start()),
+                    before: shorten_start(line[..start].trim_start(), CONTEXT_BEFORE),
                     matched: line[start..end].to_string(),
-                    after: shorten_end(line[end..].trim_end()),
+                    after: shorten_end(line[end..].trim_end(), CONTEXT_AFTER),
                     from,
                     to: from + units(&line[start..end]),
                 };
@@ -139,16 +139,18 @@ fn find_in_line(line: &str, term: &str) -> Option<(usize, usize)> {
     Some((line_start, ends.get(last)?.1))
 }
 
-fn shorten_start(text: &str) -> String {
+/// The last `length` characters of `text`.
+pub fn shorten_start(text: &str, length: usize) -> String {
     let graphemes: Vec<&str> = text.graphemes(true).collect();
-    if graphemes.len() <= CONTEXT_BEFORE {
+    if graphemes.len() <= length {
         return text.to_string();
     }
-    format!("…{}", graphemes[graphemes.len() - CONTEXT_BEFORE..].concat())
+    format!("…{}", graphemes[graphemes.len() - length..].concat())
 }
 
-fn shorten_end(text: &str) -> String {
-    match text.grapheme_indices(true).nth(CONTEXT_AFTER) {
+/// The first `length` characters of `text`.
+pub fn shorten_end(text: &str, length: usize) -> String {
+    match text.grapheme_indices(true).nth(length) {
         Some((cut, _)) => format!("{}…", &text[..cut]),
         None => text.to_string(),
     }

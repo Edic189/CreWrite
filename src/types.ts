@@ -13,10 +13,21 @@ export interface FileNode {
   children: FileNode[];
 }
 
-/** A note whose text matches a search. Mirrors `TextHit` in Rust. */
+/** What the list of notes shows of one. Mirrors `NoteInfo` in Rust. */
+export interface NoteInfo {
+  path: string;
+  /** How its text starts, without markup. */
+  excerpt: string;
+  /** When the file was last changed, in milliseconds since 1970. */
+  modified: number;
+  tags: string[];
+}
+
+/** A note, with a place in its text: where a search matches, or a link to another
+ * note. Mirrors `TextHit` in Rust. */
 export interface TextHit {
   path: string;
-  /** The line of the match, in three parts and shortened. */
+  /** The line that it is in, in three parts and shortened. */
   before: string;
   matched: string;
   after: string;
@@ -87,6 +98,8 @@ export type Theme =
 export type FontFamily = "mono" | "sans" | "serif";
 
 export interface Settings {
+  /** Which look these are for (see `renewed` in Rust). */
+  look: number;
   theme: Theme;
   /** Hex accent override, or null to use the theme's accent. */
   accentColor: string | null;
@@ -118,12 +131,13 @@ export interface Settings {
 
 /** Defaults — must mirror the Rust `Settings::default()`. */
 export const DEFAULT_SETTINGS: Settings = {
-  theme: "dark",
+  look: 1,
+  theme: "light",
   accentColor: null,
-  editorFontSize: 15,
-  editorFontFamily: "mono",
-  editorLineHeight: 1.7,
-  readableLineWidth: false,
+  editorFontSize: 18,
+  editorFontFamily: "serif",
+  editorLineHeight: 1.6,
+  readableLineWidth: true,
   contentWidth: 720,
   lineWrap: true,
   spellcheck: false,
@@ -135,7 +149,7 @@ export const DEFAULT_SETTINGS: Settings = {
   newNoteLocation: "current",
   autosaveMs: 600,
   confirmDelete: true,
-  highlightActiveLine: true,
+  highlightActiveLine: false,
   reopenLastVault: true,
   showMdExtension: false,
   gitEnabled: true,
@@ -190,12 +204,6 @@ export interface GitStatus {
   added: number;
   /** Lines deleted since the last commit. */
   removed: number;
-}
-
-/** A note reference (backlinks, tag results). */
-export interface NoteRef {
-  path: string;
-  title: string;
 }
 
 /** A tag with its note count. */

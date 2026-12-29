@@ -71,7 +71,8 @@ export class Preview {
   /** Counts what scrolls, so that an earlier one doesn't undo a later one. */
   private scrolls = 0;
 
-  constructor(private mount: HTMLElement, private cb: PreviewCallbacks) {
+  /** `scroller` is what scrolls the note that `mount` is in. */
+  constructor(mount: HTMLElement, private scroller: HTMLElement, private cb: PreviewCallbacks) {
     this.propsEl = document.createElement("div");
     this.propsEl.className = "properties";
     this.bodyEl = document.createElement("div");
@@ -81,15 +82,11 @@ export class Preview {
     this.setEmpty();
   }
 
-  /** Show the "no note" placeholder. */
+  /** Show nothing. */
   setEmpty(): void {
     this.propsEl.replaceChildren();
     this.propsEl.hidden = true;
     this.bodyEl.replaceChildren();
-    const hint = document.createElement("div");
-    hint.className = "preview-empty";
-    hint.textContent = "Nothing to preview.";
-    this.bodyEl.appendChild(hint);
   }
 
   /** Start from this line of the source (see `topLine`) at the next render. */
@@ -97,15 +94,18 @@ export class Preview {
     this.start = line;
   }
 
-  /** The line of the source that is at the top of the pane. */
+  /** The line of the source that is at the top of what is seen of the note. 0 also
+   * while the text starts lower than that. */
   topLine(): number {
-    const { scrollTop } = this.mount;
-    return scrollTop <= 0 ? 0 : lineAt(this.linePlaces(), scrollTop);
+    const places = this.linePlaces();
+    const { scrollTop } = this.scroller;
+    return scrollTop <= places[0][1] ? 0 : lineAt(places, scrollTop);
   }
 
-  /** Whether the pane is where `startAt(line)` puts it. */
+  /** Whether the note is where `startAt(line)` puts it. */
   isAt(line: number): boolean {
-    const { scrollTop, scrollHeight, clientHeight } = this.mount;
+    if (line <= 0) return this.topLine() === 0;
+    const { scrollTop, scrollHeight, clientHeight } = this.scroller;
     const top = Math.min(this.topOf(line), scrollHeight - clientHeight);
     return Math.abs(top - scrollTop) <= 2;
   }
@@ -115,8 +115,9 @@ export class Preview {
   }
 
   private linePlaces(): LinePlace[] {
-    const origin = this.mount.getBoundingClientRect().top - this.mount.scrollTop;
-    const places: LinePlace[] = [];
+    const origin = this.scroller.getBoundingClientRect().top - this.scroller.scrollTop;
+    const text = this.propsEl.hidden ? this.bodyEl : this.propsEl;
+    const places: LinePlace[] = [[0, text.getBoundingClientRect().top - origin]];
     for (const element of this.bodyEl.querySelectorAll<HTMLElement>("[data-lines]")) {
       const [start, end] = (element.dataset.lines ?? "").split("-").map(Number);
       const { top, bottom } = element.getBoundingClientRect();
@@ -142,8 +143,9 @@ export class Preview {
     this.start = null;
     this.enableTaskCheckboxes();
     const drawn = this.renderMermaid(); // replaces mermaid <pre>s before copy buttons
-    if (start === 0) this.mount.scrollTop = 0;
-    else if (start !== null) void this.scroll(() => (this.mount.scrollTop = this.topOf(start)), drawn);
+    if (start !== null && (start > 0 || this.topLine() > 0)) {
+      void this.scroll(() => (this.scroller.scrollTop = this.topOf(start)), drawn);
+    }
     await drawn;
     this.addCopyButtons();
   }

@@ -71,6 +71,8 @@ pub struct Extracted {
     pub file_links: Vec<String>,
     /// Tags from the body and frontmatter (de-duplicated).
     pub tags: Vec<String>,
+    /// How the text starts (see [`excerpt`]).
+    pub excerpt: String,
 }
 
 // `[[ ... ]]` — inner text captured, brackets/newlines excluded.
@@ -229,7 +231,105 @@ pub fn extract(content: &str) -> Extracted {
         links,
         file_links: parts.file_links.into_iter().map(|link| link.target).collect(),
         tags: tags.into_iter().collect(),
+        excerpt: excerpt(body),
     }
+}
+
+/// How the text of a note starts, for lists of notes: without headings, code and
+/// images, which say little on their own.
+fn excerpt(body: &str) -> String {
+    const READ: usize = 1000;
+    const SHOWN: usize = 160;
+    let cut = |text: &str, length: usize| text.char_indices().nth(length).map(|(at, _)| at);
+    let text = plain_text(&body[..cut(body, READ).unwrap_or(body.len())], false);
+    match cut(&text, SHOWN) {
+        Some(end) => format!("{}…", text[..end].trim_end()),
+        None => text,
+    }
+}
+
+/// The text of some Markdown as it is read, on one line.
+fn plain_text(markdown: &str, with_headings: bool) -> String {
+    // The parser doesn't know these.
+    static EXTRAS_RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\[![\w-]+\][+-]?|==([^=\n]+)==").expect("valid extras regex")
+    });
+    let is_hidden = |tag: &TagEnd| match tag {
+        TagEnd::Heading(_) => !with_headings,
+        TagEnd::CodeBlock | TagEnd::Image | TagEnd::HtmlBlock => true,
+        _ => false,
+    };
+    let markdown = label_wikilinks(markdown);
+    let mut text = String::new();
+    let mut hidden = 0;
+    for event in Parser::new_ext(&markdown, gfm_options()) {
+        match event {
+            Event::Start(tag) if is_hidden(&tag.to_end()) => hidden += 1,
+            Event::End(tag) if is_hidden(&tag) => hidden -= 1,
+            Event::Text(part) | Event::Code(part) if hidden == 0 => text.push_str(&part),
+            Event::SoftBreak | Event::HardBreak => text.push(' '),
+            Event::End(TagEnd::Paragraph | TagEnd::Item | TagEnd::Heading(_) | TagEnd::TableCell) => {
+                text.push(' ');
+            }
+            Event::Start(Tag::List(_)) => text.push(' '), // within an item
+            _ => {}
+        }
+    }
+    let text = EXTRAS_RE.replace_all(&text, "$1");
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// A link in a note's text, and what is around it.
+#[derive(Debug, PartialEq)]
+pub struct LinkInText {
+    /// The line that it is in, as it is read, in three parts.
+    pub before: String,
+    pub label: String,
+    pub after: String,
+    /// Where it is written in the note, in bytes.
+    pub range: Range<usize>,
+}
+
+/// The first link in a note that `is_it` accepts.
+pub fn find_link(content: &str, mut is_it: impl FnMut(Target) -> bool) -> Option<LinkInText> {
+    let body = body_without_frontmatter(content);
+    let parts = find_parts(body);
+    let is_literal = |link: &Range<usize>| {
+        parts.literal.iter().any(|range| range.start < link.end && link.start < range.end)
+    };
+    let by_name = WIKILINK_RE.captures_iter(body).find_map(|caps| {
+        let range = caps.get(0)?.range();
+        let target = clean_wikilink(&caps[1]).target;
+        (!is_literal(&range) && is_it(Target::Name(&target))).then_some(range)
+    });
+    let by_path = parts
+        .file_links
+        .iter()
+        .find(|link| is_it(Target::File(&link.target)))
+        .map(|link| link.range.clone());
+    let link = by_name.into_iter().chain(by_path).min_by_key(|range| range.start)?;
+
+    let start = body[..link.start].rfind('\n').map_or(0, |at| at + 1);
+    let end = body[link.end..].find('\n').map_or(body.len(), |at| link.end + at);
+    let before = body[start..link.start].trim_start();
+    // The "!" of a note that is embedded.
+    let before = before.strip_suffix('!').unwrap_or(before);
+    // Marks that nothing reads as markup, so the text can be taken apart again.
+    const OPEN: char = '\u{e000}';
+    const CLOSE: char = '\u{e001}';
+    let line = format!("{before}{OPEN}{}{CLOSE}{}", &body[link.clone()], &body[link.end..end]);
+    // On its own, a row of a table isn't one.
+    let line = if line.starts_with('|') { line.replace("\\|", "\u{e002}").replace('|', " ").replace('\u{e002}', "\\|") } else { line };
+    let text = plain_text(&line, true);
+    let (before, rest) = text.split_once(OPEN)?;
+    let (label, after) = rest.split_once(CLOSE)?;
+    let offset = content.len() - body.len();
+    Some(LinkInText {
+        before: before.to_string(),
+        label: label.to_string(),
+        after: after.to_string(),
+        range: link.start + offset..link.end + offset,
+    })
 }
 
 /// Toggle the task-list checkbox that [`render`] numbered `index` in `content`.
@@ -855,6 +955,46 @@ mod tests {
     /// For notes without Markdown links to others.
     fn render(content: &str, resolve: impl Fn(&str) -> Option<String>) -> RenderedNote {
         super::render(content, resolve, |_| None)
+    }
+
+    #[test]
+    fn excerpt_is_the_text_without_markup() {
+        for (content, want) in [
+            ("---\ntags: [a]\n---\n# Naslov\n\nOvo je **važan** plan za [[pića/Čaj|čaj]] i [web](https://a.hr).\n", "Ovo je važan plan za čaj i web."),
+            ("## Zadaci\n- [x] Prvi\n- [ ] Drugi\n    - `treći`\n", "Prvi Drugi treći"),
+            ("> [!note] Napomena\n> Rok je ==petak==.\n", "Napomena Rok je petak."),
+            ("```js\nkod()\n```\n![[slika.png]] ![opis](a.png) <b>tekst</b>\nkraj", "tekst kraj"),
+            ("| Stavka | Cijena |\n|--|--|\n| Papir | 12 € |\n", "Stavka Cijena Papir 12 €"),
+            ("# Samo naslov", ""),
+            ("a == b, 1 < 2 &amp; #posao", "a == b, 1 < 2 & #posao"),
+            ("", ""),
+        ] {
+            assert_eq!(extract(content).excerpt, want, "{content}");
+        }
+        let long = extract(&"čaj ".repeat(5000)).excerpt;
+        assert!(long.chars().count() <= 161 && long.ends_with("čaj…"), "{long}");
+    }
+
+    #[test]
+    fn finds_a_link_and_the_text_around_it() {
+        let shown = |content: &str| {
+            let link = find_link(content, |target| matches!(target, Target::Name("Čaj") | Target::File("Čaj.md")))?;
+            Some((format!("{}[{}]{}", link.before, link.label, link.after), content[link.range].to_string()))
+        };
+        for (content, text, source) in [
+            ("---\na: 1\n---\nuvod [[Kava]]\r\nSve je u **[[Čaj]]**, *kažu*.\r\nkraj", "Sve je u [Čaj], kažu.", "[[Čaj]]"),
+            ("- [ ] piti [[Čaj#Vrste|zeleni]] sad", "piti [zeleni] sad", "[[Čaj#Vrste|zeleni]]"),
+            ("a\n    - ovdje [čaj](%C4%8Caj.md)", "ovdje [čaj]", "[čaj](%C4%8Caj.md)"),
+            ("## O [[Čaj]]", "O [Čaj]", "[[Čaj]]"),
+            ("x ![[Čaj]] y", "x [Čaj] y", "[[Čaj]]"),
+            ("| a | b |\n|--|--|\n| jedan | [[Čaj\\|dva]] |", "jedan [dva]", "[[Čaj\\|dva]]"),
+            ("`[[Čaj]]` pa [[Čaj]]", "[[Čaj]] pa [Čaj]", "[[Čaj]]"),
+            ("[prije](%C4%8Caj.md) i [[Čaj]]", "[prije] i Čaj", "[prije](%C4%8Caj.md)"),
+        ] {
+            let (got, at) = shown(content).unwrap_or_else(|| panic!("not found: {content}"));
+            assert_eq!((got.as_str(), at.as_str()), (text, source), "{content}");
+        }
+        assert_eq!(shown("`[[Čaj]]` [[Kava]]"), None);
     }
 
     #[test]

@@ -12,7 +12,7 @@ export function movedPath(path: string, from: string, to: string): string {
 }
 
 /** Whether the tree has an entry at `path` ("" is the root). */
-function inTree(tree: FileNode, path: string): boolean {
+export function inTree(tree: FileNode, path: string): boolean {
   if (path === tree.path) return true;
   return tree.children.some(
     (child) => child.path === path || (path.startsWith(`${child.path}/`) && inTree(child, path)),

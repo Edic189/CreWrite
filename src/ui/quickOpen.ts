@@ -6,9 +6,12 @@ interface QuickOpenOptions {
   notes: Note[];
   /** Paths of the notes to offer first, the most recent one first. */
   recent: string[];
+  /** What the empty box says. */
+  placeholder?: string;
   onOpen: (path: string) => void;
-  /** Create a note with the name (or path) that was typed. */
-  onCreate: (name: string) => void;
+  /** Create a note with the name (or path) that was typed. If left out, there is no
+   * offer to. */
+  onCreate?: (name: string) => void;
   /** Closed without choosing anything. */
   onCancel: () => void;
 }
@@ -26,7 +29,7 @@ export function quickOpen(opts: QuickOpenOptions): () => void {
   const input = document.createElement("input");
   input.className = "modal-input";
   input.type = "text";
-  input.placeholder = "Open or create a note…";
+  input.placeholder = opts.placeholder ?? "Open or create a note…";
   input.spellcheck = false;
   const list = document.createElement("div");
   list.className = "quick-open-list";
@@ -54,10 +57,10 @@ export function quickOpen(opts: QuickOpenOptions): () => void {
 
   const addRow = (title: HTMLElement[], details: string, onChoose: () => void) => {
     const row = document.createElement("div");
-    row.className = "search-item";
-    const name = span("search-item-title", "");
+    row.className = "quick-open-row";
+    const name = span("quick-open-name", "");
     name.append(...title);
-    row.append(name, span("search-item-path", details));
+    row.append(name, span("quick-open-folder", details));
     const choose = () => {
       close();
       onChoose();
@@ -73,13 +76,14 @@ export function quickOpen(opts: QuickOpenOptions): () => void {
       const folder = note.path.split("/").slice(0, -1).join(" / ");
       addRow(marked(composed(note.name), marks), folder, () => opts.onOpen(note.path));
     }
+    const { onCreate } = opts;
     const typed = composed(query).toLowerCase();
     const exists = opts.notes.some((note) => {
       const path = note.path.replace(/\.(md|markdown)$/i, "");
       return [note.name, path].some((name) => composed(name).toLowerCase() === typed);
     });
-    if (query && !exists) {
-      addRow([span("", `Create “${query}”`)], "New note", () => opts.onCreate(query));
+    if (query && !exists && onCreate) {
+      addRow([span("", `Create “${query}”`)], "New note", () => onCreate(query));
     }
     list.replaceChildren(...rows.map(({ row }) => row));
     select(0);
@@ -120,7 +124,7 @@ function marked(text: string, marks: number[]): HTMLElement[] {
   for (let from = 0; from < text.length; ) {
     let to = from + 1;
     while (to < text.length && isMarked.has(to) === isMarked.has(from)) to++;
-    parts.push(span(isMarked.has(from) ? "search-item-match" : "", text.slice(from, to)));
+    parts.push(span(isMarked.has(from) ? "hit" : "", text.slice(from, to)));
     from = to;
   }
   return parts;

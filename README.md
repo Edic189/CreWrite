@@ -67,12 +67,18 @@ takes the opposite stance:
 - **Open any folder as a vault** — your notes are the `.md` files inside it.
 - **Recent vaults & auto-reopen** — CreWrite remembers your last vault and the most
   recent ones, and reopens the last one on launch.
-- **File tree** with distinct folder/file icons and a single, clear selection
-  highlight, so it's always obvious what's selected.
-- **Create notes and folders** scoped to the selected folder (or the vault root).
-- **Drag & drop** to move notes/folders between directories.
-- **Rename** in place: an Obsidian-style inline title above the editor, plus a toolbar
-  rename action that works for both notes and folders.
+- **Three areas**: folders and tags, the notes in what you picked there, and the note.
+  Each note is listed with its first lines and when it was last changed, newest first.
+  The first two areas can be hidden (`⌥⌘S` / `Ctrl+Alt+S`).
+- **All notes** and **Today** gather notes from every folder.
+- **Create notes and folders** in the folder that is shown. A new note opens with its
+  title ready to be typed.
+- **Drag & drop** a note or a folder onto a folder to move it, or use *Move to a folder…*
+  in its menu.
+- **Rename** a note by editing its title, and a folder from its menu.
+- **Menus** — right-click a note or a folder, or use the `…` above the note, for
+  everything that can be done with it.
+- **Back and forward** through the notes you had open.
 - **Delete to the OS Trash** (recoverable from Finder/Explorer) — never a silent
   permanent delete.
 - **Search** by note name and in the text of all notes, regardless of case. Opening a
@@ -81,7 +87,7 @@ takes the opposite stance:
   accents (`zc` finds *Zeleni čaj*). It offers the last notes first, and can create one.
 - **Links follow** — renaming or moving a note or folder updates the links to it, both
   `[[wikilinks]]` and Markdown links.
-- **Live external-change sync** — a Rust file watcher keeps the tree, index, and open
+- **Live external-change sync** — a Rust file watcher keeps the lists, index, and open
   note in sync when files change on disk. If a note changes while you're editing it,
   CreWrite pauses autosave and lets you keep your version, the other one, or both.
 
@@ -96,8 +102,8 @@ takes the opposite stance:
   disk or a crash can't leave a half-written note.
 
 ### Reading & preview
-- **Editor ⇄ Preview toggle** (full-width reading mode — by design, *not* a split view),
-  which stays at the same place in the note.
+- **Writing ⇄ Reading** (`⌘/Ctrl+E`) — one switch, by design *not* a split view, which
+  stays at the same place in the note. Both use the same typeface and column.
 - **GFM rendering** (headings, tables, task lists, code fences, etc.) parsed in Rust
   with [`pulldown-cmark`] and **sanitized** with [`ammonia`] (XSS-safe).
 - **Interactive preview** — tick task-list checkboxes directly in reading mode and the
@@ -114,16 +120,19 @@ takes the opposite stance:
   missing links can create the target note. A link can also lead to a heading or a
   `^block`: `[[note#Heading]]`, `[text](note.md#heading)`, or `[[#Heading]]` in the
   same note.
-- **`#tags`** are clickable and aggregated into a tag cloud with counts.
-- **Backlinks panel** shows every note that links to the one you're reading.
+- **`#tags`** are clickable and listed below the folders with counts. Picking one shows
+  its notes.
+- **Backlinks** are at the end of the note: every note that mentions it, with the sentence
+  the link is in. Clicking one opens that note at the link.
 - **Graph view** visualizes the relationships between notes.
 
 ### Version control (built-in Git)
-- **One-click Git** — initialize a repository for your vault from the sidebar. Uses a
-  **compiled-in libgit2**, so there's **no system `git` install required**.
-- **Commit** all changes or **discard** them (restore to the last commit) with two
-  buttons, and see the **+added / −removed** line counts at a glance. Files created since
-  the last commit go to the Trash rather than being deleted.
+- **Git in one line** below the folders — it says how many files changed, and clicking it
+  turns Git on for the vault, commits, or discards. Uses a **compiled-in libgit2**, so
+  there's **no system `git` install required**.
+- **Commit** all changes or **discard** them (restore to the last commit), and see the
+  **+added / −removed** line counts. Files created since the last commit go to the Trash
+  rather than being deleted.
 - Optional **auto-commit** on a timer for hands-off backups, and a master on/off toggle.
 - It's a normal Git repo on disk — clone it, push it elsewhere, or open it in any other
   Git tool.
@@ -139,7 +148,7 @@ takes the opposite stance:
   it. Images on the web export as their description.
 - Choose the **scope** (current note / a folder / the whole vault), **combine into one
   document or one file per note**, and optionally **strip frontmatter**.
-- **Compile a folder** into a single Markdown file (each note prefixed with an `# H1`,
+- **Join a folder** into a single Markdown file (each note prefixed with an `# H1`,
   frontmatter stripped) — great for assembling a long document from many notes.
 
 ### Appearance & settings
@@ -149,8 +158,8 @@ takes the opposite stance:
   Summer) plus a fun set (Dracula, Nord, Gruvbox, Mocha, Neon, Rosé) — picked from
   visual color **swatches**.
 - **Custom accent color** that overrides the theme's accent.
-- Tunable **editor font family** (mono/sans/serif), **font size**, **line height**, and
-  an optional **readable line width** that centers text in a comfortable column.
+- Tunable **typeface of notes** (serif/sans/mono), **font size**, **line height**, and a
+  **readable line width** that centers text in a comfortable column.
 
 ---
 
@@ -237,6 +246,8 @@ CreWrite/
 │   ├── api.ts               # Typed wrappers around every Tauri command
 │   ├── store.ts             # Minimal app state
 │   ├── noteSession.ts       # Saving the open note + changed-on-disk conflicts
+│   ├── noteHistory.ts       # Back and forward through the notes
+│   ├── notesView.ts         # Which notes a folder, a tag or Today shows
 │   ├── types.ts             # TS mirrors of the Rust types
 │   ├── styles.css           # Themes + layout
 │   └── ui/
@@ -246,7 +257,11 @@ CreWrite/
 │       ├── lineMap.ts       # Source lines ⇄ places in the preview
 │       ├── quickOpen.ts     # ⌘O, with noteMatch.ts for finding the notes
 │       ├── preview.ts       # Sanitized HTML preview + Mermaid + tasks
-│       ├── tree.ts          # File tree (icons, selection, drag & drop)
+│       ├── tree.ts          # Folders (selection, drag & drop)
+│       ├── noteList.ts      # Notes of the shown folder, or search results
+│       ├── mentions.ts      # Backlinks at the end of the note
+│       ├── menu.ts          # Menus of notes, folders and the vault
+│       ├── git.ts           # The Git line and its menu
 │       ├── toggleWrap.ts    # ⌘B / ⌘I
 │       ├── graph.ts         # Graph view
 │       ├── graphLayout.ts   # Its force-directed layout
@@ -256,7 +271,7 @@ CreWrite/
 │       ├── vaultImage.ts    # Draws images from the vault for export
 │       ├── glyphImage.ts    # Draws emoji for PDF export
 │       ├── modal.ts         # In-app prompt/confirm dialogs
-│       └── icons.ts         # Material Symbols (inlined SVG)
+│       └── icons.ts         # Line icons (inlined SVG)
 └── src-tauri/               # Backend (Rust)
     ├── Cargo.toml
     ├── tauri.conf.json
@@ -333,20 +348,21 @@ cargo check                # fast Rust compile check (run inside src-tauri/)
 
 ## Usage guide
 
-1. **Open a vault.** Click the *Open vault* button and pick any folder. Its `.md`
-   files appear in the tree. On the next launch CreWrite reopens it automatically.
-2. **Create notes.** Select a folder (or the root), then use *New note* / *New folder*.
-   New notes can default to the current folder or the vault root (a setting).
+1. **Open a vault.** Click *Open a folder…* and pick any folder. Its `.md` files are
+   listed as notes. On the next launch CreWrite reopens it automatically. The name of the
+   vault, top left, leads to your other vaults.
+2. **Create notes.** Pick a folder and press `⌘/Ctrl+N`; the `+` beside *Folders* makes a
+   folder. New notes can go to the shown folder or the vault root (a setting).
 3. **Write Markdown.** The editor highlights GFM. Type `[[` to autocomplete a link to
    another note, or `#` to autocomplete a tag.
-4. **Switch to reading mode** with the preview toggle to see rendered output, tick task
+4. **Switch to reading** with the *Reading* button to see rendered output, tick task
    checkboxes, view frontmatter properties, and render Mermaid diagrams.
-5. **Navigate your knowledge.** Click wikilinks and tags, read the backlinks panel, or
-   open the **graph view** to see how notes connect.
-6. **Export** via the export popup — pick DOCX or PDF, a scope, and whether to combine
-   notes or strip frontmatter. Or **compile** a folder into a single Markdown file.
-7. **Tune it** in Settings (gear, lower-left): theme, accent, editor typography and
-   behavior.
+5. **Navigate your knowledge.** Click wikilinks and tags, see at the end of a note where
+   it is mentioned, or open the **graph view** to see how notes connect.
+6. **Export** from the menu of a note, a folder or the vault — pick DOCX or PDF, a scope,
+   and whether to combine notes or strip frontmatter. Or **join** a folder into a single
+   Markdown file.
+7. **Tune it** in Settings (lower left): theme, accent, typography and behavior.
 
 ---
 
@@ -355,6 +371,13 @@ cargo check                # fast Rust compile check (run inside src-tauri/)
 | Action | macOS | Windows/Linux |
 |--------|-------|---------------|
 | Quick open a note | `⌘O` | `Ctrl+O` |
+| New note | `⌘N` | `Ctrl+N` |
+| Write / read | `⌘E` | `Ctrl+E` |
+| Search in all notes | `⇧⌘F` | `Ctrl+Shift+F` |
+| Back / forward | `⌥⌘←` / `⌥⌘→` | `Ctrl+Alt+←` / `Ctrl+Alt+→` |
+| Next / previous note in the list | `↓` / `↑` | `↓` / `↑` |
+| Hide or show folders and notes | `⌥⌘S` | `Ctrl+Alt+S` |
+| Settings | `⌘,` | `Ctrl+,` |
 | Save now | `⌘S` | `Ctrl+S` |
 | Bold | `⌘B` | `Ctrl+B` |
 | Italic | `⌘I` | `Ctrl+I` |
@@ -389,8 +412,8 @@ cargo check                # fast Rust compile check (run inside src-tauri/)
 |-----|---------|-------------|
 | Appearance | Theme | One of 14 built-in palettes (visual swatches). |
 | Appearance | Custom accent | Override the theme's accent color; clear to revert. |
-| Editor | Font size / family / line height | Editor typography (mono / sans / serif). |
-| Editor | Readable line width | Cap & center the editor/preview in a comfortable column. |
+| Editor | Font size / family / line height | Typography of notes, while writing and reading (serif / sans / mono). |
+| Editor | Readable line width | Keep notes in a centered column of a comfortable width. |
 | Editor | Wrap long lines | Soft-wrap lines past the editor width. |
 | Editor | Show line numbers | Toggle the line-number gutter. |
 | Editor | Auto-pair brackets | Auto-close brackets and quotes. |
@@ -402,8 +425,8 @@ cargo check                # fast Rust compile check (run inside src-tauri/)
 | Behavior | Autosave delay | Debounce before edits are written. |
 | Behavior | Confirm before delete | Ask before moving to the Trash. |
 | Behavior | Reopen last vault | Auto-open the last vault on launch. |
-| Behavior | Show file extensions | Show `.md` in the file tree. |
-| Git | Enable Git | Show the Git panel and turn on versioning. |
+| Behavior | Show file extensions | Show `.md` in the list of notes. |
+| Git | Enable Git | Show Git below the folders and turn on versioning. |
 | Git | Auto-commit | Commit changes automatically every N minutes (0 = off). |
 | Git | Confirm before discard | Ask before discarding all changes. |
 | About | — | App version, open vault, and config file location. |

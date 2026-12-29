@@ -18,7 +18,7 @@ use crate::config;
 use crate::error::{AppError, AppResult};
 use crate::export;
 use crate::git;
-use crate::index::{self, GraphData, NoteRef, TagCount};
+use crate::index::{self, GraphData, NoteInfo, NoteRef, TagCount};
 use crate::markdown::{self, RenderedNote};
 use crate::relink::{self, LinkChanges, OpenNote, Relinked};
 use crate::search::{self, TextHit};
@@ -274,22 +274,34 @@ pub async fn get_graph(state: State<'_, AppState>) -> AppResult<GraphData> {
     state.with_index(|index| Ok(index.graph()))
 }
 
-/// Notes that link to `path` (backlinks panel).
+/// Notes that link to `path`, each with the line that the link is in.
 #[tauri::command]
-pub async fn get_backlinks(state: State<'_, AppState>, path: String) -> AppResult<Vec<NoteRef>> {
-    state.with_index(|index| Ok(index.backlinks(&path)))
+pub async fn get_backlinks(state: State<'_, AppState>, path: String) -> AppResult<Vec<TextHit>> {
+    let notes = state.with_index(|index| Ok(index.backlinks(&path)))?;
+    // Read without holding on to the index.
+    let notes: Vec<(String, String)> = state.with_root(|root| {
+        let read = |note: NoteRef| {
+            let content = std::fs::read_to_string(root.join(&note.path)).unwrap_or_default();
+            (note.path, content)
+        };
+        Ok(notes.into_iter().map(read).collect())
+    })?;
+    state.with_index(|index| {
+        let mention = |(note, content): (String, String)| index.mention(note, &content, &path);
+        Ok(notes.into_iter().map(mention).collect())
+    })
+}
+
+/// Every note with what the list of notes shows of it.
+#[tauri::command]
+pub async fn list_notes(state: State<'_, AppState>) -> AppResult<Vec<NoteInfo>> {
+    state.with_index(|index| Ok(index.notes()))
 }
 
 /// Tag census across the vault (sorted by count).
 #[tauri::command]
 pub async fn get_tags(state: State<'_, AppState>) -> AppResult<Vec<TagCount>> {
     state.with_index(|index| Ok(index.tags()))
-}
-
-/// Notes carrying a given tag.
-#[tauri::command]
-pub async fn notes_with_tag(state: State<'_, AppState>, tag: String) -> AppResult<Vec<NoteRef>> {
-    state.with_index(|index| Ok(index.notes_with_tag(&tag)))
 }
 
 /// Resolve a raw wikilink target to a note path, if one exists.

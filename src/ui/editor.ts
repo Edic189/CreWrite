@@ -56,26 +56,29 @@ export interface EditorCallbacks {
   onImages: (images: File[]) => void;
 }
 
-// Theme matching the app's dark palette (CSS variables resolve at render time).
+// The app's colours (CSS variables resolve at render time). The editor is as high as
+// its text: what scrolls is the note around it.
 const appTheme = EditorView.theme(
   {
-    "&": { color: "var(--text)", backgroundColor: "var(--bg)", height: "100%" },
+    "&": { color: "var(--text)", flex: "1", minWidth: "0" },
     "&.cm-focused": { outline: "none" },
     ".cm-content": {
-      fontFamily: "var(--editor-font, var(--font-mono))",
-      fontSize: "var(--editor-font-size, 15px)",
-      lineHeight: "var(--editor-line-height, 1.7)",
-      padding: "24px 32px",
+      fontFamily: "var(--note-font)",
+      fontSize: "var(--note-font-size)",
+      lineHeight: "var(--note-line-height)",
+      padding: "0",
       caretColor: "var(--accent)",
     },
-    ".cm-scroller": { overflow: "auto", fontFamily: "var(--editor-font, var(--font-mono))" },
+    ".cm-line": { padding: "0 2px" },
+    ".cm-scroller": { fontFamily: "var(--note-font)" },
     ".cm-gutters": {
       backgroundColor: "var(--bg)",
       color: "var(--text-dim)",
       border: "none",
     },
     ".cm-cursor, .cm-dropCursor": { borderLeftColor: "var(--accent)" },
-    "&.cm-focused .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection":
+    // As exact as CodeMirror's own rule, or that one wins.
+    "&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection":
       { backgroundColor: "color-mix(in srgb, var(--accent) 25%, transparent)" },
     ".cm-activeLine": { backgroundColor: "var(--active-line)" },
     ".cm-matchingBracket": { backgroundColor: "color-mix(in srgb, var(--accent) 20%, transparent)", outline: "none" },
@@ -164,14 +167,13 @@ const appTheme = EditorView.theme(
 
 // Markdown token colors.
 const appHighlight = HighlightStyle.define([
-  { tag: t.heading, color: "var(--accent)", fontWeight: "700" },
+  { tag: t.heading, fontWeight: "700" },
   { tag: t.strong, fontWeight: "700" },
   { tag: t.emphasis, fontStyle: "italic" },
   { tag: t.strikethrough, textDecoration: "line-through" },
   { tag: [t.link, t.url], color: "var(--accent)" },
   { tag: t.monospace, fontFamily: "var(--font-mono)", color: "var(--accent-text)" },
   { tag: t.quote, color: "var(--text-dim)" },
-  { tag: t.list, color: "var(--accent)" },
   { tag: t.contentSeparator, color: "var(--text-dim)" },
   // Dim the markup characters themselves (#, **, -, > …).
   { tag: [t.processingInstruction, t.meta, t.punctuation], color: "var(--text-dim)" },
@@ -227,7 +229,8 @@ export class Editor {
   private debounceTimer: number | null = null;
   private debounceMs = 600;
 
-  constructor(mount: HTMLElement, private cb: EditorCallbacks) {
+  /** `scroller` is what scrolls the note that `mount` is in. */
+  constructor(mount: HTMLElement, private scroller: HTMLElement, private cb: EditorCallbacks) {
     const markdownShortcuts: KeyBinding[] = [
       { key: "Mod-b", run: toggleWrap("**") },
       { key: "Mod-i", run: toggleWrap("*") },
@@ -297,7 +300,6 @@ export class Editor {
     this.crlf = usesCrlf(content);
     this.cancelDebounce();
     openDoc(this.view, content, [this.editable.reconfigure(EditorView.editable.of(true))]);
-    this.view.scrollDOM.scrollTop = 0; // not where the last note was
     this.loading = false;
   }
 
@@ -372,32 +374,33 @@ export class Editor {
     this.debounceMs = Math.max(0, ms);
   }
 
-  /** The line (from 0, with a fraction for a place within it) at the top of the
-   * pane. */
+  /** The line (from 0, with a fraction for a place within it) at the top of what is
+   * seen of the note. 0 also while the text starts lower than that. */
   topLine(): number {
-    const { scrollDOM, contentDOM, state } = this.view;
-    if (scrollDOM.scrollTop <= 0) return 0;
-    const x = contentDOM.getBoundingClientRect().left + parseFloat(getComputedStyle(contentDOM).paddingLeft);
-    const y = scrollDOM.getBoundingClientRect().top + this.view.defaultLineHeight / 2;
-    const at = this.view.posAtCoords({ x, y }, false);
+    const { contentDOM, state } = this.view;
+    const { left, top } = contentDOM.getBoundingClientRect();
+    const seenFrom = this.scroller.getBoundingClientRect().top;
+    if (top >= seenFrom) return 0;
+    const y = seenFrom + this.view.defaultLineHeight / 2;
+    const at = this.view.posAtCoords({ x: left + 2, y }, false);
     const line = state.doc.lineAt(at);
     return line.number - 1 + (at - line.from) / (line.length + 1);
   }
 
-  /** Whether the pane is where `showLine(line)` puts it. */
+  /** Whether the note is where `showLine(line)` puts it. */
   isAt(line: number): boolean {
-    const { scrollTop, scrollHeight, clientHeight } = this.view.scrollDOM;
-    if (line <= 0) return scrollTop <= 0;
+    if (line <= 0) return this.topLine() === 0;
+    const { scrollTop, scrollHeight, clientHeight } = this.scroller;
     const top = this.view.coordsAtPos(this.placeOf(line))?.top;
     if (top === undefined) return false;
-    const offset = top - this.view.scrollDOM.getBoundingClientRect().top;
+    const offset = top - this.scroller.getBoundingClientRect().top;
     const isAtEnd = scrollTop >= scrollHeight - clientHeight - 1;
     return Math.abs(offset) < this.view.defaultLineHeight || (isAtEnd && offset > 0 && offset < clientHeight);
   }
 
   /** Scroll so that `line` (see `topLine`) is at the top. */
   showLine(line: number): void {
-    if (line <= 0) this.view.scrollDOM.scrollTop = 0;
+    if (line <= 0) this.scroller.scrollTop = 0;
     else {
       const at = this.placeOf(line);
       this.view.dispatch({ effects: EditorView.scrollIntoView(at, { y: "start", yMargin: 0 }) });
@@ -431,10 +434,15 @@ export class Editor {
 
   /** Focus the editor where it is scrolled to. */
   focus(): void {
-    const { scrollDOM } = this.view;
-    const { scrollTop } = scrollDOM;
+    const { scrollTop } = this.scroller;
     this.view.focus();
-    scrollDOM.scrollTop = scrollTop; // WebKit goes to the cursor, though told not to
+    this.scroller.scrollTop = scrollTop; // WebKit goes to the cursor, though told not to
+  }
+
+  /** Go on writing at the end of the text. */
+  focusEnd(): void {
+    this.view.dispatch({ selection: { anchor: this.view.state.doc.length }, scrollIntoView: true });
+    this.view.focus();
   }
 
   /** Hand over the images in `data`, if it has any. `at` is where to put them. */

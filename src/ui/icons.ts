@@ -1,49 +1,30 @@
-// Google Material Symbols (outlined, weight 400), downloaded locally to
-// src/assets/icons so the app stays offline/local-first. The raw SVG markup is
-// inlined (Vite `?raw`) so it inherits `currentColor` via CSS — see the
-// `.icon` rules in styles.css. Replaces the previous emoji glyphs.
+// The app's icons: lines on a 24 × 24 grid, in the colour of the text around them.
 
-import chevronRight from "../assets/icons/chevron_right.svg?raw";
-import close from "../assets/icons/close.svg?raw";
-import createNewFolder from "../assets/icons/create_new_folder.svg?raw";
-import deleteIcon from "../assets/icons/delete.svg?raw";
-import description from "../assets/icons/description.svg?raw";
-import download from "../assets/icons/download.svg?raw";
-import edit from "../assets/icons/edit.svg?raw";
-import folder from "../assets/icons/folder.svg?raw";
-import editSquare from "../assets/icons/edit_square.svg?raw";
-import expandMore from "../assets/icons/expand_more.svg?raw";
-import folderOpen from "../assets/icons/folder_open.svg?raw";
-import hub from "../assets/icons/hub.svg?raw";
-import merge from "../assets/icons/merge.svg?raw";
-import noteAdd from "../assets/icons/note_add.svg?raw";
-import settings from "../assets/icons/settings.svg?raw";
-import tag from "../assets/icons/tag.svg?raw";
-import visibility from "../assets/icons/visibility.svg?raw";
-
-const SVGS = {
-  chevronRight,
-  close,
-  createNewFolder,
-  delete: deleteIcon,
-  description,
-  download,
-  edit,
-  rename: editSquare,
-  expandMore,
-  folder,
-  folderOpen,
-  hub,
-  merge,
-  noteAdd,
-  settings,
-  tag,
-  visibility,
+const SHAPES = {
+  back: '<path d="M15 6l-6 6 6 6"/>',
+  book: '<path d="M12 7.500V20"/><path d="M3 5h6a3 3 0 0 1 3 3 3 3 0 0 1 3-3h6v13h-7a2 2 0 0 0-2 2 2 2 0 0 0-2-2H3z"/>',
+  calendar: '<rect x="3.500" y="5" width="17" height="15.500" rx="2.500"/><path d="M3.500 10h17M8 3v4M16 3v4"/>',
+  close: '<path d="M6 6l12 12M18 6L6 18"/>',
+  down: '<path d="M6 9l6 6 6-6"/>',
+  folder:
+    '<path d="M3 6.500A1.500 1.500 0 0 1 4.500 5H9l2 2.500h8.500A1.500 1.500 0 0 1 21 9v8.500a1.500 1.500 0 0 1-1.500 1.500h-15A1.500 1.500 0 0 1 3 17.500z"/>',
+  forward: '<path d="M9 6l6 6-6 6"/>',
+  git: '<circle cx="6" cy="5.500" r="2.300"/><circle cx="6" cy="18.500" r="2.300"/><circle cx="18" cy="8" r="2.300"/><path d="M6 8v8M18 10.500c0 4-6 3.500-11 6"/>',
+  graph:
+    '<circle cx="6" cy="7" r="2.500"/><circle cx="18" cy="9" r="2.500"/><circle cx="10" cy="18" r="2.500"/><path d="M8.500 7.400l7 1.200M7 9.300l2.200 6.300M16.200 10.900l-4.500 5.300"/>',
+  link: '<path d="M10 13a4.500 4.500 0 0 0 6.800.5l3-3a4.500 4.500 0 0 0-6.400-6.400L12 5.500"/><path d="M14 11a4.500 4.500 0 0 0-6.800-.5l-3 3a4.500 4.500 0 0 0 6.400 6.400L12 18.500"/>',
+  lists: '<rect x="3" y="4" width="18" height="16" rx="2.500"/><path d="M9 4v16"/>',
+  more: '<circle cx="5.500" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="18.500" cy="12" r="1"/>',
+  newNote: '<path d="M12 20h9"/><path d="M16.500 3.500a2.100 2.100 0 0 1 3 3L7 19l-4 1 1-4z"/>',
+  notes: '<path d="M8 6h12M8 12h12M8 18h12M4 6v.01M4 12v.01M4 18v.01"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  settings: '<path d="M4 7h9M18 7h2M4 17h2M11 17h9"/><circle cx="15.500" cy="7" r="2.300"/><circle cx="8.500" cy="17" r="2.300"/>',
+  tag: '<path d="M5 9h14M5 15h14M10 4L8 20M16 4l-2 16"/>',
 } as const;
 
-export type IconName = keyof typeof SVGS;
+export type IconName = keyof typeof SHAPES;
 
-/** Raw SVG markup for an icon, wrapped so CSS can size/color it via `.icon`. */
+/** Markup of an icon. CSS sizes it by `.icon`. */
 export function iconSvg(name: IconName): string {
-  return `<span class="icon">${SVGS[name]}</span>`;
+  return `<svg class="icon" viewBox="0 0 24 24" aria-hidden="true">${SHAPES[name]}</svg>`;
 }

@@ -14,7 +14,7 @@ import type {
   LinkChanges,
   GitStatus,
   GraphData,
-  NoteRef,
+  NoteInfo,
   Renamed,
   RenderedNote,
   Settings,
@@ -217,19 +217,19 @@ export function getGraph(): Promise<GraphData> {
   return invoke<GraphData>("get_graph");
 }
 
-/** Get the notes that link to `path` (backlinks). */
-export function getBacklinks(path: string): Promise<NoteRef[]> {
-  return invoke<NoteRef[]>("get_backlinks", { path });
+/** Get the notes that link to `path`, each with the line that the link is in. */
+export function getBacklinks(path: string): Promise<TextHit[]> {
+  return invoke<TextHit[]>("get_backlinks", { path });
+}
+
+/** Get every note with what the list of notes shows of it. */
+export function listNotes(): Promise<NoteInfo[]> {
+  return invoke<NoteInfo[]>("list_notes");
 }
 
 /** Get the vault-wide tag census (sorted by count). */
 export function getTags(): Promise<TagCount[]> {
   return invoke<TagCount[]>("get_tags");
-}
-
-/** Get the notes carrying a given tag. */
-export function notesWithTag(tag: string): Promise<NoteRef[]> {
-  return invoke<NoteRef[]>("notes_with_tag", { tag });
 }
 
 /** Resolve a raw wikilink target to a note path, if one exists. */

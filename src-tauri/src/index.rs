@@ -13,11 +13,13 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
+use std::time::UNIX_EPOCH;
 
 use serde::Serialize;
 
 use crate::error::AppResult;
-use crate::markdown::{self, Extracted, ResolvedLink};
+use crate::markdown::{self, Extracted, ResolvedLink, Target};
+use crate::search::{shorten_end, shorten_start, TextHit};
 use crate::vault::{is_markdown, join, name_key, note_name, parent, strip_md_ext, tree};
 
 /// One indexed note's extracted metadata.
@@ -31,6 +33,10 @@ struct NoteEntry {
     links: BTreeSet<String>,
     /// Tags (without the leading `#`).
     tags: Vec<String>,
+    /// How its text starts.
+    excerpt: String,
+    /// When the file was last changed, in milliseconds since 1970.
+    modified: u64,
 }
 
 /// Cached, queryable vault index.
@@ -87,12 +93,24 @@ pub struct GraphData {
     pub edges: Vec<GraphEdge>,
 }
 
-/// A note referenced by path + title (used for backlinks and tag results).
+/// A note referenced by path + title (used for backlinks).
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NoteRef {
     pub path: String,
     pub title: String,
+}
+
+/// What the list of notes shows of one.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NoteInfo {
+    pub path: String,
+    /// How its text starts, without markup.
+    pub excerpt: String,
+    /// When the file was last changed, in milliseconds since 1970.
+    pub modified: u64,
+    pub tags: Vec<String>,
 }
 
 /// A tag with how many notes carry it.
@@ -107,16 +125,27 @@ pub struct TagCount {
 pub fn build(root: &Path) -> AppResult<VaultIndex> {
     let files = tree::collect_readable_files(root)?;
     let mut notes = Vec::with_capacity(files.len());
+    let mut times = Vec::with_capacity(files.len());
 
     for path in files {
         let abs = root.join(&path);
         // An unreadable file shouldn't fail the whole index — treat as empty.
         let content = std::fs::read_to_string(&abs).unwrap_or_default();
+        times.push(modified(&abs).unwrap_or(0));
         notes.push((path, markdown::extract(&content)));
     }
 
     let images = tree::collect_images(root)?;
-    Ok(VaultIndex::new(notes, Resolver::new(images.iter().map(String::as_str))))
+    let mut index = VaultIndex::new(notes, Resolver::new(images.iter().map(String::as_str)));
+    for (note, time) in index.notes.iter_mut().zip(times) {
+        note.modified = time;
+    }
+    Ok(index)
+}
+
+fn modified(path: &Path) -> Option<u64> {
+    let time = std::fs::metadata(path).ok()?.modified().ok()?;
+    u64::try_from(time.duration_since(UNIX_EPOCH).ok()?.as_millis()).ok()
 }
 
 impl VaultIndex {
@@ -134,6 +163,8 @@ impl VaultIndex {
                     title: found.title.unwrap_or_else(|| note_name(&path).to_string()),
                     links: by_name.chain(by_path).map(str::to_string).collect(),
                     tags: found.tags,
+                    excerpt: found.excerpt,
+                    modified: 0,
                     path,
                 }
             })
@@ -214,6 +245,44 @@ impl VaultIndex {
         refs
     }
 
+    /// Where `note`, one of the [`backlinks`](Self::backlinks) of `path`, links to it.
+    pub fn mention(&self, note: String, content: &str, path: &str) -> TextHit {
+        const SHOWN: usize = 90;
+        let leads_there = |target: Target| match target {
+            Target::Name(name) => self.resolver.resolve(name) == Some(path),
+            Target::File(file) => {
+                self.resolver.follow(&note, file).is_some_and(|(found, _)| found == path)
+            }
+        };
+        let Some(link) = markdown::find_link(content, leads_there) else {
+            return TextHit { path: note, ..Default::default() }; // changed since it was indexed
+        };
+        // As the editor counts, where a line break is one character.
+        let place = |at: usize| {
+            let text = &content[..at];
+            text.encode_utf16().count() - text.matches("\r\n").count()
+        };
+        TextHit {
+            before: shorten_start(&link.before, SHOWN),
+            matched: link.label,
+            after: shorten_end(&link.after, SHOWN),
+            from: place(link.range.start),
+            to: place(link.range.end),
+            path: note,
+        }
+    }
+
+    /// Every note, by path.
+    pub fn notes(&self) -> Vec<NoteInfo> {
+        let info = |note: &NoteEntry| NoteInfo {
+            path: note.path.clone(),
+            excerpt: note.excerpt.clone(),
+            modified: note.modified,
+            tags: note.tags.clone(),
+        };
+        self.notes.iter().map(info).collect()
+    }
+
     /// Tag census, sorted by descending count then tag name.
     pub fn tags(&self) -> Vec<TagCount> {
         let mut counts: BTreeMap<String, u32> = BTreeMap::new();
@@ -228,22 +297,6 @@ impl VaultIndex {
             .collect();
         out.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.tag.cmp(&b.tag)));
         out
-    }
-
-    /// Notes carrying `tag` (case-insensitive), sorted by title.
-    pub fn notes_with_tag(&self, tag: &str) -> Vec<NoteRef> {
-        let needle = tag.trim_start_matches('#').to_lowercase();
-        let mut refs: Vec<NoteRef> = self
-            .notes
-            .iter()
-            .filter(|n| n.tags.iter().any(|t| t.to_lowercase() == needle))
-            .map(|n| NoteRef {
-                path: n.path.clone(),
-                title: n.title.clone(),
-            })
-            .collect();
-        refs.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
-        refs
     }
 }
 
@@ -422,7 +475,19 @@ mod tests {
     }
 
     #[test]
-    fn tag_census_and_lookup() {
+    fn mentions_say_where_the_link_is() {
+        let idx = index(vec![note("x/Čaj.md", &[], &[]), note("x/a.md", &["Čaj"], &[])]);
+        let content = "\u{feff}🎉 prvi\r\nU [čaju](Čaj.md) je sve.\r\n[[Čaj]]";
+        let hit = idx.mention("x/a.md".into(), content, "x/Čaj.md");
+        assert_eq!((hit.before.as_str(), hit.matched.as_str(), hit.after.as_str()), ("U ", "čaju", " je sve."));
+        let units: Vec<u16> = content.replace("\r\n", "\n").encode_utf16().collect();
+        assert_eq!(String::from_utf16(&units[hit.from..hit.to]).unwrap(), "[čaju](Čaj.md)");
+        let gone = idx.mention("x/a.md".into(), "nema je više", "x/Čaj.md");
+        assert_eq!(gone, TextHit { path: "x/a.md".into(), ..Default::default() });
+    }
+
+    #[test]
+    fn tag_census() {
         let idx = index(vec![
             note("A.md", &[], &["x", "y"]),
             note("B.md", &[], &["x"]),
@@ -430,8 +495,5 @@ mod tests {
         let tags = idx.tags();
         assert_eq!(tags[0].tag, "x"); // highest count first
         assert_eq!(tags[0].count, 2);
-        let with_x = idx.notes_with_tag("x");
-        assert_eq!(with_x.len(), 2);
-        assert_eq!(idx.notes_with_tag("#X").len(), 2); // hash + case tolerant
     }
 }
