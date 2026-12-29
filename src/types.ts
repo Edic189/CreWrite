@@ -170,12 +170,14 @@ export const DEFAULT_SETTINGS: Settings = {
 };
 
 /** App version + config location (from the `app_info` command). */
-/** What the backend can't draw itself for a PDF: Mermaid diagrams (by source) and
- * characters its fonts lack. */
+/** What the backend can't draw itself: Mermaid diagrams (by source), images, formulas and,
+ * for a PDF, characters its fonts lack. */
 export interface ExportImagesNeeded {
   diagrams: string[];
   /** Paths of images in the vault. */
   pictures: string[];
+  /** With their `$` or `$$` signs. */
+  formulas: string[];
   glyphs: string[];
 }
 
@@ -188,10 +190,17 @@ export interface Drawing {
   height: number;
 }
 
+/** Its sizes are for the text around it being 1 high ("em"). */
+export interface FormulaDrawing extends Drawing {
+  /** How much of its height is under the line that the text stands on. */
+  below: number;
+}
+
 /** What `ExportImagesNeeded` lists, drawn, by the same strings. */
 export interface ExportImages {
   diagrams: Record<string, Drawing>;
   pictures: Record<string, Drawing>;
+  formulas: Record<string, FormulaDrawing>;
   /** PNGs in base64. */
   glyphs: Record<string, string>;
 }

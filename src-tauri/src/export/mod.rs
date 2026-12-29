@@ -4,7 +4,7 @@
 //! Markdown is parsed into a tree of blocks ([`blocks`]) and rendered to DOCX
 //! ([`docx`]) or PDF ([`pdf`]). What only the webview can draw, it draws
 //! beforehand ([`images_needed`]): Mermaid diagrams, the images in the vault (it
-//! knows all their formats), and characters that the PDF fonts lack.
+//! knows all their formats), formulas, and characters that the PDF fonts lack.
 
 mod blocks;
 mod docx;
@@ -36,6 +36,8 @@ pub struct Images {
     pub diagrams: HashMap<String, Drawing>,
     /// Images in the vault, by their path.
     pub pictures: HashMap<String, Drawing>,
+    /// Formulas, by their source with its `$` or `$$` signs.
+    pub formulas: HashMap<String, Formula>,
     /// Characters the PDF fonts lack, as PNGs.
     pub glyphs: HashMap<String, Vec<u8>>,
 }
@@ -48,6 +50,14 @@ pub struct Drawing {
     /// The size it has on the screen, in CSS pixels. It may be drawn in more.
     pub width: f64,
     pub height: f64,
+}
+
+/// A formula. Its sizes are for the text around it being 1 high, so in "em".
+#[derive(Debug)]
+pub struct Formula {
+    pub drawing: Drawing,
+    /// How much of its height goes below the line that the text stands on.
+    pub below: f64,
 }
 
 impl Drawing {
@@ -74,6 +84,7 @@ fn fit(size: (f64, f64), room: (f64, f64)) -> (f64, f64) {
 pub struct ImagesNeeded {
     pub diagrams: Vec<String>,
     pub pictures: Vec<String>,
+    pub formulas: Vec<String>,
     pub glyphs: Vec<String>,
 }
 
@@ -90,7 +101,8 @@ pub fn images_needed(docs: &[ExportDoc], format: &str) -> AppResult<ImagesNeeded
     // Word shows any character by itself.
     let scanner = if format == "pdf" { Some(pdf::GlyphScanner::new()?) } else { None };
     let mut needed = ImagesNeeded::default();
-    let (mut diagrams, mut pictures, mut glyphs) = (HashSet::new(), HashSet::new(), HashSet::new());
+    let (mut diagrams, mut pictures) = (HashSet::new(), HashSet::new());
+    let (mut formulas, mut glyphs) = (HashSet::new(), HashSet::new());
     let add = |seen: &mut HashSet<String>, list: &mut Vec<String>, key: &str| {
         if !key.is_empty() && seen.insert(key.to_string()) {
             list.push(key.to_string());
@@ -105,6 +117,7 @@ pub fn images_needed(docs: &[ExportDoc], format: &str) -> AppResult<ImagesNeeded
             }
             Shown::Diagram(source) => add(&mut diagrams, &mut needed.diagrams, source.trim()),
             Shown::Picture(picture) => add(&mut pictures, &mut needed.pictures, &picture.path),
+            Shown::Formula(source) => add(&mut formulas, &mut needed.formulas, source),
         });
     }
     Ok(needed)
@@ -253,6 +266,25 @@ mod tests {
             assert_eq!(&convert(&note(md), "pdf", &images).unwrap()[..5], b"%PDF-");
         }
         assert_eq!(&convert(&note(""), "pdf", &Images::default()).unwrap()[..5], b"%PDF-");
+    }
+
+    #[test]
+    fn formulas_are_drawn_or_shown_as_written() {
+        let md = "Tekst $a$, $b$.\n\n$$\nc\n$$\n\n# Naslov $a$\n\n| $a$ |\n|---|\n\n> $$c$$";
+        let docs = [note(md)];
+        for format in ["docx", "pdf"] {
+            let needed = images_needed(&docs, format).unwrap();
+            assert_eq!(needed.formulas, ["$a$", "$b$", "$$c$$"]);
+        }
+        let mut images = Images::default();
+        for (source, data) in [("$a$", png(40, 30)), ("$b$", vec![1, 2]), ("$$c$$", png(4000, 300))] {
+            let drawing = Drawing { data, width: 90.0, height: 1.5 };
+            images.formulas.insert(source.into(), Formula { drawing, below: 0.5 });
+        }
+        for images in [images, Images::default()] {
+            assert_eq!(&convert(&docs[0], "docx", &images).unwrap()[..2], b"PK");
+            assert_eq!(&convert(&docs[0], "pdf", &images).unwrap()[..5], b"%PDF-");
+        }
     }
 
     #[test]

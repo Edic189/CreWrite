@@ -1319,7 +1319,7 @@ summary.callout-title {
   text-decoration-style: dashed;
 }
 
-:is(.md-body .tag, .cm-tag) {
+:is(.md-body .tag[data-tag], .cm-tag) {
   color: var(--accent-text);
   background: color-mix(in srgb, var(--accent) 12%, transparent);
   border-radius: 8px;
@@ -1327,7 +1327,7 @@ summary.callout-title {
   font-size: 0.85em;
   cursor: pointer;
 }
-:is(.md-body .tag, .cm-tag):hover {
+:is(.md-body .tag[data-tag], .cm-tag):hover {
   background: color-mix(in srgb, var(--accent) 24%, transparent);
 }
 
@@ -1636,6 +1636,61 @@ summary.callout-title {
   height: auto;
   margin: 0 auto;
 }
+
+/* Formulas. */
+:root .katex {
+  font-size: 1.12em;
+}
+.math-display,
+.cm-display-formula {
+  display: block;
+  overflow: auto hidden;
+  text-align: center;
+  text-indent: 0;
+}
+.math-display {
+  margin: 0.8em 0;
+}
+.cm-display-formula {
+  padding: 0.5em 0;
+  cursor: text;
+  white-space: normal;
+}
+.cm-display-formula-under {
+  padding-top: 0.8em;
+  cursor: default;
+}
+:is(.math-display, .cm-display-formula) .katex-display {
+  margin: 0;
+  padding: 2px 0;
+}
+.cm-formula-source,
+.cm-formula-source span {
+  color: var(--text-dim);
+}
+.cm-formula-source {
+  font-family: var(--font-mono);
+  font-size: 0.88em;
+}
+.formula-error {
+  color: var(--error);
+  font-family: var(--font-mono);
+  font-size: 0.85em;
+}
+/* Where one is laid out to make an image of it. */
+.formula-image {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: max-content;
+  visibility: hidden;
+  color: #000;
+  line-height: 1.2;
+}
+.formula-image .katex-display {
+  margin: 0;
+}
+
 .mermaid-rendered {
   display: flex;
   justify-content: center;

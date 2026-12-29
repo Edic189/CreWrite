@@ -2,12 +2,12 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
-import { ensureSyntaxTree } from "@codemirror/language";
 import { EditorState } from "@codemirror/state";
 
 import { cursor, setHeld } from "../src/ui/cursorPlaces.ts";
-import { drawDiagrams, intoDiagram } from "../src/ui/liveDiagrams.ts";
+import { drawBlocks, intoBlock } from "../src/ui/liveBlocks.ts";
 import { noteSyntax } from "../src/ui/noteSyntax.ts";
+import { parsed } from "./parsed.ts";
 
 const parser = markdown({ base: markdownLanguage, extensions: noteSyntax });
 
@@ -15,10 +15,9 @@ const parser = markdown({ base: markdownLanguage, extensions: noteSyntax });
  * (or the line it is under), and its source. */
 function diagrams(text: string): string[] {
   const at = text.indexOf("¦");
-  const state = EditorState.create({ doc: text.replace("¦", ""), extensions: parser });
-  ensureSyntaxTree(state, state.doc.length, 5000);
+  const state = parsed(EditorState.create({ doc: text.replace("¦", ""), extensions: parser }));
   const found: string[] = [];
-  drawDiagrams(state, at < 0 ? [] : [at], false).between(0, state.doc.length, (from, to, { spec }) => {
+  drawBlocks(state, at < 0 ? [] : [at], false).between(0, state.doc.length, (from, to, { spec }) => {
     const [first, last] = [from, to].map((place) => state.doc.lineAt(place).number);
     found.push(`${spec.widget.isUnder ? "under " : ""}${first}-${last}: ${spec.widget.source}`);
   });
@@ -51,17 +50,16 @@ test("leaves alone what isn't a whole diagram", () => {
 
 test("the arrow keys go into a drawn diagram", () => {
   const doc = "a\n```mermaid\npie\n```\nb\n\nc";
-  const state = EditorState.create({ doc, extensions: parser });
-  ensureSyntaxTree(state, doc.length, 5000);
-  const drawn = drawDiagrams(state, [], false);
-  const from = (text: string, isDown: boolean) => intoDiagram(state, drawn, doc.indexOf(text), isDown);
+  const state = parsed(EditorState.create({ doc, extensions: parser }));
+  const drawn = drawBlocks(state, [], false);
+  const from = (text: string, isDown: boolean) => intoBlock(state, drawn, doc.indexOf(text), isDown);
   assert.equal(from("a\n", true), doc.indexOf("```mermaid"));
   assert.equal(from("b\n", false), doc.indexOf("```\nb"));
   assert.equal(from("a\n", false), null, "nothing is above");
   assert.equal(from("b\n", true), null);
-  assert.equal(intoDiagram(state, drawn, doc.length, true), null, "nothing is under");
+  assert.equal(intoBlock(state, drawn, doc.length, true), null, "nothing is under");
   // While its source is shown, there is nothing to go into.
-  assert.equal(intoDiagram(state, drawDiagrams(state, [doc.indexOf("pie")], false), 0, true), null);
+  assert.equal(intoBlock(state, drawBlocks(state, [doc.indexOf("pie")], false), 0, true), null);
 });
 
 test("while the mouse button is down, nothing is shown or hidden", () => {

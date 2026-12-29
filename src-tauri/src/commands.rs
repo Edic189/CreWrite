@@ -390,8 +390,8 @@ pub async fn app_info(app: AppHandle) -> AppResult<AppInfo> {
 /// Export notes to `format` ("docx" | "pdf"), converted in-process (no external
 /// tools). Opens a native Save dialog (single/combined) or a folder picker
 /// (one-per-note), and asks before replacing files in that folder. Returns the
-/// number of files written, or `None` if cancelled. `diagrams`, `pictures` and
-/// `glyphs` are the drawings of what [`export_images_needed`] asked for.
+/// number of files written, or `None` if cancelled. `diagrams`, `pictures`,
+/// `formulas` and `glyphs` are the drawings of what [`export_images_needed`] asked for.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn export_documents(
@@ -404,6 +404,7 @@ pub async fn export_documents(
     format: String,
     diagrams: HashMap<String, Base64Drawing>,
     pictures: HashMap<String, Base64Drawing>,
+    formulas: HashMap<String, Base64Formula>,
     glyphs: HashMap<String, String>,
 ) -> AppResult<Option<u32>> {
     let docs = state
@@ -411,6 +412,7 @@ pub async fn export_documents(
     let images = export::Images {
         diagrams: decode_all(diagrams, Base64Drawing::decode),
         pictures: decode_all(pictures, Base64Drawing::decode),
+        formulas: decode_all(formulas, Base64Formula::decode),
         glyphs: decode_all(glyphs, |png| decode_base64(&png)),
     };
     let ext = if format == "pdf" { "pdf" } else { "docx" };
@@ -574,6 +576,21 @@ pub struct Base64Drawing {
     data: String,
     width: f64,
     height: f64,
+}
+
+/// See [`export::Formula`].
+#[derive(serde::Deserialize)]
+pub struct Base64Formula {
+    #[serde(flatten)]
+    drawing: Base64Drawing,
+    below: f64,
+}
+
+impl Base64Formula {
+    fn decode(self) -> Option<export::Formula> {
+        let drawing = self.drawing.decode()?;
+        self.below.is_finite().then_some(export::Formula { drawing, below: self.below })
+    }
 }
 
 impl Base64Drawing {

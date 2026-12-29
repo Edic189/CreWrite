@@ -10,7 +10,10 @@ import type { SyntaxNode } from "@lezer/common";
 import { calloutAt } from "./callouts.ts";
 import { cursor, cursorPlaces, setHeld } from "./cursorPlaces.ts";
 import { Drawing, type Span } from "./drawing.ts";
-import { diagramOf, liveDiagrams } from "./liveDiagrams.ts";
+import { formulaOf } from "./formulaSyntax.ts";
+import { liveBlocks } from "./liveBlocks.ts";
+import { diagramOf } from "./liveDiagrams.ts";
+import { displayFormulaOf, FormulaWidget } from "./liveFormulas.ts";
 import { imageOf, ImageWidget } from "./liveImages.ts";
 import { textStart } from "./noteSyntax.ts";
 import { drawProperty } from "./properties.ts";
@@ -247,6 +250,19 @@ export function drawNote(
         }
         break;
       }
+      case "Formula": {
+        const formula = isShown(from, to) ? null : formulaOf(doc, node);
+        if (formula) drawing.replace(from, to, new FormulaWidget(formula.source));
+        else mark(from, to, "cm-formula-source");
+        return false;
+      }
+      case "DisplayFormula":
+      case "FormulaBlock": {
+        const formula = displayFormulaOf(state, node);
+        // Otherwise liveBlocks draws it.
+        if (!formula || isShown(formula.from, formula.to)) mark(from, to, "cm-formula-source");
+        return false;
+      }
       case "Escape":
         if (!isShown(from, to)) hide(from, from + 1);
         break;
@@ -297,7 +313,7 @@ export function drawNote(
       case "CodeBlock":
       case "FencedCode": {
         const diagram = showMarkup ? null : diagramOf(state, node);
-        if (diagram && !isShown(diagram.from, diagram.to)) return false; // liveDiagrams draws it
+        if (diagram && !isShown(diagram.from, diagram.to)) return false; // liveBlocks draws it
         lines(node, span, "cm-code-block");
         const [open, close] = node.getChildren("CodeMark");
         const language = node.getChild("CodeInfo");
@@ -513,7 +529,7 @@ export function liveView(options: LiveOptions): Extension {
   });
   // Below the colours of the syntax, or those would cut the boxes at the start of a line.
   if (options.showMarkup) return [cursorPlaces, Prec.low(plugin)];
-  return [cursorPlaces, Prec.low(plugin), liveDiagrams, tableCells, EditorView.editorAttributes.of({ class: "cm-drawn" })];
+  return [cursorPlaces, Prec.low(plugin), liveBlocks, tableCells, EditorView.editorAttributes.of({ class: "cm-drawn" })];
 }
 
 /** Go to the text of a footnote, if `source` is a link to one. */

@@ -39,13 +39,14 @@ function parentOf(state: EditorState, at: number, names: RegExp): SyntaxNode | n
   return null;
 }
 
+/** Whether `at` is in code or a formula, where nothing is markup. */
 export function isInCode(state: EditorState, at: number): boolean {
-  return parentOf(state, at, /^(FencedCode|CodeBlock|InlineCode)$/) !== null;
+  return parentOf(state, at, /^(FencedCode|CodeBlock|InlineCode|Formula|DisplayFormula|FormulaBlock)$/) !== null;
 }
 
-/** Whether `at` is in text, not in code, a table or the properties. */
+/** Whether `at` is in text, not in code, a formula, a table or the properties. */
 export function isInText(state: EditorState, at: number): boolean {
-  return at >= textStart(state.doc) && !parentOf(state, at, /^(FencedCode|CodeBlock|InlineCode|Table)$/);
+  return at >= textStart(state.doc) && !parentOf(state, at, /^Table$/) && !isInCode(state, at);
 }
 
 /** Make the selected lines headings, items… or, if they are that already, plain text. */
@@ -99,6 +100,7 @@ export function insertBlock(state: EditorState, block: string): TransactionSpec 
 
 export const CALLOUT = "> [!note]\n> ¦";
 export const CODE = "```\n¦\n```";
+export const FORMULA = "$$\n¦\n$$";
 export const DIAGRAM = "```mermaid\nflowchart LR\n  ¦Start --> End\n```";
 export const TABLE = "| ¦ |  |\n| --- | --- |\n|  |  |";
 export const RULE = "---\n¦";

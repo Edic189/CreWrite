@@ -29,7 +29,6 @@ import {
   isAppError,
   type AppInfo,
   type ChangeEvent,
-  type Drawing,
   type ExportImages,
   type FileNode,
   type Relinked,
@@ -49,6 +48,7 @@ import { iconSvg } from "./ui/icons";
 import { glyphToPngBase64 } from "./ui/glyphImage";
 import { Mentions } from "./ui/mentions";
 import { type MenuItem, openMenu } from "./ui/menu";
+import { drawFormula } from "./ui/formulaImage";
 import { drawMermaid } from "./ui/mermaidImage";
 import { confirmDialog, promptText } from "./ui/modal";
 import { type ListedNote, NoteList } from "./ui/noteList";
@@ -629,9 +629,9 @@ async function insertImages(images: File[]): Promise<void> {
   if (error !== null) reportError("save image", error);
 }
 
-/** Draw what the export can't: diagrams, images, and characters that the PDF fonts
- * lack. Where one fails, the file gets the diagram's source, the image's description
- * or an empty box. Returns how many diagrams and images that is. */
+/** Draw what the export can't: diagrams, images, formulas, and characters that the PDF
+ * fonts lack. Where one fails, the file gets its source, the image's description or an
+ * empty box. Returns how many that is, without the characters. */
 async function drawExportImages(opts: ExportOptions, images: ExportImages): Promise<number> {
   const needed = await api.exportImagesNeeded(
     opts.scope,
@@ -642,13 +642,13 @@ async function drawExportImages(opts: ExportOptions, images: ExportImages): Prom
   );
   for (const glyph of needed.glyphs) images.glyphs[glyph] = glyphToPngBase64(glyph);
 
-  const total = needed.diagrams.length + needed.pictures.length;
+  const total = needed.diagrams.length + needed.pictures.length + needed.formulas.length;
   let done = 0;
   let failed = 0;
-  const drawAll = async (
+  const drawAll = async <T>(
     keys: string[],
-    draw: (key: string) => Promise<Drawing>,
-    drawings: Record<string, Drawing>,
+    draw: (key: string) => Promise<T>,
+    drawings: Record<string, T>,
   ) => {
     for (const key of keys) {
       setSaveStatus(`Preparing image ${++done} of ${total}…`);
@@ -662,6 +662,7 @@ async function drawExportImages(opts: ExportOptions, images: ExportImages): Prom
   };
   await drawAll(needed.diagrams, drawMermaid, images.diagrams);
   await drawAll(needed.pictures, drawVaultImage, images.pictures);
+  await drawAll(needed.formulas, drawFormula, images.formulas);
   if (total) setSaveStatus("Exporting…");
   return failed;
 }
@@ -670,7 +671,7 @@ async function drawExportImages(opts: ExportOptions, images: ExportImages): Prom
 async function runExport(opts: ExportOptions): Promise<void> {
   try {
     setSaveStatus("Exporting…");
-    const images: ExportImages = { diagrams: {}, pictures: {}, glyphs: {} };
+    const images: ExportImages = { diagrams: {}, pictures: {}, formulas: {}, glyphs: {} };
     const failed = await drawExportImages(opts, images);
     const count = await api.exportDocuments(
       opts.scope,
@@ -684,7 +685,7 @@ async function runExport(opts: ExportOptions): Promise<void> {
       setSaveStatus("Saved");
       return;
     }
-    const missing = failed ? ` · ${failed} image${failed === 1 ? "" : "s"} could not be included` : "";
+    const missing = failed ? ` · ${failed} image${failed === 1 ? " or formula" : "s or formulas"} could not be drawn` : "";
     setSaveStatus(`Exported ${count} file${count === 1 ? "" : "s"}${missing}`);
   } catch (err) {
     reportError("export", err);

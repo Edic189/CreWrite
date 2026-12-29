@@ -30,6 +30,7 @@ use serde::Serialize;
 
 use crate::callouts::{self, mark_callouts};
 use crate::highlight::mark_highlights;
+use crate::math::Source;
 use crate::vault::images::media_type;
 use crate::vault::is_web_address;
 
@@ -108,7 +109,14 @@ fn gfm_options() -> Options {
     options.insert(Options::ENABLE_STRIKETHROUGH);
     options.insert(Options::ENABLE_TASKLISTS);
     options.insert(Options::ENABLE_SMART_PUNCTUATION);
+    options.insert(Options::ENABLE_MATH);
     options
+}
+
+/// What the parser finds in a note's body.
+fn parse<'s>(source: &'s Source) -> impl Iterator<Item = (Event<'s>, Range<usize>)> + 's {
+    let events = Parser::new_ext(source.text(), gfm_options()).into_offset_iter();
+    events.map(|(event, range)| (source.restore(event, &range), range))
 }
 
 /// Render raw note text into sanitized HTML, parsed frontmatter, and the
@@ -143,8 +151,8 @@ pub fn render(
     let mut raw_html = String::new();
     let mut task = 0usize;
     let mut in_note_link = false;
-    let events = Parser::new_ext(&transformed, gfm_options()).into_offset_iter();
-    let events = mark_highlights(&transformed, events);
+    let source = Source::new(&transformed);
+    let events = mark_highlights(&transformed, parse(&source));
     let events = mark_callouts(&transformed, events, |callout, part, range| {
         let (block, title) = if callout.fold.is_some() { ("details", "summary") } else { ("div", "p") };
         let html = match part {
@@ -284,11 +292,14 @@ fn plain_text(markdown: &str, with_headings: bool) -> String {
     let markdown = label_wikilinks(markdown);
     let mut text = String::new();
     let mut hidden = 0;
-    for event in Parser::new_ext(&markdown, gfm_options()) {
+    for (event, _) in parse(&Source::new(&markdown)) {
         match event {
             Event::Start(tag) if is_hidden(&tag.to_end()) => hidden += 1,
             Event::End(tag) if is_hidden(&tag) => hidden -= 1,
-            Event::Text(part) | Event::Code(part) if hidden == 0 => text.push_str(&part),
+            Event::Text(part) | Event::Code(part) | Event::InlineMath(part) if hidden == 0 => {
+                text.push_str(&part);
+            }
+            Event::DisplayMath(part) if with_headings => text.push_str(&part),
             Event::SoftBreak | Event::HardBreak => text.push(' '),
             Event::End(TagEnd::Paragraph | TagEnd::Item | TagEnd::Heading(_) | TagEnd::TableCell) => {
                 text.push(' ');
@@ -361,8 +372,7 @@ pub fn find_link(content: &str, mut is_it: impl FnMut(Target) -> bool) -> Option
 /// on what is a task (quotes, callouts, nested lists, code blocks…).
 pub fn toggle_task(content: &str, index: usize) -> Option<String> {
     let (_, body) = split_frontmatter(content);
-    let (checked, range) = Parser::new_ext(body, gfm_options())
-        .into_offset_iter()
+    let (checked, range) = parse(&Source::new(body))
         .filter_map(|(event, range)| match event {
             Event::TaskListMarker(checked) => Some((checked, range)),
             _ => None,
@@ -575,7 +585,8 @@ fn written_urls(body: &str) -> Vec<WrittenUrl> {
     if !body.contains("]:") {
         return urls;
     }
-    let events = Parser::new_ext(body, gfm_options()).into_offset_iter();
+    let source = Source::new(body);
+    let events = Parser::new_ext(source.text(), gfm_options()).into_offset_iter();
     for (_, def) in events.reference_definitions().iter() {
         // `[label]: url`
         let mut escaped = false;
@@ -677,7 +688,7 @@ fn map_text<F: FnMut(&str) -> String>(
 /// What the Markdown parser finds in a note's body, so that this always agrees with
 /// what gets rendered.
 struct Parts {
-    /// Where `[[..]]` and `#..` mean nothing special: code, Markdown links
+    /// Where `[[..]]` and `#..` mean nothing special: code, formulas, Markdown links
     /// (`[x](#heading)`), their definitions, and HTML tags. Sorted by their start.
     literal: Vec<Range<usize>>,
     /// The Markdown links to files.
@@ -698,7 +709,8 @@ struct FileLink {
 }
 
 fn find_parts(body: &str) -> Parts {
-    let events = Parser::new_ext(body, gfm_options()).into_offset_iter();
+    let source = Source::new(body);
+    let events = Parser::new_ext(source.text(), gfm_options()).into_offset_iter();
     let mut ranges: Vec<Range<usize>> =
         events.reference_definitions().iter().map(|(_, def)| def.span.clone()).collect();
     let mut file_links: Vec<FileLink> = Vec::new();
@@ -706,6 +718,7 @@ fn find_parts(body: &str) -> Parts {
     let mut own_links: Vec<FileLink> = Vec::new();
 
     for (event, range) in events {
+        let event = source.restore(event, &range);
         // What is within the last link or image moves the end of its text.
         for last in [file_links.last_mut(), images.last_mut(), own_links.last_mut()].into_iter().flatten() {
             if let FileLink { range: link, text_end: Some(end), .. } = last {
@@ -748,9 +761,11 @@ fn find_parts(body: &str) -> Parts {
             }
         }
         match event {
-            Event::Start(Tag::CodeBlock(_)) | Event::Code(_) | Event::InlineHtml(_) => {
-                ranges.push(range);
-            }
+            Event::Start(Tag::CodeBlock(_))
+            | Event::Code(_)
+            | Event::InlineHtml(_)
+            | Event::InlineMath(_)
+            | Event::DisplayMath(_) => ranges.push(range),
             Event::Start(Tag::Link { link_type, .. } | Tag::Image { link_type, .. }) => {
                 // `[[Note]](1893)` is a wikilink with something in brackets after
                 // it, and `[[Note]]` stays one even where `[Note]` is defined.
@@ -989,7 +1004,7 @@ fn escape_text(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
         match c {
-            '&' | '<' | '>' | '"' | '*' | '_' | '`' | '~' | '|' | '[' | ']' | '\\' => {
+            '&' | '<' | '>' | '"' | '*' | '_' | '`' | '~' | '|' | '[' | ']' | '\\' | '$' => {
                 out.push_str(&format!("&#{};", c as u32));
             }
             _ => out.push(c),
@@ -1172,6 +1187,29 @@ mod tests {
         assert_eq!(body("https://x.hr/a_(b), c"), format!("{}, c", link("https://x.hr/a_(b)")));
         assert_eq!(body("`https://x.hr`"), "<code>https://x.hr</code>");
         assert!(body("[a](https://x.hr)").ends_with(">a</a>"));
+    }
+
+    #[test]
+    fn formulas_are_left_for_the_webview_to_draw() {
+        let html = render("Za $a<b$ i 5$ ili 10$.\n\n$$\na\n+ b\n$$\n", |_| None).html;
+        assert!(html.contains("Za <span class=\"math math-inline\">a&lt;b</span> i 5$ ili 10$."), "{html}");
+        assert!(html.contains("<span class=\"math math-display\">a\n+ b</span>"), "{html}");
+        let table = render("| $a\\|b$ |\n|---|\n| $c$ |\n", |_| None).html;
+        assert!(table.contains(">a|b</span>") && table.contains(">c</span>"), "{table}");
+    }
+
+    #[test]
+    fn formulas_hold_no_links_or_tags() {
+        let found = extract("$[[A]] #b$ [[C]] #d\n\n$$\n[[E]]\n- #f\n$$\n\n5$ [[G]] i 6$ #h");
+        assert_eq!((found.links, found.tags), (vec!["C".to_string(), "G".into()], vec!["d".to_string(), "h".into()]));
+        assert_eq!(label_wikilinks("$[[A]]$ [[B]]"), "$[[A]]$ B");
+        // A name can have the sign in it.
+        assert_eq!(extract("[[N#A $x$|b]] [[$A]] [[$B$]]").links, ["N", "$A", "$B$"]);
+        let html = render("[[$A]] i [[$B]] $x$", |_| None).html;
+        assert!(html.contains("$A</a> i <a") && html.contains("$B</a> <span class=\"math math-inline\">x<"), "{html}");
+        let tasks = "$$\n- [ ] a\n$$\n\n- [ ] b";
+        assert_eq!(toggle_task(tasks, 0).unwrap(), "$$\n- [ ] a\n$$\n\n- [x] b");
+        assert_eq!(extract("Za $x$ vrijedi\n\n$$\ny\n$$\n\ntekst").excerpt, "Za x vrijedi tekst");
     }
 
     #[test]

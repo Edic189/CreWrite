@@ -6,7 +6,7 @@ use percent_encoding::percent_decode_str;
 use pulldown_cmark::{Alignment, BlockQuoteKind, CodeBlockKind, Event, LinkType, Options, Parser, Tag, TagEnd};
 use regex::Regex;
 
-use crate::{callouts, highlight, markdown};
+use crate::{callouts, highlight, markdown, math};
 
 /// Quotes and lists nested deeper than this keep their text but add no level.
 const MAX_DEPTH: usize = 24;
@@ -24,6 +24,8 @@ pub struct Span {
     pub link: Option<String>,
     /// A picture to show instead of the text, unless it can't be drawn.
     pub picture: Option<Picture>,
+    /// The text is a formula, with its `$` signs, to show as a drawing if there is one.
+    pub formula: bool,
 }
 
 /// An image file, and its size in the note (in CSS pixels) if one is given there.
@@ -37,7 +39,7 @@ pub struct Picture {
 
 impl Span {
     fn same_style(&self, other: &Span) -> bool {
-        self.picture.is_none() && other.picture.is_none()
+        self.picture.is_none() && other.picture.is_none() && !self.formula && !other.formula
             && (self.bold, self.italic, self.code, self.strike, self.highlight, &self.link)
             == (other.bold, other.italic, other.code, other.strike, other.highlight, &other.link)
     }
@@ -64,6 +66,8 @@ pub enum Block {
     /// A quote that is a box with a title, which is its first paragraph.
     Callout(Vec<Block>),
     Code { text: String, mermaid: bool },
+    /// A formula on its own, with its `$$` signs.
+    Formula(String),
     Rule,
     /// `aligned` has how each column is.
     Table { aligned: Vec<Alignment>, header: Row, rows: Vec<Row> },
@@ -100,6 +104,10 @@ struct Builder<'a> {
     strike: u32,
     highlight: bool,
     link: Option<String>,
+    /// In a heading or a table, where only text can be.
+    only_text: bool,
+    /// A formula on its own was just added: the space after it isn't needed.
+    after_formula: bool,
 }
 
 impl<'a> Builder<'a> {
@@ -114,6 +122,8 @@ impl<'a> Builder<'a> {
             strike: 0,
             highlight: false,
             link: None,
+            only_text: false,
+            after_formula: false,
         }
     }
 
@@ -127,6 +137,7 @@ impl<'a> Builder<'a> {
     /// End a paragraph that has no end event of its own: in a list without blank
     /// lines, an item's text just stops where the next block starts.
     fn flush(&mut self) {
+        self.after_formula = false;
         if !self.cur.is_empty() {
             let spans = std::mem::take(&mut self.cur);
             self.add(Block::Para(spans));
@@ -134,7 +145,24 @@ impl<'a> Builder<'a> {
     }
 
     fn text(&mut self, text: &str, code: bool) {
+        let text = if self.after_formula { text.trim_start() } else { text };
         self.span(text, code, None);
+    }
+
+    fn formula(&mut self, formula: &str, is_display: bool) {
+        let sign = if is_display { "$$" } else { "$" };
+        let text = printable(&format!("{sign}{formula}{sign}"));
+        if is_display && !self.only_text {
+            self.flush();
+            self.add(Block::Formula(text));
+            self.after_formula = true;
+            return;
+        }
+        // On its own, so that it doesn't join the text before it.
+        let before = std::mem::take(&mut self.cur);
+        self.span(&text, false, None);
+        self.cur.iter_mut().for_each(|span| span.formula = true);
+        self.cur.splice(0..0, before);
     }
 
     /// Without a file in the vault to show, there is the description of the image,
@@ -208,7 +236,9 @@ impl<'a> Builder<'a> {
             code,
             link: self.link.clone(),
             picture,
+            formula: false,
         };
+        self.after_formula = false;
         match self.cur.last_mut() {
             Some(last) if last.same_style(&span) => last.text.push_str(&span.text),
             _ => self.cur.push(span),
@@ -280,6 +310,7 @@ pub fn to_blocks(md: &str, find_picture: FindPicture) -> Vec<Block> {
     opts.insert(Options::ENABLE_STRIKETHROUGH);
     opts.insert(Options::ENABLE_TASKLISTS);
     opts.insert(Options::ENABLE_FOOTNOTES);
+    opts.insert(Options::ENABLE_MATH);
 
     let md = markdown::label_wikilinks(md);
     let mut b = Builder::new(find_picture);
@@ -289,7 +320,9 @@ pub fn to_blocks(md: &str, find_picture: FindPicture) -> Vec<Block> {
     let (mut header, mut rows, mut row) = (Row::new(), Vec::<Row>::new(), Row::new());
     let mut aligned = Vec::new();
 
-    let events = Parser::new_ext(&md, opts).into_offset_iter();
+    let source = math::Source::new(&md);
+    let events = Parser::new_ext(source.text(), opts).into_offset_iter();
+    let events = events.map(|(event, range)| (source.restore(event, &range), range));
     let events = highlight::mark_highlights(&md, events);
     let events = callouts::mark_callouts(&md, events, |_, part, _| match part {
         // The parser has a mark for the callouts of GitHub, but doesn't look for them.
@@ -336,7 +369,7 @@ pub fn to_blocks(md: &str, find_picture: FindPicture) -> Vec<Block> {
                     }
                 }
             }
-            Event::Text(t) | Event::Code(t) if !images.is_empty() => {
+            Event::Text(t) | Event::Code(t) | Event::InlineMath(t) | Event::DisplayMath(t) if !images.is_empty() => {
                 images.last_mut().expect("not empty").1.push_str(&t);
             }
             Event::SoftBreak | Event::HardBreak if !images.is_empty() => {
@@ -360,12 +393,17 @@ pub fn to_blocks(md: &str, find_picture: FindPicture) -> Vec<Block> {
             }
             Event::FootnoteReference(label) => b.text(&format!("[{label}]"), false),
 
-            Event::Start(Tag::Paragraph | Tag::Heading { .. }) => b.flush(),
+            Event::Start(Tag::Paragraph) => b.flush(),
+            Event::Start(Tag::Heading { .. }) => {
+                b.flush();
+                b.only_text = true;
+            }
             Event::End(TagEnd::Paragraph) => {
                 b.flush();
                 b.highlight = false; // a `<mark>` written as HTML may not be closed
             }
             Event::End(TagEnd::Heading(level)) => {
+                b.only_text = false;
                 let spans = std::mem::take(&mut b.cur);
                 b.add(Block::Heading(level as u8, spans));
             }
@@ -408,23 +446,29 @@ pub fn to_blocks(md: &str, find_picture: FindPicture) -> Vec<Block> {
 
             Event::Start(Tag::Table(columns)) => {
                 b.flush();
+                b.only_text = true;
                 aligned = columns;
                 (header, rows, row) = (Row::new(), Vec::new(), Row::new());
             }
             Event::End(TagEnd::TableCell) => row.push(std::mem::take(&mut b.cur)),
             Event::End(TagEnd::TableHead) => header = std::mem::take(&mut row),
             Event::End(TagEnd::TableRow) => rows.push(std::mem::take(&mut row)),
-            Event::End(TagEnd::Table) => b.add(Block::Table {
-                aligned: std::mem::take(&mut aligned),
-                header: std::mem::take(&mut header),
-                rows: std::mem::take(&mut rows),
-            }),
+            Event::End(TagEnd::Table) => {
+                b.only_text = false;
+                b.add(Block::Table {
+                    aligned: std::mem::take(&mut aligned),
+                    header: std::mem::take(&mut header),
+                    rows: std::mem::take(&mut rows),
+                });
+            }
 
             Event::Text(t) => match code.as_mut() {
                 Some((text, _)) => text.push_str(&t),
                 None => b.text(&t, false),
             },
             Event::Code(t) => b.text(&t, true),
+            Event::InlineMath(t) => b.formula(&t, false),
+            Event::DisplayMath(t) => b.formula(&t, true),
             Event::SoftBreak => b.text(" ", false),
             Event::HardBreak => b.text("\n", false),
             Event::Rule => {
@@ -444,6 +488,8 @@ pub enum Shown<'a> {
     /// The source of a Mermaid diagram.
     Diagram(&'a str),
     Picture(&'a Picture),
+    /// With its `$` or `$$` signs.
+    Formula(&'a str),
 }
 
 /// Call `on_shown` with everything there is to show in `blocks`.
@@ -454,6 +500,9 @@ pub fn visit<'a>(blocks: &'a [Block], on_shown: &mut dyn FnMut(Shown<'a>)) {
             if let Some(picture) = &span.picture {
                 on_shown(Shown::Picture(picture));
             }
+            if span.formula {
+                on_shown(Shown::Formula(&span.text));
+            }
         }
     }
     for block in blocks {
@@ -463,6 +512,10 @@ pub fn visit<'a>(blocks: &'a [Block], on_shown: &mut dyn FnMut(Shown<'a>)) {
             Block::Quote(blocks) | Block::Callout(blocks) => visit(blocks, on_shown),
             Block::Code { text, mermaid: true } => on_shown(Shown::Diagram(text)),
             Block::Code { text, .. } => on_shown(Shown::Text(text)),
+            Block::Formula(text) => {
+                on_shown(Shown::Text(text));
+                on_shown(Shown::Formula(text));
+            }
             Block::Rule => {}
             Block::Table { header, rows, .. } => {
                 header.iter().chain(rows.iter().flatten()).for_each(|cell| visit_spans(cell, on_shown));
@@ -495,6 +548,7 @@ mod tests {
                         out.push_str(&format!("{pad}{} {}\n", if *mermaid { "mermaid" } else { "code" }, text.replace('\n', "⏎")));
                     }
                     Block::Rule => out.push_str(&format!("{pad}rule\n")),
+                    Block::Formula(text) => out.push_str(&format!("{pad}formula {}\n", text.replace('\n', "⏎"))),
                     Block::Quote(b) => {
                         out.push_str(&format!("{pad}quote\n"));
                         walk(b, depth + 1, out);
@@ -537,6 +591,23 @@ mod tests {
         assert_eq!(runs, [("a ", false, false), ("b ", true, false), ("c", true, true), (" d", false, false)]);
         let Block::Para(last) = &blocks[2] else { panic!("{blocks:?}") };
         assert!(!last[0].highlight);
+    }
+
+    #[test]
+    fn formulas_are_apart_from_the_text() {
+        let md = "Prije $a$ i **$b$**, 5$\n$$\nc\n+ d\n$$\ndalje $$e$$\n\n- $$f$$\n\n# $$g$$ h\n\n| $$i$$ |\n|--|\n| $j$ |";
+        let blocks = to_blocks(md);
+        assert_eq!(
+            outline(&blocks),
+            "p Prije $a$ i $b$, 5$ \nformula $$c⏎+ d$$\np dalje \nformula $$e$$\n-\n  formula $$f$$\n\
+             h1 $$g$$ h\n| $$i$$\n| $j$\n"
+        );
+        let Block::Para(first) = &blocks[0] else { panic!("{blocks:?}") };
+        let formulas: Vec<_> = first.iter().map(|s| (s.text.as_str(), s.formula, s.bold)).collect();
+        assert_eq!(
+            formulas,
+            [("Prije ", false, false), ("$a$", true, false), (" i ", false, false), ("$b$", true, true), (", 5$ ", false, false)]
+        );
     }
 
     #[test]

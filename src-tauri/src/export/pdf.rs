@@ -19,7 +19,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use super::blocks::{Block, Row, Span};
 use super::raster::{Raster, Rasters};
-use super::{fit, Images};
+use super::{fit, Formula, Images};
 use crate::error::{AppError, AppResult};
 
 const BODY_SIZE: u8 = 12; // points
@@ -222,6 +222,14 @@ fn ascent(line: &Line, text_height: f64) -> f64 {
     })
 }
 
+/// How far below the baseline the pictures in `line` go, in mm.
+fn descent(line: &Line) -> f64 {
+    line.iter().fold(0.0, |lowest, (_, piece)| match piece {
+        Piece::Text(..) => lowest,
+        Piece::Picture { below, .. } => below.max(lowest),
+    })
+}
+
 /// A paragraph: words wrapped into lines, which can go over several pages.
 struct Text {
     words: Vec<Word>,
@@ -265,7 +273,8 @@ impl Element for Text {
         while let Some(line) = self.next.take() {
             // Text starts below the top of a picture that is higher.
             let y = used + self.above + ascent(&line, glyph_height) - glyph_height;
-            if y + glyph_height > height {
+            let below = descent(&line);
+            if y + glyph_height + below > height {
                 self.next = Some(line);
                 break;
             }
@@ -282,7 +291,7 @@ impl Element for Text {
             let mut area = area.clone();
             area.add_offset(Position::new(left, 0));
             draw_line(fonts, &area, line, y, glyph_height, self.size)?;
-            used = y + line_height;
+            used = y + line_height.max(glyph_height + below);
             self.next = self.lines.as_mut().and_then(Iterator::next);
             if self.next.is_none() {
                 used += self.below;
@@ -354,8 +363,10 @@ fn draw_line(
 /// There is always a line, so an empty paragraph takes up space.
 fn wrap(fonts: &Fonts<'_>, mut words: Vec<Word>, size: u8, width: f64) -> Vec<Line> {
     for piece in words.iter_mut().flat_map(|word| &mut word.pieces) {
-        if let Piece::Picture { width: own, height, .. } = piece {
+        if let Piece::Picture { width: own, height, below, .. } = piece {
+            let before = *own;
             (*own, *height) = fit((*own, *height), (width, MAX_PICTURE_HEIGHT));
+            *below *= *own / before;
         }
     }
     let piece_width = |piece: &Piece| match piece {
@@ -449,6 +460,15 @@ impl WordBuilder<'_> {
         }
     }
 
+    /// A formula stays together with what is right next to it, like a comma.
+    fn push_formula(&mut self, formula: &Formula) -> Option<()> {
+        let raster = self.writer.raster(&formula.drawing.data)?;
+        let em = f64::from(self.size) * MM_PER_POINT;
+        let (width, height) = (formula.drawing.width * em, formula.drawing.height * em);
+        self.word().pieces.push(Piece::Picture { raster, width, height, below: formula.below * em });
+        Some(())
+    }
+
     /// Lines may break before and after a picture.
     fn push_picture(&mut self, raster: Raster, width: f64, height: f64, below: f64) {
         self.word().pieces.push(Piece::Picture { raster, width, height, below });
@@ -540,6 +560,8 @@ impl<'a> Writer<'a> {
                     (None, false) => None,
                 },
             };
+            let formula = self.images.formulas.get(&span.text).filter(|_| span.formula);
+            let is_drawn = formula.and_then(|formula| words.push_formula(formula)).is_some();
             let picture = span.picture.as_ref().and_then(|picture| {
                 let drawing = self.images.pictures.get(&picture.path)?;
                 Some((self.raster(&drawing.data)?, drawing.size_for(picture)))
@@ -549,6 +571,7 @@ impl<'a> Writer<'a> {
                     words.ended = true;
                     words.push_picture(raster, width * MM_PER_PIXEL, height * MM_PER_PIXEL, 0.0);
                 }
+                None if is_drawn => {}
                 None => words.push(&span.text, look),
             }
 
@@ -667,6 +690,13 @@ impl<'a> Writer<'a> {
                     }
                     out.push(Indented { inner: lines, left: 4.0, drop: Drop::default(), bar: false, mark: None });
                     out.push(Space(gap));
+                }
+                Block::Formula(text) => {
+                    let is_drawn = self.images.formulas.contains_key(text);
+                    let span = Span { text: text.clone(), formula: true, ..Span::default() };
+                    let aligned = if is_drawn { Alignment::Center } else { Alignment::None };
+                    let text = self.text(&[span], BODY_SIZE, false, false);
+                    out.push(Text { below: gap, aligned, drop, ..text });
                 }
                 Block::Rule => {
                     out.push(Rule);
@@ -932,6 +962,29 @@ mod tests {
         assert_eq!(sizes(icon(), 170.0), [(4.0, 4.0, 5.0)]);
         let tall = Picture { path: "photo.jpg".into(), width: Some(100), height: Some(5000) };
         assert_eq!(sizes(Span { picture: Some(tall), ..span("") }, 170.0), [(5.0, 240.0, 240.0)]);
+    }
+
+    #[test]
+    fn formulas_are_as_big_as_the_text_and_stand_on_its_line() {
+        let mut images = images();
+        let data = std::mem::take(&mut images.pictures.get_mut("icon.png").unwrap().data);
+        let drawing = Drawing { data, width: 10.0, height: 2.0 };
+        images.formulas.insert("$a$".into(), Formula { drawing, below: 0.5 });
+        let writer = Writer::new(&images).unwrap();
+        let cache = FontCache::new(font_family(|_| false).unwrap());
+        let fonts = Fonts { cache: &cache, code: None };
+        let formula = Span { formula: true, ..span("$a$") };
+        let em = 12.0 * MM_PER_POINT;
+        for (room, scale) in [(100.0, 1.0), (5.0 * em, 0.5)] {
+            let words = writer.text(&[formula.clone(), span(", b")], BODY_SIZE, false, false).words;
+            assert_eq!(words.len(), 2, "the comma stays next to it");
+            let lines = wrap(&fonts, words, BODY_SIZE, room);
+            let Piece::Picture { width, height, below, .. } = &lines[0][0].1 else { panic!("no formula") };
+            for (is, wanted) in [(width, 10.0), (height, 2.0), (below, 0.5)] {
+                assert!((is - wanted * em * scale).abs() < 0.001, "{is} {wanted}");
+            }
+            assert!((descent(&lines[0]) - 0.5 * em * scale).abs() < 0.001);
+        }
     }
 
     #[test]

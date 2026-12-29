@@ -1,9 +1,11 @@
-// What notes have beside ordinary Markdown: [[links]], #tags and ==highlights==.
+// What notes have beside ordinary Markdown: [[links]], #tags, ==highlights== and formulas.
 // The same rules are in the backend (markdown.rs), which draws the note for reading.
 
 import type { Text } from "@codemirror/state";
 import { tags } from "@lezer/highlight";
 import type { MarkdownConfig } from "@lezer/markdown";
+
+import { formulaSyntax } from "./formulaSyntax.ts";
 
 const [EXCLAMATION, HASH, EQUALS, BRACKET] = [..."!#=["].map((char) => char.charCodeAt(0));
 
@@ -69,7 +71,7 @@ const highlight: MarkdownConfig = {
   ],
 };
 
-export const noteSyntax: MarkdownConfig[] = [wikiLink, hashtag, highlight];
+export const noteSyntax: MarkdownConfig[] = [wikiLink, hashtag, highlight, formulaSyntax];
 
 /** Where the text of a note starts, after its properties (YAML between two lines of
  * `---`). 0 if it has none. */

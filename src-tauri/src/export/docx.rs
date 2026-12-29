@@ -6,7 +6,7 @@ use docx_rs::*;
 use pulldown_cmark::Alignment;
 
 use super::blocks::{Block, Cell, Item, Row, Span};
-use super::{fit, Drawing, Images};
+use super::{fit, Drawing, Formula, Images};
 use crate::error::{AppError, AppResult};
 
 /// Left indent per level of list or quote, in twentieths of a point.
@@ -21,6 +21,9 @@ const PAGE_WIDTH: i32 = 11906 - 2 * 1701;
 const PAGE_HEIGHT: i32 = 16838 - 1985 - 1701;
 /// What Word leaves empty at the sides of a table cell.
 const CELL_MARGINS: i32 = 2 * 108;
+/// Sizes of text, in half-points. The one of a paragraph is what Word has by itself.
+const HEADING_SIZES: [usize; 6] = [36, 30, 26, 24, 22, 22];
+const BODY_SIZE: usize = 20;
 /// Twentieths of a point in a CSS pixel, and Word's unit for pictures.
 const PIXEL: f64 = 15.0;
 const EMU_PER_PIXEL: f64 = 9525.0;
@@ -58,6 +61,7 @@ fn build(blocks: &[Block], images: &Images) -> XMLDocx {
     }
     let mut file = docx.build();
     correct_pictures(&mut file);
+    lower_formulas(&mut file);
     file
 }
 
@@ -89,10 +93,18 @@ fn correct_pictures(file: &mut XMLDocx) {
     }
 }
 
+/// docx-rs can't move text up or down, so [`Writer::formula`] marks formulas with
+/// another property that takes a number, and that nothing else here has.
+fn lower_formulas(file: &mut XMLDocx) {
+    if let Ok(xml) = std::str::from_utf8(&file.document) {
+        file.document = xml.replace("<w:spacing w:val=", "<w:position w:val=").into_bytes();
+    }
+}
+
 /// Word's built-in heading and quote styles (it knows them by name, so they show
 /// up in its navigation and tables of contents), plus one for code.
 fn styles() -> Vec<Style> {
-    let mut styles: Vec<Style> = [36, 30, 26, 24, 22, 22] // half-points
+    let mut styles: Vec<Style> = HEADING_SIZES
         .into_iter()
         .enumerate()
         .map(|(i, size)| {
@@ -175,6 +187,18 @@ impl Writer<'_> {
         picture_run(drawing, drawing.size_for(picture), room)
     }
 
+    /// The drawing of a formula, if there is one, next to text of `size` half-points.
+    fn formula(&self, text: &str, size: usize, room: i32) -> Option<Run> {
+        let Formula { drawing, below } = self.images.formulas.get(text)?;
+        let em = size as f64 * 10.0 / PIXEL;
+        let own = (drawing.width * em, drawing.height * em);
+        let shown = fit_page(own, room);
+        // In half-points as well.
+        let below = (below * size as f64 * shown.1 / own.1).round() as i32;
+        let run = picture_run(drawing, own, room)?;
+        Some(if below > 0 { run.character_spacing(-below) } else { run })
+    }
+
     fn paragraph(&mut self, p: Paragraph) {
         self.out.push(Part::Paragraph(Box::new(p)));
     }
@@ -212,6 +236,18 @@ impl Writer<'_> {
                         let p = add_text(p, line, &|run| run);
                         self.paragraph(indented(p, place.indent));
                     }
+                }
+                Block::Formula(text) => {
+                    let p = Paragraph::new().line_spacing(LineSpacing::new().after(160));
+                    let p = match self.formula(text, BODY_SIZE, PAGE_WIDTH - place.indent) {
+                        // Alone on its line, it needn't be lower.
+                        Some(mut formula) => {
+                            formula.run_property.character_spacing = None;
+                            p.add_run(formula).align(AlignmentType::Center)
+                        }
+                        None => add_text(p, text, &|run| run),
+                    };
+                    self.paragraph(indented(p, place.indent));
                 }
                 Block::Rule => {
                     let mut p = Paragraph::new().line_spacing(LineSpacing::new().after(120));
@@ -275,7 +311,7 @@ impl Writer<'_> {
                 Some(Alignment::Right) => Paragraph::new().align(AlignmentType::Right),
                 _ => Paragraph::new(),
             };
-            let p = self.add_spans(p, spans, room, &style);
+            let p = self.add_spans(p, spans, (BODY_SIZE, room), &style);
             TableCell::new().add_paragraph(p)
         };
         let mut table_rows = Vec::new();
@@ -298,7 +334,9 @@ impl Writer<'_> {
         let room = PAGE_WIDTH - place.indent;
         match block {
             Block::Heading(level, spans) => {
-                self.add_spans(p.style(&format!("Heading{level}")), spans, room, &|run| run)
+                let size = HEADING_SIZES[usize::from(*level).clamp(1, 6) - 1];
+                let p = p.style(&format!("Heading{level}"));
+                self.add_spans(p, spans, (size, room), &|run| run)
             }
             Block::Para(spans) => {
                 let after = if place.lists > 0 { 60 } else { 160 };
@@ -306,7 +344,7 @@ impl Writer<'_> {
                 if place.quote {
                     p = p.style("Quote");
                 }
-                self.add_spans(p, spans, room, &|run| run)
+                self.add_spans(p, spans, (BODY_SIZE, room), &|run| run)
             }
             _ => p,
         }
@@ -316,7 +354,7 @@ impl Writer<'_> {
         &self,
         mut p: Paragraph,
         spans: &[Span],
-        room: i32,
+        (size, room): (usize, i32), // of the text, and for pictures
         style: &dyn Fn(Run) -> Run,
     ) -> Paragraph {
         for span in spans {
@@ -340,7 +378,8 @@ impl Writer<'_> {
                 run
             };
             // A picture can't be a link here, so the address follows it.
-            let picture = self.picture(span, room);
+            let formula = || span.formula.then(|| self.formula(&span.text, size, room)).flatten();
+            let picture = self.picture(span, room).or_else(formula);
             let address = span.link.as_ref().map(|url| format!(" ({url})"));
             let text = match &picture {
                 Some(_) => address.as_deref().unwrap_or_default(),
@@ -366,12 +405,16 @@ impl Writer<'_> {
 fn picture_run(drawing: &Drawing, size: (f64, f64), room: i32) -> Option<Run> {
     use image::ImageFormat::{Jpeg, Png};
     image::guess_format(&drawing.data).ok().filter(|format| matches!(format, Png | Jpeg))?;
-    // A line of text must fit below it, or Word may cut it off.
-    let room = (f64::from(room.max(STEP)) / PIXEL, f64::from(PAGE_HEIGHT) / PIXEL - 40.0);
-    let (width, height) = fit(size, room);
+    let (width, height) = fit_page(size, room);
     let emu = |pixels: f64| (pixels * EMU_PER_PIXEL).round().max(1.0) as u32;
     let pic = Pic::new_with_dimensions(drawing.data.clone(), 1, 1).size(emu(width), emu(height));
     Some(Run::new().add_image(pic))
+}
+
+/// `size`, made smaller if that takes to fit on a page, with `room` for its width.
+fn fit_page(size: (f64, f64), room: i32) -> (f64, f64) {
+    // A line of text must fit below it, or Word may cut it off.
+    fit(size, (f64::from(room.max(STEP)) / PIXEL, f64::from(PAGE_HEIGHT) / PIXEL - 40.0))
 }
 
 fn indented(p: Paragraph, indent: i32) -> Paragraph {
@@ -524,5 +567,23 @@ mod tests {
         assert!(document.contains("&lt;c&gt;"));
         assert!(document.contains("<w:hyperlink "));
         assert!(paragraph(&document, "č").contains("<w:tab />"));
+    }
+
+    #[test]
+    fn formulas_stand_on_the_line_of_the_text() {
+        let mut png = Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(4, 4).write_to(&mut png, image::ImageOutputFormat::Png).unwrap();
+        let mut images = Images::default();
+        for source in ["$a$", "$$b$$"] {
+            let drawing = Drawing { data: png.get_ref().clone(), width: 2.0, height: 1.5 };
+            images.formulas.insert(source.into(), Formula { drawing, below: 0.5 });
+        }
+        let docx = build(&to_blocks("a $a$\n\n# $a$\n\n$$b$$\n\n$c$", &|_| None), &images);
+        let document = String::from_utf8(docx.document).unwrap();
+        // In half-points, for text of 10 and of 18 points.
+        let lower: Vec<_> = document.split("<w:position w:val=\"").skip(1).map(|p| &p[..p.find('"').unwrap()]).collect();
+        assert_eq!(lower, ["-10", "-18"]);
+        assert_eq!(document.matches("<pic:pic ").count(), 3);
+        assert!(document.contains(">$c$</w:t>"));
     }
 }

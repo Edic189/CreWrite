@@ -41,8 +41,8 @@ What that means in practice:
 
 | To… | there is… |
 |---|---|
-| **Write** | Markdown that looks finished while you type: headings, tables, images, diagrams, callouts, tasks, properties. A `/` menu and a bar for selected text. |
-| **Read** | One switch between writing and reading, at the same place in the note. Mermaid diagrams in both. |
+| **Write** | Markdown that looks finished while you type: headings, tables, images, diagrams, formulas, callouts, tasks, properties. A `/` menu and a bar for selected text. |
+| **Read** | One switch between writing and reading, at the same place in the note. Mermaid diagrams and formulas in both. |
 | **Connect** | `[[links]]` between notes, `#tags`, a list of the notes that mention this one, and a graph of them all. |
 | **Find** | Any note by a few letters of its name, or by what is written in it. |
 | **Keep safe** | Saves by itself, never leaves half a file, asks when another program changed the same note, deletes to the Trash. |
@@ -139,9 +139,12 @@ takes the opposite stance:
   table; what you type or paste can't break it.
 - **Mermaid diagrams, drawn as you write them** — with the cursor in a ` ```mermaid `
   block the diagram is under its source and follows it; elsewhere it is in its place.
+- **Formulas, drawn as you write them** — LaTeX between `$` signs in text (`$a^2$`), or
+  between `$$` on lines of its own, where the drawing is under the source as with
+  diagrams. Prices stay prices: `5$, 10$` isn't a formula.
 - **`/` menu** — type `/` on an empty line for headings, lists, a table, a callout, code,
-  a diagram, an image, properties and more, or `/` and a letter within text for a link, an image or
-  the date.
+  a diagram, a formula, properties and more, or `/` and a letter within text for a link,
+  an image, a formula or the date.
 - **Bar for selected text** — bold, italic, strikethrough, highlight, code, link, and the
   kind of the line.
 - **`==highlighted text==`**, also when reading and in Word exports.
@@ -168,6 +171,7 @@ takes the opposite stance:
   (`![[name.png|300]]`). Paste or drop an image into a note and it is saved to the
   vault's `attachments` folder.
 - **Mermaid diagrams** — ` ```mermaid ` blocks are drawn (Mermaid loads with the first).
+- **Formulas** — `$…$` and `$$…$$` are drawn with KaTeX, which also loads with the first.
 - **External links**, also plain addresses in the text, open in your system browser (never inside the app webview).
 
 ### Knowledge graph
@@ -205,8 +209,8 @@ takes the opposite stance:
   [`genpdf`] (only the fonts a note uses are embedded).
 - **Formatting carries over** — headings, bold/italic, nested lists, blockquotes, code
   blocks, real **tables** (bordered, with a bold header), **task-list checkboxes**
-  (☐ / ☑), emoji, **images** from the vault and **Mermaid diagrams**. In Word,
-  headings, lists and links are Word's own; in PDF, a link's address is printed after
+  (☐ / ☑), emoji, **images** from the vault, **Mermaid diagrams** and **formulas** (as
+  pictures). In Word, headings, lists and links are Word's own; in PDF, a link's address is printed after
   it. Images on the web export as their description.
 - Choose the **scope** (current note / a folder / the whole vault), **combine into one
   document or one file per note**, and optionally **leave out the properties**.
@@ -276,6 +280,7 @@ set it up.
 | Editor          | [CodeMirror 6](https://codemirror.net) |
 | Markdown        | [`pulldown-cmark`] (GFM) + [`ammonia`] (sanitizer) |
 | Diagrams        | [Mermaid](https://mermaid.js.org) (lazy-loaded) |
+| Formulas        | [KaTeX](https://katex.org) (lazy-loaded) |
 | Export          | [`docx-rs`] (DOCX) + [`genpdf`] (PDF) |
 | Versioning      | [`git2`] (vendored libgit2 — no system git) |
 | Delete safety   | [`trash`] crate (OS Trash) |
@@ -333,14 +338,18 @@ CreWrite/
 │       ├── callouts.ts      # Which quotes are callouts, and of what kind
 │       ├── properties.ts    # Properties while writing
 │       ├── liveImages.ts    # Images while writing
-│       ├── liveDiagrams.ts  # Mermaid diagrams while writing
+│       ├── liveBlocks.ts    # Diagrams and formulas while writing: in place or under
+│       ├── liveDiagrams.ts  # Which blocks are diagrams, with blockWidget.ts
+│       ├── liveFormulas.ts  # The same for formulas
 │       ├── diagram.ts       # Draws a diagram, for all that show one
+│       ├── formula.ts       # Draws a formula, for all that show one
 │       ├── cursorPlaces.ts  # Where the markup is shown: at the cursor
 │       ├── noteImage.ts     # Where an image in a note is loaded from
 │       ├── blocks.ts        # Commands: kinds of lines, new blocks, links
 │       ├── slashMenu.ts     # The menu that "/" opens
 │       ├── selectionBar.ts  # The bar above selected text
 │       ├── noteSyntax.ts    # [[links]], #tags and ==highlights== for its parser
+│       ├── formulaSyntax.ts # Formulas for its parser (math.rs has the same rules)
 │       ├── lineNumbers.ts   # Line numbers in the margin
 │       ├── pasteImages.ts   # Images pasted or dropped into a note
 │       ├── headings.ts      # Which heading a link names
@@ -348,7 +357,7 @@ CreWrite/
 │       ├── docSwap.ts       # Keeps the undo history of notes apart
 │       ├── lineMap.ts       # Source lines ⇄ places in the preview
 │       ├── quickOpen.ts     # ⌘O, with noteMatch.ts for finding the notes
-│       ├── preview.ts       # Sanitized HTML preview + Mermaid + tasks
+│       ├── preview.ts       # Sanitized HTML preview + Mermaid + formulas + tasks
 │       ├── tree.ts          # Folders (selection, drag & drop)
 │       ├── noteList.ts      # Notes of the shown folder, or search results
 │       ├── mentions.ts      # Backlinks at the end of the note
@@ -366,6 +375,7 @@ CreWrite/
 │       ├── controls.ts      # Switches, sliders and choices
 │       ├── export.ts        # Export dialog
 │       ├── mermaidImage.ts  # Draws diagrams for export
+│       ├── formulaImage.ts  # Draws formulas for export
 │       ├── vaultImage.ts    # Draws images from the vault for export
 │       ├── glyphImage.ts    # Draws emoji for PDF export
 │       ├── canvas.ts        # Turns those drawings into image data
@@ -383,6 +393,7 @@ CreWrite/
         ├── vault/           # Path validation + filesystem ops
         ├── markdown.rs      # GFM render + sanitize + task toggle
         ├── highlight.rs     # ==highlighted text==
+        ├── math.rs          # Which `$…$` are formulas
         ├── callouts.rs      # > [!note] boxes
         ├── index.rs         # Links / tags / backlinks / graph
         ├── relink.rs        # Updates links when a note is renamed or moved
@@ -462,7 +473,7 @@ cargo check                # fast Rust compile check (run inside src-tauri/)
 3. **Write Markdown** and see it rendered as you type. Type `[[` to autocomplete a link
    to another note, or `#` to autocomplete a tag.
 4. **Switch to reading** with the *Reading* button to see rendered output, tick task
-   checkboxes, view frontmatter properties, and render Mermaid diagrams.
+   checkboxes, view frontmatter properties, and see diagrams and formulas.
 5. **Navigate your knowledge.** Click wikilinks and tags, see at the end of a note where
    it is mentioned, or open the **graph view** to see how notes connect.
 6. **Export** from the menu of a note, a folder or the vault — pick DOCX or PDF, a scope,
@@ -586,8 +597,8 @@ commercial service. See the [`LICENSE`](LICENSE) for the binding terms.
 
 Built on the shoulders of excellent open-source projects: [Tauri](https://tauri.app),
 [CodeMirror](https://codemirror.net), [pulldown-cmark][`pulldown-cmark`],
-[ammonia][`ammonia`], [Mermaid](https://mermaid.js.org), [docx-rs][`docx-rs`],
-[genpdf][`genpdf`], and the broader Rust and TypeScript communities.
+[ammonia][`ammonia`], [Mermaid](https://mermaid.js.org), [KaTeX](https://katex.org),
+[docx-rs][`docx-rs`], [genpdf][`genpdf`], and the broader Rust and TypeScript communities.
 
 ---
 

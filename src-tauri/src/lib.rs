@@ -13,6 +13,7 @@ mod git;
 mod highlight;
 mod index;
 mod markdown;
+mod math;
 #[cfg(target_os = "macos")]
 mod quit;
 mod relink;

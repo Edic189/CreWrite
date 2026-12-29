@@ -9,6 +9,7 @@
 import type { RenderedNote } from "../types";
 import { calloutLook } from "./callouts";
 import { diagramError, drawDiagram, isLightTheme } from "./diagram";
+import { showFormula } from "./formula";
 import { findHeading } from "./headings";
 import { ascending, lineAt, type LinePlace, topOf } from "./lineMap";
 import { decodePart, showImage } from "./noteImage";
@@ -49,6 +50,12 @@ async function copyText(text: string): Promise<boolean> {
   }
 }
 
+/** The text of a heading, with its formulas as they are written. */
+function textOf(heading: Element): string {
+  const copy = heading.cloneNode(true) as Element;
+  copy.querySelectorAll<HTMLElement>(".math").forEach((formula) => formula.replaceWith(formula.dataset.source ?? ""));
+  return copy.textContent ?? "";
+}
 
 export class Preview {
   private propsEl: HTMLDivElement;
@@ -136,7 +143,8 @@ export class Preview {
     const { start } = this;
     this.start = null;
     this.enableTaskCheckboxes();
-    const drawn = this.renderMermaid(); // replaces mermaid <pre>s before copy buttons
+    // The diagrams replace their <pre>s before the others get copy buttons.
+    const drawn = Promise.all([this.renderFormulas(), this.renderMermaid()]);
     if (start !== null && (start > 0 || this.topLine() > 0)) {
       void this.scroll(() => (this.scroller.scrollTop = this.topOf(start)), drawn);
     }
@@ -158,7 +166,7 @@ export class Preview {
       target = this.findText((shown) => shown.trimEnd().endsWith(place));
     } else {
       const headings = Array.from(this.bodyEl.querySelectorAll("h1, h2, h3, h4, h5, h6"));
-      const list = headings.map((h) => ({ level: Number(h.tagName[1]), text: h.textContent ?? "" }));
+      const list = headings.map((h) => ({ level: Number(h.tagName[1]), text: textOf(h) }));
       target = headings[findHeading(list, place)];
     }
     if (target) await this.scroll(() => target.scrollIntoView({ block: "start" }));
@@ -166,16 +174,17 @@ export class Preview {
   }
 
   private findText(isIt: (shown: string) => boolean): Element | null {
+    const formulas = Array.from(this.bodyEl.querySelectorAll<HTMLElement>(".math"));
     const nodes = document.createTreeWalker(this.bodyEl, NodeFilter.SHOW_TEXT);
     while (nodes.nextNode()) {
       if (isIt(nodes.currentNode.textContent ?? "")) return nodes.currentNode.parentElement;
     }
-    return null;
+    return formulas.find((formula) => isIt(formula.dataset.source ?? "")) ?? null;
   }
 
   /** Scroll with `scroll`, and once more when diagrams are `drawn` and images have
    * loaded, which moves the text, unless the user has scrolled since. */
-  private async scroll(scroll: () => void, drawn?: Promise<void>): Promise<void> {
+  private async scroll(scroll: () => void, drawn?: Promise<unknown>): Promise<void> {
     const scrolls = ++this.scrolls;
     const stop = () => (this.scrolls += 1);
     const byUser = ["wheel", "touchmove", "pointerdown", "keydown"];
@@ -290,7 +299,14 @@ export class Preview {
     if (label) void this.scroll(() => label.scrollIntoView({ block: "center" }));
   }
 
-  // --- Mermaid ------------------------------------------------------------
+  // --- Formulas and diagrams ----------------------------------------------
+
+  /** Draw the formulas, of which the backend gives only the source. */
+  private async renderFormulas(): Promise<void> {
+    const formulas = Array.from(this.bodyEl.querySelectorAll<HTMLElement>("span.math"));
+    const show = (box: HTMLElement) => showFormula(box, box.textContent ?? "", box.classList.contains("math-display"));
+    await Promise.allSettled(formulas.map(show));
+  }
 
   /** Draw the ```mermaid blocks. */
   private async renderMermaid(): Promise<void> {

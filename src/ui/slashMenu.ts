@@ -10,6 +10,7 @@ import {
   CALLOUT,
   CODE,
   DIAGRAM,
+  FORMULA,
   insertBlock,
   insertText,
   isInText,
@@ -59,6 +60,7 @@ const BLOCKS = [
   block("Table", TABLE),
   block("Code block", CODE, "```"),
   block("Diagram", DIAGRAM, "```mermaid", "mermaid chart flowchart"),
+  block("Formula", FORMULA, "$$", "math equation latex katex"),
   block("Divider", RULE, "---", "line rule"),
 ];
 
@@ -66,6 +68,7 @@ const BLOCKS = [
 function inline(pickImages: () => void): Entry[] {
   return [
     { label: "Link to note", detail: "[[", change: (state) => insertText(state, "[[¦]]"), run: startCompletion },
+    { label: "Formula in text", detail: "$", words: "math latex", change: (state) => insertText(state, "$¦$") },
     { label: "Image…", words: "picture photo", run: pickImages },
     { label: "Today's date", words: "now day", change: (state) => insertText(state, isoDate(new Date())) },
   ];
