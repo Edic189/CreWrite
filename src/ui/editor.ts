@@ -372,6 +372,44 @@ export class Editor {
     this.debounceMs = Math.max(0, ms);
   }
 
+  /** The line (from 0, with a fraction for a place within it) at the top of the
+   * pane. */
+  topLine(): number {
+    const { scrollDOM, contentDOM, state } = this.view;
+    if (scrollDOM.scrollTop <= 0) return 0;
+    const x = contentDOM.getBoundingClientRect().left + parseFloat(getComputedStyle(contentDOM).paddingLeft);
+    const y = scrollDOM.getBoundingClientRect().top + this.view.defaultLineHeight / 2;
+    const at = this.view.posAtCoords({ x, y }, false);
+    const line = state.doc.lineAt(at);
+    return line.number - 1 + (at - line.from) / (line.length + 1);
+  }
+
+  /** Whether the pane is where `showLine(line)` puts it. */
+  isAt(line: number): boolean {
+    const { scrollTop, scrollHeight, clientHeight } = this.view.scrollDOM;
+    if (line <= 0) return scrollTop <= 0;
+    const top = this.view.coordsAtPos(this.placeOf(line))?.top;
+    if (top === undefined) return false;
+    const offset = top - this.view.scrollDOM.getBoundingClientRect().top;
+    const isAtEnd = scrollTop >= scrollHeight - clientHeight - 1;
+    return Math.abs(offset) < this.view.defaultLineHeight || (isAtEnd && offset > 0 && offset < clientHeight);
+  }
+
+  /** Scroll so that `line` (see `topLine`) is at the top. */
+  showLine(line: number): void {
+    if (line <= 0) this.view.scrollDOM.scrollTop = 0;
+    else {
+      const at = this.placeOf(line);
+      this.view.dispatch({ effects: EditorView.scrollIntoView(at, { y: "start", yMargin: 0 }) });
+    }
+  }
+
+  private placeOf(line: number): number {
+    const { doc } = this.view.state;
+    const { from, length } = doc.line(Math.min(Math.floor(line) + 1, doc.lines));
+    return from + Math.min(Math.round((line % 1) * (length + 1)), length);
+  }
+
   /** Select part of the text and scroll to it. */
   reveal(from: number, to: number): void {
     const { length } = this.view.state.doc; // it may have been edited since

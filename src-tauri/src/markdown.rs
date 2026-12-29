@@ -23,7 +23,7 @@ use std::sync::LazyLock;
 
 use ammonia::Builder;
 use percent_encoding::percent_decode_str;
-use pulldown_cmark::{html, Event, LinkType, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{html, CodeBlockKind, Event, LinkType, Options, Parser, Tag, TagEnd};
 use regex::Regex;
 use serde::Serialize;
 
@@ -44,8 +44,12 @@ pub struct ResolvedLink {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RenderedNote {
-    /// Sanitized HTML for the body (frontmatter excluded).
+    /// Sanitized HTML for the body (frontmatter excluded). `data-lines` says which
+    /// lines of the note (from 0) a paragraph, heading or code is from ("4-6", without 6),
+    /// and where a list item starts ("4").
     pub html: String,
+    /// How many lines the note has.
+    pub lines: usize,
     /// Parsed frontmatter as a generic JSON value, if a valid block was found.
     pub frontmatter: Option<serde_json::Value>,
     /// Human-readable YAML parse error, if the frontmatter was malformed.
@@ -118,10 +122,38 @@ pub fn render(
         transform_chunk(chunk, &resolve, &mut links, &mut seen_links, &mut tags)
     });
 
+    // The changes above are all within a line.
+    let first_line = content[..content.len() - body.len()].matches('\n').count();
+    let breaks: Vec<usize> = transformed.match_indices('\n').map(|(at, _)| at).collect();
+    let line = |at: usize| first_line + breaks.partition_point(|&line_break| line_break < at);
+    let lines = |range: Range<usize>| {
+        let end = range.start + transformed[range.clone()].trim_end().len();
+        format!("data-lines=\"{}-{}\"", line(range.start), line(end) + 1)
+    };
+
     let mut raw_html = String::new();
     let mut task = 0usize;
     let mut in_note_link = false;
-    let events = Parser::new_ext(&transformed, gfm_options()).map(|event| match event {
+    let events = Parser::new_ext(&transformed, gfm_options()).into_offset_iter();
+    let events = events.map(|(event, range)| match event {
+        Event::Start(Tag::Paragraph) => Event::Html(format!("<p {}>", lines(range)).into()),
+        Event::Start(Tag::Heading { level, .. }) => {
+            Event::Html(format!("<{level} {}>", lines(range)).into())
+        }
+        Event::Start(Tag::CodeBlock(kind)) => {
+            let language = match &kind {
+                CodeBlockKind::Fenced(info) => info.split(' ').next().unwrap_or(""),
+                CodeBlockKind::Indented => "",
+            };
+            let class = match language {
+                "" => String::new(),
+                language => format!(" class=\"language-{}\"", escape_text(language)),
+            };
+            Event::Html(format!("<pre {}><code{class}>", lines(range)).into())
+        }
+        Event::Start(Tag::Item) => {
+            Event::Html(format!("<li data-lines=\"{}\">", line(range.start)).into())
+        }
         // Number each checkbox so a click can be traced to its task in the source
         // (see `toggle_task`). A checkbox written as raw HTML gets no number.
         Event::TaskListMarker(checked) => {
@@ -151,6 +183,7 @@ pub fn render(
 
     RenderedNote {
         html: sanitize(&raw_html),
+        lines: content.matches('\n').count() + 1,
         frontmatter,
         frontmatter_error,
         links,
@@ -751,6 +784,7 @@ pub fn html_text(html: &str) -> String {
 /// - `class` + `data-path`/`data-target`/`data-place` on `a`, and `data-tag` on `span`, so
 ///   the frontend can wire wikilink/tag clicks. These carry no script capability.
 /// - the classes that tell a footnote from a link to it.
+/// - `data-lines` on the elements that `render` puts it on.
 fn sanitize(raw_html: &str) -> String {
     static CLEANER: LazyLock<Builder<'static>> = LazyLock::new(|| {
         let mut builder = Builder::default();
@@ -760,6 +794,9 @@ fn sanitize(raw_html: &str) -> String {
         builder.add_tag_attributes("pre", ["class"]);
         builder.add_tag_attributes("span", ["class", "data-tag"]);
         builder.add_tag_attributes("a", ["class", "data-path", "data-target", "data-place"]);
+        for tag in ["p", "li", "pre", "h1", "h2", "h3", "h4", "h5", "h6"] {
+            builder.add_tag_attributes(tag, ["data-lines"]);
+        }
         builder.add_allowed_classes("sup", ["footnote-reference", "footnote-definition-label"]);
         builder
     });
@@ -843,6 +880,36 @@ mod tests {
         assert!(html("[![a.md](b.png)](c.md)").contains("data-path=\"x/c.md\""));
         assert!(!html("`[a](b.md)`").contains("wikilink"));
         assert!(!html("[a](%22onclick=%22alert(1).md)").contains("\"onclick"));
+    }
+
+    #[test]
+    fn html_says_which_lines_it_is_from() {
+        let lines = |md: &str| -> Vec<String> {
+            let html = render(md, no_resolve).html;
+            let found = html.split('<').filter_map(|tag| {
+                let (tag, rest) = tag.split_once(" data-lines=\"")?;
+                Some(format!("{tag} {}", rest.split('"').next()?))
+            });
+            found.collect()
+        };
+        let md = "# A\n\nb [[x|y]] #t\n![[c.png]]\nd\n\n- e\n- f\n  - g\n\n> h\n> i\n\n1. j\n\n   k\n\nl\n===\n\nm\n\n```a&b c\nn\n\n```\n\n    o\n\n```\np";
+        let want = [
+            "h1 0-1", "p 2-5", "li 6", "li 7", "li 8", "p 10-12", "li 13", "p 13-14", "p 15-16", "h1 17-19", "p 20-21",
+            "pre 22-26", "pre 27-28", "pre 29-31",
+        ];
+        assert_eq!(lines(md), want);
+        assert_eq!(lines(&md.replace('\n', "\r\n")), want);
+        assert_eq!(render(md, no_resolve).lines, 31);
+        // Counted from the start of the file.
+        assert_eq!(lines("\u{feff}---\ntitle: x\n---\n\na\n"), ["p 4-5"]);
+        assert_eq!(render("", no_resolve).lines, 1);
+        // Otherwise, the HTML is as the parser would write it.
+        let mut plain = String::new();
+        html::push_html(&mut plain, Parser::new_ext(md, gfm_options()));
+        let plain = sanitize(&plain).replace("[[x|y]]", "").replace("#t", "").replace("![[c.png]]", "");
+        let ours = Regex::new(r#" data-lines="[^"]*"|<span.*?</span>|<a .*?</a>"#).unwrap();
+        let html = render(md, no_resolve).html;
+        assert_eq!(ours.replace_all(&html, "").replace("\n<", "<"), plain.replace("\n<", "<"));
     }
 
     #[test]
@@ -994,7 +1061,7 @@ mod tests {
     #[test]
     fn renders_basic_gfm() {
         let out = render("# Title\n\n- [x] done\n- [ ] todo\n\n~~old~~ **bold**", no_resolve);
-        assert!(out.html.contains("<h1>Title</h1>"));
+        assert!(out.html.contains(">Title</h1>"));
         assert!(out.html.contains("<del>old</del>"));
         assert!(out.html.contains("type=\"checkbox\""));
     }
@@ -1004,7 +1071,7 @@ mod tests {
         let out = render("---\ntitle: Hello\ntags:\n  - a\n---\n# Body", no_resolve);
         let fm = out.frontmatter.expect("frontmatter present");
         assert_eq!(fm["title"], "Hello");
-        assert!(out.html.contains("<h1>Body</h1>"));
+        assert!(out.html.contains(">Body</h1>"));
         assert!(!out.html.contains("title:"));
     }
 
@@ -1050,7 +1117,7 @@ mod tests {
     #[test]
     fn renders_tags_but_not_headings_or_code() {
         let out = render("# Heading\n\nA #project/alpha tag.\n\n`#notatag`", no_resolve);
-        assert!(out.html.contains("<h1>Heading</h1>")); // heading, not a tag
+        assert!(out.html.contains(">Heading</h1>")); // heading, not a tag
         assert!(out.html.contains("data-tag=\"project/alpha\""));
         assert!(out.tags.contains(&"project/alpha".to_string()));
         assert!(!out.html.contains("data-tag=\"notatag\"")); // inline code untouched
@@ -1151,9 +1218,9 @@ mod tests {
         let md = "\u{feff}---\ntitle: T\n---\n# Body\n\n- [ ] task";
         let out = render(md, no_resolve);
         assert_eq!(out.frontmatter.unwrap()["title"], "T");
-        assert!(out.html.contains("<h1>Body</h1>"));
+        assert!(out.html.contains(">Body</h1>"));
         assert_eq!(toggle_task(md, 0).unwrap(), md.replace("[ ]", "[x]"));
-        assert!(render("\u{feff}# Body", no_resolve).html.contains("<h1>Body</h1>"));
+        assert!(render("\u{feff}# Body", no_resolve).html.contains(">Body</h1>"));
     }
 
     #[test]

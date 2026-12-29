@@ -94,7 +94,8 @@ takes the opposite stance:
   disk or a crash can't leave a half-written note.
 
 ### Reading & preview
-- **Editor ⇄ Preview toggle** (full-width reading mode — by design, *not* a split view).
+- **Editor ⇄ Preview toggle** (full-width reading mode — by design, *not* a split view),
+  which stays at the same place in the note.
 - **GFM rendering** (headings, tables, task lists, code fences, etc.) parsed in Rust
   with [`pulldown-cmark`] and **sanitized** with [`ammonia`] (XSS-safe).
 - **Interactive preview** — tick task-list checkboxes directly in reading mode and the
@@ -239,6 +240,8 @@ CreWrite/
 │   └── ui/
 │       ├── editor.ts        # CodeMirror 6 editor
 │       ├── pasteImages.ts   # Images pasted or dropped into a note
+│       ├── headings.ts      # Which heading a link names
+│       ├── lineMap.ts       # Source lines ⇄ places in the preview
 │       ├── preview.ts       # Sanitized HTML preview + Mermaid + tasks
 │       ├── tree.ts          # File tree (icons, selection, drag & drop)
 │       ├── toggleWrap.ts    # ⌘B / ⌘I

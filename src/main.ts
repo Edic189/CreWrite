@@ -222,6 +222,8 @@ const preview = new Preview(el.preview, {
 // Editor vs. preview are mutually exclusive (no split): false = edit, true =
 // reading/preview. Start in edit mode.
 let previewMode = false;
+// The line at the top of the pane when it was last switched to.
+let switchedAt = 0;
 
 // The "active directory" new notes/folders are created into, and the drop
 // fallback. "" = vault root. Set by clicking a folder or opening a note.
@@ -935,6 +937,16 @@ function setPreviewMode(enabled: boolean): void {
   else editor.focus();
 }
 
+/** Switch to the other pane, at the same place in the note. */
+function togglePreview(): void {
+  const pane = previewMode ? preview : editor;
+  // Without scrolling, switching back and forth must not move anything.
+  if (!pane.isAt(switchedAt)) switchedAt = pane.topLine();
+  if (!previewMode) preview.startAt(switchedAt);
+  else if (!editor.isAt(switchedAt)) editor.showLine(switchedAt);
+  setPreviewMode(!previewMode);
+}
+
 // ---------------------------------------------------------------------------
 // Context panel (backlinks / tag results / all tags) + graph
 // ---------------------------------------------------------------------------
@@ -1284,7 +1296,8 @@ async function openNote(path: string, isNew = false): Promise<void> {
     setInlineTitle(path);
     setSaveStatus(takeCopyNotice() ?? "Saved");
     editor.setContent(content);
-    preview.expectOther();
+    preview.startAt(0);
+    switchedAt = 0;
     refreshEditorStats();
     // The first note opens in the configured view (focuses the editor, or renders
     // the preview). After that the view stays as it is, so following links while
@@ -1631,7 +1644,7 @@ el.inlineTitle.addEventListener("keydown", (e) => {
   }
 });
 el.inlineTitle.addEventListener("blur", () => void renameActiveNote(el.inlineTitle.value));
-el.btnPreview.addEventListener("click", () => setPreviewMode(!previewMode));
+el.btnPreview.addEventListener("click", togglePreview);
 
 // Changed-on-disk bar.
 el.conflictMine.addEventListener("click", () => void session.keepMine());

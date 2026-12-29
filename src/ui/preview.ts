@@ -10,6 +10,7 @@ import { convertFileSrc } from "@tauri-apps/api/core";
 
 import type { RenderedNote } from "../types";
 import { findHeading } from "./headings";
+import { ascending, lineAt, type LinePlace, topOf } from "./lineMap";
 
 export interface PreviewCallbacks {
   /** A link to a note was clicked → open this note path, at a place in it if `place`
@@ -63,7 +64,12 @@ export class Preview {
   private bodyEl: HTMLDivElement;
   /** The note that is shown. */
   private path = "";
-  private startAtTop = false;
+  /** How many lines its source has. */
+  private lines = 0;
+  /** Where to start when it is next rendered, if not where it is now. */
+  private start: number | null = null;
+  /** Counts what scrolls, so that an earlier one doesn't undo a later one. */
+  private scrolls = 0;
 
   constructor(private mount: HTMLElement, private cb: PreviewCallbacks) {
     this.propsEl = document.createElement("div");
@@ -86,14 +92,45 @@ export class Preview {
     this.bodyEl.appendChild(hint);
   }
 
-  /** The next note to render is a different one, so it starts at the top. */
-  expectOther(): void {
-    this.startAtTop = true;
+  /** Start from this line of the source (see `topLine`) at the next render. */
+  startAt(line: number): void {
+    this.start = line;
+  }
+
+  /** The line of the source that is at the top of the pane. */
+  topLine(): number {
+    const { scrollTop } = this.mount;
+    return scrollTop <= 0 ? 0 : lineAt(this.linePlaces(), scrollTop);
+  }
+
+  /** Whether the pane is where `startAt(line)` puts it. */
+  isAt(line: number): boolean {
+    const { scrollTop, scrollHeight, clientHeight } = this.mount;
+    const top = Math.min(this.topOf(line), scrollHeight - clientHeight);
+    return Math.abs(top - scrollTop) <= 2;
+  }
+
+  private topOf(line: number): number {
+    return line <= 0 ? 0 : topOf(this.linePlaces(), line);
+  }
+
+  private linePlaces(): LinePlace[] {
+    const origin = this.mount.getBoundingClientRect().top - this.mount.scrollTop;
+    const places: LinePlace[] = [];
+    for (const element of this.bodyEl.querySelectorAll<HTMLElement>("[data-lines]")) {
+      const [start, end] = (element.dataset.lines ?? "").split("-").map(Number);
+      const { top, bottom } = element.getBoundingClientRect();
+      places.push([start, top - origin]);
+      if (end !== undefined) places.push([end, bottom - origin]);
+    }
+    places.push([this.lines, this.bodyEl.getBoundingClientRect().bottom - origin]);
+    return ascending(places);
   }
 
   /** Render a freshly-computed note, which is at `path` in the vault. */
   async render(note: RenderedNote, path: string): Promise<void> {
     this.path = path;
+    this.lines = note.lines;
     this.renderProperties(note);
     // Safe: `html` is sanitized in the Rust backend before it reaches us. In a
     // template nothing loads yet, so images can still be given their addresses.
@@ -101,17 +138,20 @@ export class Preview {
     template.innerHTML = note.html;
     this.setImageSources(template.content, path);
     this.bodyEl.replaceChildren(template.content);
-    if (this.startAtTop) this.mount.scrollTop = 0;
-    this.startAtTop = false;
+    const { start } = this;
+    this.start = null;
     this.enableTaskCheckboxes();
-    await this.renderMermaid(); // replaces mermaid <pre>s before copy buttons
+    const drawn = this.renderMermaid(); // replaces mermaid <pre>s before copy buttons
+    if (start === 0) this.mount.scrollTop = 0;
+    else if (start !== null) void this.scroll(() => (this.mount.scrollTop = this.topOf(start)), drawn);
+    await drawn;
     this.addCopyButtons();
   }
 
   /** Scroll to the first place where `text` is shown. */
   async reveal(text: string): Promise<void> {
     const target = this.findText((shown) => shown.includes(text));
-    if (target) await this.scrollTo(target, "center");
+    if (target) await this.scroll(() => target.scrollIntoView({ block: "center" }));
   }
 
   /** Scroll to a heading or a `^block`, named the way links do. False if the note
@@ -125,7 +165,7 @@ export class Preview {
       const list = headings.map((h) => ({ level: Number(h.tagName[1]), text: h.textContent ?? "" }));
       target = headings[findHeading(list, place)];
     }
-    if (target) await this.scrollTo(target, "start");
+    if (target) await this.scroll(() => target.scrollIntoView({ block: "start" }));
     return Boolean(target);
   }
 
@@ -137,11 +177,17 @@ export class Preview {
     return null;
   }
 
-  private async scrollTo(target: Element, block: ScrollLogicalPosition): Promise<void> {
-    // Images above it would push it away when they load.
-    const loading = Array.from(this.bodyEl.querySelectorAll("img")).filter(
-      (img) => !img.complete && img.compareDocumentPosition(target) & Node.DOCUMENT_POSITION_FOLLOWING,
-    );
+  /** Scroll with `scroll`, and once more when diagrams are `drawn` and images have
+   * loaded, which moves the text, unless the user has scrolled since. */
+  private async scroll(scroll: () => void, drawn?: Promise<void>): Promise<void> {
+    const scrolls = ++this.scrolls;
+    const stop = () => (this.scrolls += 1);
+    const byUser = ["wheel", "touchmove", "pointerdown", "keydown"];
+    byUser.forEach((type) => window.addEventListener(type, stop, true));
+    scroll();
+
+    await drawn;
+    const loading = Array.from(this.bodyEl.querySelectorAll("img")).filter((img) => !img.complete);
     const loaded = loading.map(
       (img) =>
         new Promise((done) => {
@@ -156,7 +202,8 @@ export class Preview {
       requestAnimationFrame(() => setTimeout(done));
       setTimeout(done, 100); // there are no frames while the window is hidden
     });
-    target.scrollIntoView({ block });
+    byUser.forEach((type) => window.removeEventListener(type, stop, true));
+    if (scrolls === this.scrolls) scroll();
   }
 
   /** Have the backend look up images that aren't on the web (see `vault_image`). */
@@ -253,7 +300,7 @@ export class Preview {
   private showFootnote(number: string | null): void {
     const labels = Array.from(this.bodyEl.querySelectorAll(".footnote-definition-label"));
     const label = labels.find((el) => el.textContent === number);
-    if (label) void this.scrollTo(label, "center");
+    if (label) void this.scroll(() => label.scrollIntoView({ block: "center" }));
   }
 
   // --- Mermaid ------------------------------------------------------------

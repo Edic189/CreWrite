@@ -68,6 +68,8 @@ export interface ResolvedLink {
 export interface RenderedNote {
   /** Sanitized HTML for the body (frontmatter excluded). Safe to inject. */
   html: string;
+  /** How many lines the note has. `data-lines` in `html` says what is from where. */
+  lines: number;
   /** Parsed YAML frontmatter (a mapping), or null if none was present. */
   frontmatter: Record<string, unknown> | null;
   /** YAML parse error message if the frontmatter block was malformed. */
