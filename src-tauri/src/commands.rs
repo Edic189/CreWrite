@@ -8,6 +8,8 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use percent_encoding::percent_decode_str;
+use tauri::http::{header, Response, StatusCode, Uri};
 use tauri::{AppHandle, State};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
@@ -18,8 +20,10 @@ use crate::export;
 use crate::git;
 use crate::index::{self, GraphData, NoteRef, TagCount};
 use crate::markdown::{self, RenderedNote};
+use crate::relink::{self, OpenNote, Relinked};
+use crate::search::{self, TextHit};
 use crate::state::AppState;
-use crate::vault::{fs_ops, tree};
+use crate::vault::{fs_ops, images, tree};
 use crate::watcher;
 
 /// Everything the frontend needs to render a freshly-opened vault.
@@ -137,19 +141,38 @@ pub async fn create_folder(state: State<'_, AppState>, path: String) -> AppResul
     })
 }
 
-/// Rename/move a note or folder.
+/// What renaming did: the new tree, and what became of the links.
+#[derive(Debug, serde::Serialize)]
+pub struct Renamed {
+    pub tree: tree::FileNode,
+    pub links: Relinked,
+}
+
+/// Rename/move a note or folder, and update the links to it in other notes. The
+/// links in the `open` note are for the frontend to update (`retarget_links`).
 #[tauri::command]
 pub async fn rename_entry(
     state: State<'_, AppState>,
     from: String,
     to: String,
-) -> AppResult<tree::FileNode> {
-    let tree = state.with_root(|root| {
-        fs_ops::rename_entry(root, &from, &to)?;
-        tree::build_tree(root)
+    open: Option<OpenNote>,
+) -> AppResult<Renamed> {
+    let renamed = state.with_root(|root| {
+        let links = relink::rename(root, &from, &to, open.as_ref())?;
+        Ok(Renamed { tree: tree::build_tree(root)?, links })
     })?;
     state.refresh_index()?;
-    Ok(tree)
+    Ok(renamed)
+}
+
+/// Replace the targets of the wikilinks in `content`, given as old → new.
+#[tauri::command]
+pub async fn retarget_links(
+    content: String,
+    links: HashMap<String, String>,
+) -> AppResult<String> {
+    let updated = markdown::retarget_wikilinks(&content, |target| links.get(target).cloned());
+    Ok(updated.unwrap_or(content))
 }
 
 /// Delete a note or folder.
@@ -174,6 +197,35 @@ pub async fn render_markdown(
     state.with_index(|index| Ok(markdown::render(&content, |target| index.resolve(target))))
 }
 
+/// Answer a request for an image that a note shows. Only gives out image files
+/// that are in the vault.
+pub fn vault_image(state: &AppState, uri: &Uri) -> Response<Vec<u8>> {
+    let decode = |text: &str| percent_decode_str(text).decode_utf8_lossy().into_owned();
+    let src = decode(uri.path().trim_start_matches('/'));
+    let note = decode(uri.query().and_then(|query| query.strip_prefix("note=")).unwrap_or(""));
+
+    let image = state.with_root(|root| {
+        let path = state
+            .with_index(|index| Ok(images::find(root, index.images(), &note, &src)))?
+            .ok_or_else(|| AppError::NotFound(src.clone()))?;
+        let path = root.join(path);
+        let bytes = std::fs::read(&path).map_err(|e| AppError::io(&path, e))?;
+        Ok((images::media_type(&path).unwrap_or("application/octet-stream"), bytes))
+    });
+    let mut response = Response::new(Vec::new());
+    match image {
+        Ok((media_type, bytes)) => {
+            let headers = response.headers_mut();
+            headers.insert(header::CONTENT_TYPE, header::HeaderValue::from_static(media_type));
+            // The file may change at any time.
+            headers.insert(header::CACHE_CONTROL, header::HeaderValue::from_static("no-cache"));
+            *response.body_mut() = bytes;
+        }
+        Err(_) => *response.status_mut() = StatusCode::NOT_FOUND,
+    }
+    response
+}
+
 /// Toggle the `index`-th task-list checkbox in `content`, returning the updated
 /// text. Stateless — the frontend persists the result like any other edit.
 #[tauri::command]
@@ -186,6 +238,12 @@ pub async fn toggle_task(content: String, index: usize) -> AppResult<String> {
 #[tauri::command]
 pub async fn refresh_index(state: State<'_, AppState>) -> AppResult<()> {
     state.refresh_index()
+}
+
+/// Notes with `query` in their text, best first.
+#[tauri::command]
+pub async fn search_notes(state: State<'_, AppState>, query: String) -> AppResult<Vec<TextHit>> {
+    state.with_root(|root| search::search(root, &query, 100))
 }
 
 /// The note-relationship graph (nodes + edges) for the Graph View.

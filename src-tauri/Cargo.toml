@@ -43,6 +43,8 @@ regex = "1"
 unicode-segmentation = "1"
 # Comparing names that spell accented letters differently ("č" as one or two).
 icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
+# Image addresses in notes.
+percent-encoding = "2"
 # In-app vault versioning. Vendored libgit2 (compiled in — no system `git`
 # needed); local-only, so ssh/https/openssl features are disabled.
 git2 = { version = "0.19", default-features = false, features = ["vendored-libgit2"] }

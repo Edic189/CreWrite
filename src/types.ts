@@ -13,6 +13,33 @@ export interface FileNode {
   children: FileNode[];
 }
 
+/** A note whose text matches a search. Mirrors `TextHit` in Rust. */
+export interface TextHit {
+  path: string;
+  /** The line of the match, in three parts and shortened. */
+  before: string;
+  matched: string;
+  after: string;
+  /** Position of the match in the editor. */
+  from: number;
+  to: number;
+}
+
+/** Result of renaming or moving something. Mirrors `Renamed` in Rust. */
+export interface Renamed {
+  tree: FileNode;
+  links: {
+    /** How many notes had links updated on disk. */
+    updated: number;
+    /** Notes with links to update that couldn't be written. */
+    failed: string[];
+    /** The new name can't be written in a link, so some links are broken now. */
+    unlinkable: boolean;
+    /** Old target → new target, for the links in the open note. */
+    openLinks: Record<string, string>;
+  };
+}
+
 /** Everything needed to render a freshly-opened vault. */
 export interface VaultInfo {
   /** Absolute path of the vault root. */

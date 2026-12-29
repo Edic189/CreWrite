@@ -13,6 +13,8 @@ mod index;
 mod markdown;
 #[cfg(target_os = "macos")]
 mod quit;
+mod relink;
+mod search;
 mod state;
 mod vault;
 mod watcher;
@@ -34,6 +36,13 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         // Open external links (http/mailto) in the system browser.
         .plugin(tauri_plugin_opener::init())
+        // Images in notes: vault-image://localhost/<src>?note=<path of the note>
+        .register_asynchronous_uri_scheme_protocol("vault-image", |context, request, responder| {
+            let app = context.app_handle().clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                responder.respond(commands::vault_image(&app.state::<AppState>(), request.uri()));
+            });
+        })
         // Thread-safe, app-wide vault session.
         .manage(AppState::default())
         .manage(PendingClose::default())
@@ -46,10 +55,12 @@ pub fn run() {
             commands::create_note,
             commands::create_folder,
             commands::rename_entry,
+            commands::retarget_links,
             commands::delete_entry,
             commands::render_markdown,
             commands::toggle_task,
             commands::refresh_index,
+            commands::search_notes,
             commands::get_graph,
             commands::get_backlinks,
             commands::get_tags,

@@ -6,6 +6,8 @@
 // Phase 3 adds: click handling for wikilinks (navigate / create-on-missing) and
 // tags (filter), plus lazy Mermaid rendering for ```mermaid fenced blocks.
 
+import { convertFileSrc } from "@tauri-apps/api/core";
+
 import type { RenderedNote } from "../types";
 
 export interface PreviewCallbacks {
@@ -43,6 +45,15 @@ async function copyText(text: string): Promise<boolean> {
   }
 }
 
+/** A file name as the user knows it: "a b.png" for "a%20b.png". */
+function decodeSrc(src: string): string {
+  try {
+    return decodeURIComponent(src);
+  } catch {
+    return src; // a "%" that isn't part of a code
+  }
+}
+
 let mermaidSeq = 0;
 
 export class Preview {
@@ -70,14 +81,46 @@ export class Preview {
     this.bodyEl.appendChild(hint);
   }
 
-  /** Render a freshly-computed note. */
-  async render(note: RenderedNote): Promise<void> {
+  /** Render a freshly-computed note, which is at `path` in the vault. */
+  async render(note: RenderedNote, path: string): Promise<void> {
     this.renderProperties(note);
-    // Safe: `html` is sanitized in the Rust backend before it reaches us.
-    this.bodyEl.innerHTML = note.html;
+    // Safe: `html` is sanitized in the Rust backend before it reaches us. In a
+    // template nothing loads yet, so images can still be given their addresses.
+    const template = document.createElement("template");
+    template.innerHTML = note.html;
+    this.setImageSources(template.content, path);
+    this.bodyEl.replaceChildren(template.content);
     this.enableTaskCheckboxes();
     await this.renderMermaid(); // replaces mermaid <pre>s before copy buttons
     this.addCopyButtons();
+  }
+
+  /** Scroll to the first place where `text` is shown. */
+  reveal(text: string): void {
+    const nodes = document.createTreeWalker(this.bodyEl, NodeFilter.SHOW_TEXT);
+    while (nodes.nextNode()) {
+      if (nodes.currentNode.textContent?.includes(text)) {
+        nodes.currentNode.parentElement?.scrollIntoView({ block: "center" });
+        return;
+      }
+    }
+  }
+
+  /** Have the backend look up images that aren't on the web (see `vault_image`). */
+  private setImageSources(content: DocumentFragment, note: string): void {
+    content.querySelectorAll("img").forEach((img) => {
+      const src = img.getAttribute("src") ?? "";
+      const isWeb = /^([a-z][a-z0-9+.-]+:|\/\/)/i.test(src);
+      if (!isWeb) {
+        img.src = `${convertFileSrc(src, "vault-image")}?note=${encodeURIComponent(note)}`;
+      }
+      img.addEventListener("error", () => {
+        const missing = document.createElement("span");
+        missing.className = "image-missing";
+        missing.textContent = `Image not found: ${isWeb ? src : decodeSrc(src)}`;
+        img.replaceWith(missing);
+      });
+    });
   }
 
   /** Make GFM task-list checkboxes clickable (pulldown renders them disabled). */

@@ -17,12 +17,15 @@
 
 use std::collections::BTreeSet;
 use std::ops::Range;
+use std::path::Path;
 use std::sync::LazyLock;
 
 use ammonia::Builder;
 use pulldown_cmark::{html, Event, LinkType, Options, Parser, Tag};
 use regex::Regex;
 use serde::Serialize;
+
+use crate::vault::images::media_type;
 
 /// One wikilink discovered while rendering, with its resolution result.
 #[derive(Debug, Clone, Serialize)]
@@ -194,10 +197,66 @@ pub fn toggle_task(content: &str, index: usize) -> Option<String> {
 /// output that has nowhere to link to.
 pub fn label_wikilinks(body: &str) -> String {
     scan_text(body, |chunk| {
-        WIKILINK_RE
-            .replace_all(chunk, |caps: &regex::Captures| escape_text(&clean_wikilink(&caps[1]).1))
-            .into_owned()
+        let mut out = String::with_capacity(chunk.len());
+        let mut last = 0;
+        for caps in WIKILINK_RE.captures_iter(chunk) {
+            let whole = caps.get(0).expect("group 0");
+            out.push_str(&chunk[last..whole.start()]);
+            last = whole.end();
+            if let Some((target, _)) = image_embed(chunk, &caps) {
+                out.pop(); // the "!"
+                out.push_str(&escape_text(&target));
+            } else {
+                out.push_str(&escape_text(&clean_wikilink(&caps[1]).1));
+            }
+        }
+        out.push_str(&chunk[last..]);
+        out
     })
+}
+
+/// Give each `[[wikilink]]` in a note the target that `new_target` returns for its
+/// present one (alias/heading stripped), if any. None if that changes nothing.
+/// The rest of the text stays exactly as it is.
+pub fn retarget_wikilinks(
+    content: &str,
+    mut new_target: impl FnMut(&str) -> Option<String>,
+) -> Option<String> {
+    let mut changed = false;
+    let mut replace = |text: &str, in_frontmatter: bool| {
+        WIKILINK_RE
+            .replace_all(text, |caps: &regex::Captures| {
+                let inner = &caps[1];
+                let end = inner.find(['|', '#', '^']).unwrap_or(inner.len());
+                // In a table, the `|` before the alias is written `\|`.
+                let part = if inner[end..].starts_with('|') {
+                    inner[..end].strip_suffix('\\').unwrap_or(&inner[..end])
+                } else {
+                    &inner[..end]
+                };
+                let target = part.trim();
+                let new = (!target.is_empty())
+                    .then(|| new_target(&target.replace('\\', "/")))
+                    .flatten()
+                    // There, a link is inside a quoted string.
+                    .filter(|new| !in_frontmatter || !new.contains(['"', '\'']));
+                match new {
+                    Some(new) => {
+                        changed = true;
+                        let start = part.len() - part.trim_start().len();
+                        let rest = &inner[start + target.len()..];
+                        format!("[[{}{new}{rest}]]", &inner[..start])
+                    }
+                    None => caps[0].to_string(),
+                }
+            })
+            .into_owned()
+    };
+
+    let body = body_without_frontmatter(content);
+    let frontmatter = replace(&content[..content.len() - body.len()], true);
+    let body = scan_text(body, |chunk| replace(chunk, false));
+    changed.then(|| frontmatter + &body)
 }
 
 /// Walk `body`, calling `on_text` with each run of text that can hold wikilinks
@@ -278,11 +337,42 @@ fn transform_chunk(
     for caps in WIKILINK_RE.captures_iter(chunk) {
         let m = caps.get(0).expect("group 0");
         out.push_str(&transform_tags(&chunk[last..m.start()], tags)); // tags in the gap
-        out.push_str(&wikilink_html(&caps[1], resolve, links, seen_links));
+        match image_embed(chunk, &caps) {
+            Some((target, label)) => {
+                out.pop(); // the "!"
+                out.push_str(&image_html(&target, &label));
+            }
+            None => out.push_str(&wikilink_html(&caps[1], resolve, links, seen_links)),
+        }
         last = m.end();
     }
     out.push_str(&transform_tags(&chunk[last..], tags));
     out
+}
+
+/// The file and the label of `![[picture.png|label]]`, if that is what this
+/// wikilink in `chunk` is. Notes embedded this way are shown as links.
+fn image_embed(chunk: &str, link: &regex::Captures) -> Option<(String, String)> {
+    let start = link.get(0)?.start();
+    let (target, label) = clean_wikilink(&link[1]);
+    let is_image = chunk[..start].ends_with('!') && media_type(Path::new(&target)).is_some();
+    is_image.then_some((target, label))
+}
+
+/// Build an `<img>` for an embedded picture. In Obsidian, a label like `300` or
+/// `300x200` is its size.
+fn image_html(target: &str, label: &str) -> String {
+    let (width, height) = label.split_once('x').unwrap_or((label, ""));
+    let is_number = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    let details = if is_number(width) && (height.is_empty() || is_number(height)) {
+        let height = if height.is_empty() { String::new() } else { format!(" height=\"{height}\"") };
+        format!(" width=\"{width}\"{height}")
+    } else {
+        format!(" alt=\"{}\"", escape_text(label))
+    };
+    // Within a span, or a picture alone on a line would start a block of HTML, and
+    // the lines after it would not be read as Markdown.
+    format!("<span><img src=\"{}\"{details}></span>", escape_text(&target.replace('%', "%25")))
 }
 
 /// Replace `#tag` occurrences with chip spans; leave other text as raw Markdown.
@@ -511,6 +601,26 @@ mod tests {
     }
 
     #[test]
+    fn embedded_pictures_become_images() {
+        let out = render("![[šuma 1.png]]\n**b** ![[a/b.JPG|300]] ![[c.svg|20x10]] ![[d.png|opis]]", no_resolve);
+        for part in [
+            "<img src=\"šuma 1.png\" alt=\"šuma 1.png\">",
+            "<strong>b</strong>",
+            "<img src=\"a/b.JPG\" width=\"300\">",
+            "<img src=\"c.svg\" width=\"20\" height=\"10\">",
+            "<img src=\"d.png\" alt=\"opis\">",
+        ] {
+            assert!(out.html.contains(part), "{part} not in {}", out.html);
+        }
+        assert!(!out.html.contains('!') && out.links.is_empty());
+        assert!(render("![[100%.png]]", no_resolve).html.contains("src=\"100%25.png\""));
+        // Only pictures: a note, a link to a picture, and code stay what they are.
+        assert!(render("![[Note]] [[a.png]]", no_resolve).html.matches("wikilink").count() == 2);
+        assert!(render("`![[a.png]]`", no_resolve).html.contains("![[a.png]]"));
+        assert!(!render("![[\"onerror=alert(1) x=\".png]]", no_resolve).html.contains("onerror=\"alert"));
+    }
+
+    #[test]
     fn renders_basic_gfm() {
         let out = render("# Title\n\n- [x] done\n- [ ] todo\n\n~~old~~ **bold**", no_resolve);
         assert!(out.html.contains("<h1>Title</h1>"));
@@ -679,6 +789,7 @@ mod tests {
     fn labels_wikilinks_for_export() {
         assert_eq!(label_wikilinks("See [[a/Note|the note]], [[Other]]."), "See the note, Other.");
         assert_eq!(label_wikilinks("`[[code]]`"), "`[[code]]`");
+        assert_eq!(label_wikilinks("![[x/a.png|300]] ![[Note]]"), "x/a.png !Note");
     }
 
     #[test]

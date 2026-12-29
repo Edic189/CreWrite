@@ -6,6 +6,7 @@
 //! these functions to the frontend.
 
 pub mod fs_ops;
+pub mod images;
 pub mod tree;
 
 use std::path::{Component, Path, PathBuf};

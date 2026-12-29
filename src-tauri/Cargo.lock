@@ -641,6 +641,7 @@ dependencies = [
  "objc2",
  "objc2-app-kit",
  "objc2-core-foundation",
+ "percent-encoding",
  "printpdf",
  "pulldown-cmark",
  "regex",

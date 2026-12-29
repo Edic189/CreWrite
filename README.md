@@ -75,7 +75,9 @@ takes the opposite stance:
   rename action that works for both notes and folders.
 - **Delete to the OS Trash** (recoverable from Finder/Explorer) — never a silent
   permanent delete.
-- **Filename search** — a quick, client-side filter over the vault.
+- **Search** by note name and in the text of all notes, regardless of case. Opening a
+  result goes to the match.
+- **Links follow** — renaming or moving a note or folder updates the `[[links]]` to it.
 - **Live external-change sync** — a Rust file watcher keeps the tree, index, and open
   note in sync when files change on disk. If a note changes while you're editing it,
   CreWrite pauses autosave and lets you keep your version, the other one, or both.
@@ -97,6 +99,8 @@ takes the opposite stance:
 - **Interactive preview** — tick task-list checkboxes directly in reading mode and the
   change is written back to the source `.md`.
 - **YAML frontmatter** is parsed and shown as a tidy "properties" panel.
+- **Images** from the vault: `![](path.png)` and `![[name.png]]`, also with a size
+  (`![[name.png|300]]`).
 - **Mermaid diagrams** — ` ```mermaid ` fenced blocks render to SVG (lazily loaded).
 - **External links** open in your system browser (never inside the app webview).
 
@@ -249,6 +253,8 @@ CreWrite/
         ├── vault/           # Path validation + filesystem ops
         ├── markdown.rs      # GFM render + sanitize + task toggle
         ├── index.rs         # Links / tags / backlinks / graph
+        ├── relink.rs        # Updates links when a note is renamed or moved
+        ├── search.rs        # Search in the text of all notes
         ├── export/          # Markdown → DOCX / PDF
         ├── compile.rs       # Concatenate a folder into one file
         ├── config.rs        # Settings + recent vaults (config.json)

@@ -24,7 +24,7 @@ import {
   syntaxHighlighting,
 } from "@codemirror/language";
 import { highlightSelectionMatches, searchKeymap } from "@codemirror/search";
-import { Compartment, EditorState } from "@codemirror/state";
+import { Compartment, EditorSelection, EditorState } from "@codemirror/state";
 import {
   drawSelection,
   EditorView,
@@ -36,7 +36,7 @@ import {
 } from "@codemirror/view";
 import { tags as t } from "@lezer/highlight";
 
-import { openDoc, replaceDoc, resettableHistory } from "./docSwap";
+import { openDoc, replaceDoc, resettableHistory, usesCrlf } from "./docSwap";
 import { toggleWrap } from "./toggleWrap";
 
 export interface EditorCallbacks {
@@ -219,6 +219,7 @@ export class Editor {
   private gutter = new Compartment();
   private activeLine = new Compartment();
   private loading = false;
+  private crlf = false;
   private debounceTimer: number | null = null;
   private debounceMs = 600;
 
@@ -281,6 +282,7 @@ export class Editor {
   /** Open a note: load its content with a fresh undo history, enable editing. */
   setContent(content: string): void {
     this.loading = true;
+    this.crlf = usesCrlf(content);
     this.cancelDebounce();
     openDoc(this.view, content, [this.editable.reconfigure(EditorView.editable.of(true))]);
     this.loading = false;
@@ -289,6 +291,7 @@ export class Editor {
   /** Change the text of the note that's already open (undo still works). */
   replaceContent(content: string): void {
     this.loading = true;
+    this.crlf = usesCrlf(content);
     this.cancelDebounce();
     replaceDoc(this.view, content);
     this.loading = false;
@@ -303,7 +306,8 @@ export class Editor {
   }
 
   getContent(): string {
-    return this.view.state.doc.toString();
+    const text = this.view.state.doc.toString();
+    return this.crlf ? text.replace(/\n/g, "\r\n") : text;
   }
 
   // --- Live-applied settings ------------------------------------------------
@@ -353,6 +357,17 @@ export class Editor {
 
   setAutosaveDelay(ms: number): void {
     this.debounceMs = Math.max(0, ms);
+  }
+
+  /** Select part of the text and scroll to it. */
+  reveal(from: number, to: number): void {
+    const { length } = this.view.state.doc; // it may have been edited since
+    const range = EditorSelection.range(Math.min(from, length), Math.min(to, length));
+    this.view.dispatch({
+      selection: range,
+      effects: EditorView.scrollIntoView(range, { y: "center" }),
+    });
+    this.view.focus();
   }
 
   focus(): void {

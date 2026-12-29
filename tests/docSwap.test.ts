@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { redo, undo } from "@codemirror/commands";
 import { EditorState, type TransactionSpec } from "@codemirror/state";
 
-import { openDoc, replaceDoc, resettableHistory } from "../src/ui/docSwap.ts";
+import { openDoc, replaceDoc, resettableHistory, usesCrlf } from "../src/ui/docSwap.ts";
 
 function makeView() {
   const view = {
@@ -53,4 +53,28 @@ test("replacing the open note's text is one undo step of its own", () => {
   assert.equal(view.text(), "intro - [ ] task");
   view.undo();
   assert.equal(view.text(), "- [ ] task");
+});
+
+test("replacing the text keeps the cursor where it was", () => {
+  const replaceAt = (before: string, cursor: number, after: string) => {
+    const view = makeView();
+    openDoc(view, before);
+    view.dispatch({ selection: { anchor: cursor } });
+    replaceDoc(view, after);
+    assert.equal(view.text(), after.replace(/\r\n/g, "\n"));
+    return view.state.selection.main.head;
+  };
+  assert.equal(replaceAt("see [[Old]] here", 16, "see [[Newer]] here"), 18);
+  assert.equal(replaceAt("a\nsee [[Old]]", 1, "a\nsee [[N]]"), 1);
+  assert.equal(replaceAt("a\r\nb", 3, "a\r\nXb"), 4);
+  assert.equal(replaceAt("aaa", 3, "aa"), 2);
+  assert.equal(replaceAt("🎉", 2, "🎊"), 2);
+  assert.equal(replaceAt("same", 2, "same"), 2);
+  assert.equal(replaceAt("text", 4, ""), 0);
+});
+
+test("recognizes Windows line breaks", () => {
+  assert.equal(usesCrlf("a\r\nb"), true);
+  assert.equal(usesCrlf("a\nb\r\n"), false);
+  assert.equal(usesCrlf("one line"), false);
 });

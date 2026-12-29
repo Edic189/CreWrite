@@ -37,9 +37,16 @@ struct NoteEntry {
 #[derive(Debug, Default)]
 pub struct VaultIndex {
     notes: Vec<NoteEntry>,
+    resolver: Resolver,
+    images: Resolver,
+}
+
+/// Finds the note (or image) that a wikilink leads to.
+#[derive(Debug, Default)]
+pub struct Resolver {
     /// Lookup key ([`name_key`]) → note path. Keys are both the full path-without-
     /// extension and the bare basename-without-extension.
-    resolve: HashMap<String, String>,
+    paths: HashMap<String, String>,
 }
 
 /// A node in the relationship graph.
@@ -106,15 +113,21 @@ pub fn build(root: &Path) -> AppResult<VaultIndex> {
         });
     }
 
-    let resolve = build_resolve(&notes);
-    Ok(VaultIndex { notes, resolve })
+    let resolver = Resolver::new(notes.iter().map(|note| note.path.as_str()));
+    let images = tree::collect_images(root)?;
+    let images = Resolver::new(images.iter().map(String::as_str));
+    Ok(VaultIndex { notes, resolver, images })
 }
 
 impl VaultIndex {
+    /// Where the images in the vault are.
+    pub fn images(&self) -> &Resolver {
+        &self.images
+    }
+
     /// Resolve a raw wikilink target to a note path, if one exists.
     pub fn resolve(&self, target: &str) -> Option<String> {
-        let key = name_key(strip_md_ext(&target.replace('\\', "/")));
-        self.resolve.get(&key).cloned()
+        self.resolver.resolve(target).map(str::to_string)
     }
 
     /// Build the relationship graph (nodes for every note, edges for resolved
@@ -209,16 +222,25 @@ impl VaultIndex {
     }
 }
 
-/// Build the basename/path → note resolution map.
-fn build_resolve(notes: &[NoteEntry]) -> HashMap<String, String> {
-    let mut map: HashMap<String, String> = HashMap::new();
-    for note in notes {
-        // Full relative path without extension (most specific).
-        consider(&mut map, strip_md_ext(&note.path), &note.path);
-        // Bare basename without extension (Obsidian's default link form).
-        consider(&mut map, note_name(&note.path), &note.path);
+impl Resolver {
+    /// `paths`: every note in the vault, sorted (it matters where notes in equally
+    /// deep folders share a name: the first one wins).
+    pub fn new<'a>(paths: impl IntoIterator<Item = &'a str>) -> Self {
+        let mut map: HashMap<String, String> = HashMap::new();
+        for path in paths {
+            // Full relative path without extension (most specific).
+            consider(&mut map, strip_md_ext(path), path);
+            // Bare basename without extension (Obsidian's default link form).
+            consider(&mut map, note_name(path), path);
+        }
+        Self { paths: map }
     }
-    map
+
+    /// The path of the note that `target` (alias/heading stripped) leads to.
+    pub fn resolve(&self, target: &str) -> Option<&str> {
+        let key = name_key(strip_md_ext(&target.replace('\\', "/")));
+        self.paths.get(&key).map(String::as_str)
+    }
 }
 
 /// Insert `key → path`, preferring the shorter (fewer-segment) path on conflict.
@@ -250,8 +272,8 @@ mod tests {
     }
 
     fn index(notes: Vec<NoteEntry>) -> VaultIndex {
-        let resolve = build_resolve(&notes);
-        VaultIndex { notes, resolve }
+        let resolver = Resolver::new(notes.iter().map(|note| note.path.as_str()));
+        VaultIndex { notes, resolver, images: Resolver::default() }
     }
 
     #[test]

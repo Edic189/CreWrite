@@ -8,7 +8,7 @@ use std::path::Path;
 
 use serde::Serialize;
 
-use super::{is_markdown, to_relative};
+use super::{images, is_markdown, to_relative};
 use crate::error::{AppError, AppResult};
 
 /// Guard against pathological symlink loops / absurdly deep trees.
@@ -55,18 +55,24 @@ pub fn build_tree(root: &Path) -> AppResult<FileNode> {
 /// forward-slash paths (sorted). Shares the tree's ignore rules. Fails if a
 /// folder can't be read, so an export or compile is never quietly incomplete.
 pub fn collect_files(root: &Path) -> AppResult<Vec<String>> {
-    collect(root, false)
+    collect(root, is_markdown, false)
 }
 
 /// Like [`collect_files`], but without the notes in folders that can't be read:
 /// one of those must not cost the rest of the vault its links and tags.
 pub fn collect_readable_files(root: &Path) -> AppResult<Vec<String>> {
-    collect(root, true)
+    collect(root, is_markdown, true)
 }
 
-fn collect(root: &Path, skip_unreadable: bool) -> AppResult<Vec<String>> {
+/// Every image in the vault that can be shown in a note, like
+/// [`collect_readable_files`].
+pub fn collect_images(root: &Path) -> AppResult<Vec<String>> {
+    collect(root, |path| images::media_type(path).is_some(), true)
+}
+
+fn collect(root: &Path, wanted: fn(&Path) -> bool, skip_unreadable: bool) -> AppResult<Vec<String>> {
     let mut out = Vec::new();
-    collect_into(root, root, 0, skip_unreadable, &mut out)?;
+    collect_into(root, root, 0, wanted, skip_unreadable, &mut out)?;
     out.sort();
     Ok(out)
 }
@@ -75,6 +81,7 @@ fn collect_into(
     root: &Path,
     dir: &Path,
     depth: usize,
+    wanted: fn(&Path) -> bool,
     skip_unreadable: bool,
     out: &mut Vec<String>,
 ) -> AppResult<()> {
@@ -98,9 +105,9 @@ fn collect_into(
         let file_type = entry.file_type().map_err(|e| AppError::io(&path, e))?;
         if file_type.is_dir() {
             if !is_ignored_dir(name) {
-                collect_into(root, &path, depth + 1, skip_unreadable, out)?;
+                collect_into(root, &path, depth + 1, wanted, skip_unreadable, out)?;
             }
-        } else if file_type.is_file() && is_markdown(&path) {
+        } else if file_type.is_file() && wanted(&path) {
             if let Some(rel) = to_relative(root, &path) {
                 out.push(rel);
             }

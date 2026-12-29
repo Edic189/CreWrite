@@ -431,6 +431,17 @@ body {
   font-size: 11px;
   color: var(--text-dim);
 }
+.search-item-text {
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--text-dim);
+  overflow-wrap: anywhere;
+}
+.search-item-match {
+  color: var(--text);
+  background: color-mix(in srgb, var(--accent) 30%, transparent);
+  border-radius: 2px;
+}
 
 .empty-hint {
   color: var(--text-dim);
@@ -893,6 +904,10 @@ body {
 
 .md-body img {
   max-width: 100%;
+}
+.md-body .image-missing {
+  color: var(--error);
+  font-size: 0.9em;
 }
 
 /* ---- Wikilinks & tags (Phase 3) ---- */

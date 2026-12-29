@@ -14,9 +14,11 @@ import type {
   GitStatus,
   GraphData,
   NoteRef,
+  Renamed,
   RenderedNote,
   Settings,
   TagCount,
+  TextHit,
   VaultInfo,
 } from "./types";
 
@@ -146,9 +148,26 @@ export function createFolder(path: string): Promise<FileNode> {
   return invoke<FileNode>("create_folder", { path });
 }
 
-/** Rename/move a note or folder; resolves to the refreshed tree. */
-export function renameEntry(from: string, to: string): Promise<FileNode> {
-  return invoke<FileNode>("rename_entry", { from, to });
+/**
+ * Rename/move a note or folder, and update the links to it in other notes. Those
+ * in the `open` note come back as `links.openLinks`, for `retargetLinks`.
+ */
+export function renameEntry(
+  from: string,
+  to: string,
+  open: { path: string; content: string } | null,
+): Promise<Renamed> {
+  return invoke<Renamed>("rename_entry", { from, to, open });
+}
+
+/** Notes with `query` in their text, best first. */
+export function searchNotes(query: string): Promise<TextHit[]> {
+  return invoke<TextHit[]>("search_notes", { query });
+}
+
+/** Replace the targets of the wikilinks in `content`, given as old → new. */
+export function retargetLinks(content: string, links: Record<string, string>): Promise<string> {
+  return invoke<string>("retarget_links", { content, links });
 }
 
 /**

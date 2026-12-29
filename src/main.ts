@@ -18,6 +18,7 @@ import {
   type ChangeEvent,
   type ExportImages,
   type FileNode,
+  type TextHit,
   type NoteRef,
   type Settings,
   type VaultInfo,
@@ -561,13 +562,19 @@ function setInlineTitle(path: string | null): void {
 }
 
 /**
- * Rename or move an entry, and keep the open note and the selection pointing at
- * their files if they were (or were inside) that entry. Saves wait until both are
- * done, so none can recreate the file at its old path.
+ * Rename or move an entry, with the links to it, and keep the open note and the
+ * selection pointing at their files if they were (or were inside) that entry.
+ * Saves wait until all is done, so none can recreate the file at its old path.
  */
-function renameOnDisk(from: string, to: string): Promise<FileNode> {
-  return session.exclusive(async () => {
-    const tree = await api.renameEntry(from, to);
+async function renameOnDisk(from: string, to: string): Promise<void> {
+  const links = await session.exclusive(async () => {
+    const open = getState().activePath;
+    const { tree, links } = await api.renameEntry(
+      from,
+      to,
+      open ? { path: open, content: editor.getContent() } : null,
+    );
+    setState({ tree });
     const { activePath } = getState();
     const moved = activePath && movedPath(activePath, from, to);
     if (moved !== activePath) {
@@ -579,8 +586,43 @@ function renameOnDisk(from: string, to: string): Promise<FileNode> {
     if (selectedEntry) {
       selectedEntry = { ...selectedEntry, path: movedPath(selectedEntry.path, from, to) };
     }
-    return tree;
+    if (Object.keys(links.openLinks).length > 0 && (await retargetOpenNote(links.openLinks))) {
+      links.updated++;
+    }
+    return links;
   });
+
+  void updatePreview(); // links may lead elsewhere now
+  refreshTreeView();
+  await refreshContext();
+  const saved = await session.save(); // before the message below, or it's replaced
+  const notes = (n: number) => `${n} note${n === 1 ? "" : "s"}`;
+  if (links.failed.length > 0) {
+    reportError("rename", {
+      kind: "Io",
+      message: `Renamed, but links couldn't be updated in ${links.failed.join(", ")}`,
+    });
+  } else if (links.unlinkable) {
+    setSaveStatus("Renamed, but links to it are broken: a link can't contain # ^ [ ] |");
+  } else if (saved === "saved") {
+    setSaveStatus(links.updated ? `Renamed · links updated in ${notes(links.updated)}` : "Renamed");
+  }
+}
+
+/** Update the links in the open note's text, saved or not. False if there was
+ * nothing to change, or another note was opened meanwhile. */
+async function retargetOpenNote(links: Record<string, string>): Promise<boolean> {
+  const { activePath } = getState();
+  for (;;) {
+    const current = editor.getContent();
+    const updated = await api.retargetLinks(current, links);
+    if (getState().activePath !== activePath) return false;
+    if (editor.getContent() !== current) continue; // typed meanwhile
+    if (updated === current) return false;
+    editor.replaceContent(updated);
+    markEditing();
+    return true;
+  }
 }
 
 /** Rename the active note to `newName` (kept in its current folder). */
@@ -603,10 +645,7 @@ async function renameActiveNote(newName: string): Promise<void> {
   const dir = parentDir(activePath);
   const dest = `${dir ? `${dir}/` : ""}${name}.md`;
   try {
-    const tree = await renameOnDisk(activePath, dest);
-    setState({ tree });
-    refreshTreeView();
-    setSaveStatus("Renamed");
+    await renameOnDisk(activePath, dest);
   } catch (err) {
     el.inlineTitle.value = current;
     reportError("renameActiveNote", err);
@@ -651,7 +690,7 @@ function refreshEditorStats(): void {
     el.editorStats.textContent = "";
     return;
   }
-  const text = editor.getContent();
+  const text = editor.getContent().replace(/\r\n/g, "\n");
   const words = (text.trim().match(/\S+/g) ?? []).length;
   const chars = [...text].length; // count code points, not UTF-16 units
   el.editorStats.textContent =
@@ -676,7 +715,7 @@ async function refreshTagCache(): Promise<void> {
   }
 }
 
-// --- Filename search (client-side over the in-memory tree) -----------------
+// --- Search (names: over the in-memory tree; text: in the backend) ----------
 
 /** Flatten the tree into a list of notes (path + display name). */
 function flattenFiles(node: FileNode, out: { path: string; name: string }[]): void {
@@ -698,21 +737,46 @@ function searchKey(text: string): string {
   return text.normalize("NFC").toLowerCase();
 }
 
-/** Filter notes by filename and render the results, or fall back to the tree. */
+// Results of the search in the notes' text, and the query they are for.
+let textHits: { query: string; hits: TextHit[] } = { query: "", hits: [] };
+
+/** Show the notes that match in name (at once) or in text (as soon as the backend
+ * has looked), or the tree if there is no query. */
 function runSearch(query: string): void {
   const q = searchKey(query.trim());
-  const { tree } = getState();
-  if (!q || !tree) {
+  if (!q || !getState().tree) {
+    textHits = { query: "", hits: [] };
     showTree();
     return;
   }
+  renderSearchResults(q);
+  searchInText(q);
+}
 
+const searchInText = debounce((q: string) => {
+  void (async () => {
+    // Skip queries that were typed over meanwhile, before and after asking.
+    const isCurrent = () => searchKey(el.sidebarSearch.value.trim()) === q;
+    if (!isCurrent()) return;
+    try {
+      const hits = await api.searchNotes(q);
+      if (!isCurrent()) return;
+      textHits = { query: q, hits };
+      renderSearchResults(q);
+    } catch (err) {
+      reportError("search", err);
+    }
+  })();
+}, 150);
+
+function renderSearchResults(q: string): void {
+  const { tree } = getState();
+  if (!tree) return;
   const files: { path: string; name: string }[] = [];
   flattenFiles(tree, files);
 
-  const scored = files
+  const byName = files
     .map((f) => {
-      // Filename-only matching (the path is shown only for disambiguation).
       const name = searchKey(f.name);
       let score = -1;
       if (name === q) score = 0;
@@ -724,36 +788,55 @@ function runSearch(query: string): void {
     .sort((a, b) => a.score - b.score || a.name.localeCompare(b.name))
     .slice(0, 100);
 
-  el.searchResults.replaceChildren();
-  if (scored.length === 0) {
+  // Until the new ones come, the previous hits stay, so the list doesn't flicker.
+  const hits = new Map(textHits.hits.map((hit) => [hit.path, hit]));
+  const rows = byName.map((f) => searchRow(f.path, hits.get(f.path)));
+  const named = new Set(byName.map((f) => f.path));
+  for (const hit of textHits.hits) {
+    if (!named.has(hit.path)) rows.push(searchRow(hit.path, hit));
+  }
+
+  if (rows.length === 0) {
     const empty = document.createElement("div");
     empty.className = "empty-hint";
-    empty.textContent = "No matching notes.";
-    el.searchResults.appendChild(empty);
-  } else {
-    for (const m of scored) {
-      const row = document.createElement("div");
-      row.className = "search-item";
-      const title = document.createElement("span");
-      title.className = "search-item-title";
-      title.textContent = m.name;
-      const path = document.createElement("span");
-      path.className = "search-item-path";
-      path.textContent = m.path;
-      row.append(title, path);
-      row.addEventListener("click", () => void openNote(m.path));
-      el.searchResults.appendChild(row);
-    }
+    empty.textContent = textHits.query === q ? "No matching notes." : "Searching…";
+    rows.push(empty);
   }
+  el.searchResults.replaceChildren(...rows);
   el.tree.hidden = true;
   el.searchResults.hidden = false;
 }
 
+function searchRow(path: string, hit: TextHit | undefined): HTMLElement {
+  const span = (className: string, text: string) => {
+    const part = document.createElement("span");
+    part.className = className;
+    part.textContent = text;
+    return part;
+  };
+  const row = document.createElement("div");
+  row.className = "search-item";
+  row.append(span("search-item-title", noteName(path)), span("search-item-path", path));
+  if (hit) {
+    const line = span("search-item-text", hit.before);
+    line.append(span("search-item-match", hit.matched), hit.after);
+    row.append(line);
+  }
+  row.addEventListener("click", () => void openResult(path, hit));
+  return row;
+}
+
+/** Open a search result, at the match if it is in the text. */
+async function openResult(path: string, hit: TextHit | undefined): Promise<void> {
+  if (getState().activePath !== path) await openNote(path);
+  if (!hit || getState().activePath !== path) return;
+  if (previewMode) preview.reveal(hit.matched);
+  else editor.reveal(hit.from, hit.to);
+}
+
 /** Open the first search result (Enter in the search box). */
 function openFirstResult(): void {
-  const first = el.searchResults.querySelector<HTMLElement>(".search-item");
-  const path = first?.querySelector(".search-item-path")?.textContent;
-  if (path) void openNote(path);
+  el.searchResults.querySelector<HTMLElement>(".search-item")?.click();
 }
 
 let previewRequest = 0;
@@ -771,7 +854,7 @@ async function updatePreview(): Promise<void> {
     const rendered = await api.renderMarkdown(editor.getContent());
     // A slower, older render must not replace what's shown now: its checkboxes
     // would toggle tasks in a different note.
-    if (request === previewRequest) await preview.render(rendered);
+    if (request === previewRequest) await preview.render(rendered, activePath);
   } catch (err) {
     reportError("renderMarkdown", err);
   }
@@ -993,7 +1076,7 @@ function applyVault(info: VaultInfo): void {
   }
   el.sidebarSearch.disabled = false;
   el.sidebarSearch.value = "";
-  showTree();
+  runSearch("");
   setSaveStatus(takeCopyNotice() ?? "");
   refreshTreeView();
   void showBacklinks();
@@ -1318,13 +1401,9 @@ async function renameSelected(): Promise<void> {
   if (dest === from) return;
 
   try {
-    const tree = await renameOnDisk(from, dest);
     expandTo(dest);
     if (entry.isDir) expandFolder(dest);
-    setState({ tree });
-    refreshTreeView();
-    await refreshContext();
-    setSaveStatus("Renamed");
+    await renameOnDisk(from, dest);
   } catch (err) {
     reportError("renameSelected", err);
   }
@@ -1392,10 +1471,8 @@ async function moveEntry(fromPath: string, toDir: string): Promise<void> {
     return;
   }
   try {
-    const tree = await renameOnDisk(fromPath, dest);
     expandTo(dest);
-    setState({ tree });
-    refreshTreeView();
+    await renameOnDisk(fromPath, dest);
   } catch (err) {
     reportError("moveEntry", err);
   }
@@ -1463,7 +1540,7 @@ el.btnCompile.addEventListener("click", () => void compileFolder());
 el.btnRename.addEventListener("click", () => void renameSelected());
 el.btnDelete.addEventListener("click", () => void deleteSelected());
 
-// Sidebar filename search.
+// Sidebar search.
 el.sidebarSearch.addEventListener("input", () => runSearch(el.sidebarSearch.value));
 el.sidebarSearch.addEventListener("keydown", (e) => {
   if (e.key === "Enter") {
@@ -1472,7 +1549,7 @@ el.sidebarSearch.addEventListener("keydown", (e) => {
   } else if (e.key === "Escape") {
     e.preventDefault();
     el.sidebarSearch.value = "";
-    showTree();
+    runSearch("");
     el.sidebarSearch.blur();
   }
 });

@@ -40,11 +40,26 @@ export function openDoc(
   view.dispatch({ effects: historyConfig.reconfigure(history()) });
 }
 
-/** Replace the text of the note that's already open, as one undoable step. */
+/** Replace the text of the note that's already open, as one undoable step. Only
+ * the part that differs is changed, so the cursor stays where it was. */
 export function replaceDoc(view: EditorLike, content: string): void {
+  const before = view.state.doc.toString();
+  const after = content.replace(/\r\n?/g, "\n"); // as the document stores it
+  const shorter = Math.min(before.length, after.length);
+  let start = 0;
+  while (start < shorter && before[start] === after[start]) start++;
+  let end = 0;
+  while (end < shorter - start && before[before.length - 1 - end] === after[after.length - 1 - end]) {
+    end++;
+  }
   view.dispatch({
-    changes: { from: 0, to: view.state.doc.length, insert: content },
-    selection: { anchor: 0 },
+    changes: { from: start, to: before.length - end, insert: after.slice(start, after.length - end) },
     annotations: isolateHistory.of("full"),
   });
+}
+
+/** Does this text end its lines the way Windows does? The editor itself doesn't
+ * keep track, and would quietly change every line of such a note. */
+export function usesCrlf(content: string): boolean {
+  return /^[^\n]*\r\n/.test(content);
 }
