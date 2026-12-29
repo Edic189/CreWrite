@@ -1609,6 +1609,24 @@ summary.callout-title {
   padding-bottom: 12px;
 }
 
+.cm-diagram {
+  padding: 6px 0;
+  text-indent: 0;
+  cursor: text;
+}
+.cm-diagram:empty {
+  min-height: 60px;
+}
+.cm-diagram-under {
+  padding-top: 12px;
+  cursor: default;
+}
+.cm-diagram svg {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 0 auto;
+}
 .mermaid-rendered {
   display: flex;
   justify-content: center;

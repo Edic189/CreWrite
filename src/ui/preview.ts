@@ -8,6 +8,7 @@
 
 import type { RenderedNote } from "../types";
 import { calloutLook } from "./callouts";
+import { diagramError, drawDiagram, isLightTheme } from "./diagram";
 import { findHeading } from "./headings";
 import { ascending, lineAt, type LinePlace, topOf } from "./lineMap";
 import { decodePart, showImage } from "./noteImage";
@@ -48,7 +49,6 @@ async function copyText(text: string): Promise<boolean> {
   }
 }
 
-let mermaidSeq = 0;
 
 export class Preview {
   private propsEl: HTMLDivElement;
@@ -292,40 +292,18 @@ export class Preview {
 
   // --- Mermaid ------------------------------------------------------------
 
-  /**
-   * Render any ```mermaid blocks into SVG. Mermaid is large, so it's imported
-   * lazily — only loaded the first time a note actually contains a diagram.
-   */
+  /** Draw the ```mermaid blocks. */
   private async renderMermaid(): Promise<void> {
-    const blocks = Array.from(
-      this.bodyEl.querySelectorAll<HTMLElement>("code.language-mermaid"),
-    );
-    if (blocks.length === 0) return;
-
-    const mermaid = (await import("mermaid")).default;
-    const theme = document.documentElement.getAttribute("data-theme") ?? "dark";
-    const lightThemes = ["light", "retro", "summer"];
-    mermaid.initialize({
-      startOnLoad: false,
-      theme: lightThemes.includes(theme) ? "neutral" : "dark",
-      securityLevel: "strict",
-      suppressErrorRendering: true, // or a failed diagram stays on the page
-    });
-
-    for (const code of blocks) {
+    for (const code of Array.from(this.bodyEl.querySelectorAll<HTMLElement>("code.language-mermaid"))) {
       const host = code.closest("pre") ?? code;
-      const source = code.textContent ?? "";
       try {
-        const { svg } = await mermaid.render(`mmd-${mermaidSeq++}`, source);
         const figure = document.createElement("div");
         figure.className = "mermaid-rendered";
-        figure.innerHTML = svg;
+        if (host.dataset.lines) figure.dataset.lines = host.dataset.lines;
+        figure.innerHTML = await drawDiagram(code.textContent ?? "", isLightTheme());
         host.replaceWith(figure);
-      } catch (err) {
-        const errBox = document.createElement("div");
-        errBox.className = "mermaid-error";
-        errBox.textContent = `Mermaid error: ${String(err)}`;
-        host.replaceWith(errBox);
+      } catch (error) {
+        host.replaceWith(diagramError(error));
       }
     }
   }

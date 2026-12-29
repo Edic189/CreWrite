@@ -39,6 +39,10 @@ function parentOf(state: EditorState, at: number, names: RegExp): SyntaxNode | n
   return null;
 }
 
+export function isInCode(state: EditorState, at: number): boolean {
+  return parentOf(state, at, /^(FencedCode|CodeBlock|InlineCode)$/) !== null;
+}
+
 /** Whether `at` is in text, not in code, a table or the properties. */
 export function isInText(state: EditorState, at: number): boolean {
   return at >= textStart(state.doc) && !parentOf(state, at, /^(FencedCode|CodeBlock|InlineCode|Table)$/);
@@ -95,6 +99,7 @@ export function insertBlock(state: EditorState, block: string): TransactionSpec 
 
 export const CALLOUT = "> [!note]\n> ¦";
 export const CODE = "```\n¦\n```";
+export const DIAGRAM = "```mermaid\nflowchart LR\n  ¦Start --> End\n```";
 export const TABLE = "| ¦ |  |\n| --- | --- |\n|  |  |";
 export const RULE = "---\n¦";
 

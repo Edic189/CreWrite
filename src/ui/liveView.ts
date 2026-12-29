@@ -3,13 +3,14 @@
 // where the cursor is. The text itself is never changed by this, only how it is drawn.
 
 import { syntaxTree } from "@codemirror/language";
-import { searchPanelOpen } from "@codemirror/search";
 import { type EditorSelection, type EditorState, type Extension, Prec, StateEffect } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate, WidgetType } from "@codemirror/view";
 import type { SyntaxNode } from "@lezer/common";
 
 import { calloutAt } from "./callouts.ts";
+import { cursor, cursorPlaces, setHeld } from "./cursorPlaces.ts";
 import { Drawing, type Span } from "./drawing.ts";
+import { diagramOf, liveDiagrams } from "./liveDiagrams.ts";
 import { imageOf, ImageWidget } from "./liveImages.ts";
 import { textStart } from "./noteSyntax.ts";
 import { drawProperty } from "./properties.ts";
@@ -295,6 +296,8 @@ export function drawNote(
         return false;
       case "CodeBlock":
       case "FencedCode": {
+        const diagram = showMarkup ? null : diagramOf(state, node);
+        if (diagram && !isShown(diagram.from, diagram.to)) return false; // liveDiagrams draws it
         lines(node, span, "cm-code-block");
         const [open, close] = node.getChildren("CodeMark");
         const language = node.getChild("CodeInfo");
@@ -423,30 +426,20 @@ export function liveView(options: LiveOptions): Extension {
     decorations: DecorationSet;
     lineBreaks: DecorationSet;
     /** See `drawNote`. */
-    places: number[];
-    /** The mouse button is down. Until it's let go nothing is shown or hidden, or the
-     * text would move away from under the pointer. */
-    isHeld = false;
+    places: readonly number[];
     /** The link that was pressed, and the selection before that. */
     pressed: { source: string; x: number; y: number; selection: EditorSelection } | null = null;
 
     constructor(view: EditorView) {
-      this.places = this.placesIn(view);
+      this.places = view.state.field(cursor).places;
       this.decorations = drawNote(view.state, view.visibleRanges, this.places, options);
       this.lineBreaks = lineBreaksIn(this.decorations);
     }
 
-    placesIn(view: EditorView): number[] {
-      const isWriting = view.root.activeElement === view.contentDOM || searchPanelOpen(view.state);
-      return isWriting ? view.state.selection.ranges.flatMap(({ anchor, head }) => [anchor, head]) : [];
-    }
-
-    update({ view, state, startState, docChanged, viewportChanged, changes, transactions }: ViewUpdate): void {
-      const before = this.places;
-      if (!this.isHeld) this.places = this.placesIn(view);
-      else if (docChanged) this.places = before.map((place) => changes.mapPos(place));
-
-      const isSame = before.length === this.places.length && before.every((place, i) => place === this.places[i]);
+    update({ view, state, startState, docChanged, viewportChanged, transactions }: ViewUpdate): void {
+      const { places } = state.field(cursor);
+      const isSame = places === this.places;
+      this.places = places;
       const isParsed = syntaxTree(state) !== syntaxTree(startState);
       const hasOtherNotes = transactions.some((tr) => tr.effects.some((effect) => effect.is(notesChanged)));
       if (docChanged || viewportChanged || !isSame || isParsed || hasOtherNotes) {
@@ -471,13 +464,12 @@ export function liveView(options: LiveOptions): Extension {
     }
 
     hold(view: EditorView): void {
-      if (this.isHeld) return;
-      this.isHeld = true;
+      if (view.state.field(cursor).isHeld) return;
+      view.dispatch({ effects: setHeld.of(true) });
       const release = (event: Event) => {
         if (event instanceof MouseEvent && event.type === "mousemove" && event.buttons !== 0) return;
         for (const type of ["mouseup", "dragend", "mousemove"]) window.removeEventListener(type, release);
-        this.isHeld = false;
-        view.dispatch(this.besideMark(view.state));
+        view.dispatch({ ...this.besideMark(view.state), effects: setHeld.of(false) });
       };
       for (const type of ["mouseup", "dragend", "mousemove"]) window.addEventListener(type, release);
     }
@@ -520,8 +512,8 @@ export function liveView(options: LiveOptions): Extension {
     },
   });
   // Below the colours of the syntax, or those would cut the boxes at the start of a line.
-  if (options.showMarkup) return Prec.low(plugin);
-  return [Prec.low(plugin), tableCells, EditorView.editorAttributes.of({ class: "cm-drawn" })];
+  if (options.showMarkup) return [cursorPlaces, Prec.low(plugin)];
+  return [cursorPlaces, Prec.low(plugin), liveDiagrams, tableCells, EditorView.editorAttributes.of({ class: "cm-drawn" })];
 }
 
 /** Go to the text of a footnote, if `source` is a link to one. */

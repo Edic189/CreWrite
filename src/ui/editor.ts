@@ -28,6 +28,8 @@ import {
 import { highlightSelectionMatches, searchKeymap } from "@codemirror/search";
 import { Compartment, EditorSelection, EditorState, Prec } from "@codemirror/state";
 import {
+  type BlockInfo,
+  BlockType,
   drawSelection,
   dropCursor,
   EditorView,
@@ -42,7 +44,7 @@ import { tags as t } from "@lezer/highlight";
 import { openDoc, replaceDoc, resettableHistory, usesCrlf } from "./docSwap";
 import { findHeading, type Heading } from "./headings";
 import { lineNumbers } from "./lineNumbers";
-import { linkText } from "./blocks";
+import { isInCode, linkText } from "./blocks";
 import { liveView, notesChanged } from "./liveView";
 import { openMenu } from "./menu";
 import { noteSyntax, textStart } from "./noteSyntax";
@@ -214,7 +216,7 @@ const appHighlight = HighlightStyle.define([
 function wikilinkSource(getLinkTargets: () => string[]) {
   return (context: CompletionContext): CompletionResult | null => {
     const before = context.matchBefore(/\[\[[^\]\n]*/);
-    if (!before) return null;
+    if (!before || isInCode(context.state, context.pos)) return null;
     const from = before.from + 2; // after the "[["
     const options: Completion[] = getLinkTargets().map((name) => ({
       label: name,
@@ -236,7 +238,7 @@ function wikilinkSource(getLinkTargets: () => string[]) {
 function tagSource(getTags: () => string[]) {
   return (context: CompletionContext): CompletionResult | null => {
     const before = context.matchBefore(/#[\w/-]+/);
-    if (!before) return null;
+    if (!before || isInCode(context.state, context.pos)) return null;
     // Must follow a boundary (not mid-word like "C#").
     const prev = before.from > 0 ? context.state.sliceDoc(before.from - 1, before.from) : "";
     if (prev && !/\s/.test(prev)) return null;
@@ -470,6 +472,11 @@ export class Editor {
     const { left, top } = contentDOM.getBoundingClientRect();
     const seenFrom = this.scroller.getBoundingClientRect().top;
     if (top >= seenFrom) return 0;
+    const block = this.view.elementAtHeight(seenFrom - this.view.documentTop);
+    if (block.type === BlockType.WidgetRange) {
+      const { first, count } = this.linesOf(block);
+      return first + ((seenFrom - this.view.documentTop - block.top) / block.height) * count;
+    }
     const y = seenFrom + this.view.defaultLineHeight / 2;
     const at = this.view.posAtCoords({ x: left + 2, y }, false);
     const line = state.doc.lineAt(at);
@@ -482,7 +489,7 @@ export class Editor {
     const { scrollTop, scrollHeight, clientHeight } = this.scroller;
     const top = this.view.coordsAtPos(this.placeOf(line))?.top;
     if (top === undefined) return false;
-    const offset = top - this.scroller.getBoundingClientRect().top;
+    const offset = top + this.withinBlock(line) - this.scroller.getBoundingClientRect().top;
     const isAtEnd = scrollTop >= scrollHeight - clientHeight - 1;
     return Math.abs(offset) < this.view.defaultLineHeight || (isAtEnd && offset > 0 && offset < clientHeight);
   }
@@ -492,8 +499,23 @@ export class Editor {
     if (line <= 0) this.scroller.scrollTop = 0;
     else {
       const at = this.placeOf(line);
-      this.view.dispatch({ effects: EditorView.scrollIntoView(at, { y: "start", yMargin: 0 }) });
+      this.view.dispatch({ effects: EditorView.scrollIntoView(at, { y: "start", yMargin: -this.withinBlock(line) }) });
     }
+  }
+
+  /** The lines (from 0) that something is drawn in place of, as a diagram is. */
+  private linesOf({ from, to }: BlockInfo): { first: number; count: number } {
+    const { doc } = this.view.state;
+    const first = doc.lineAt(from).number - 1;
+    return { first, count: doc.lineAt(to).number - first };
+  }
+
+  /** How far down `line` is in what is drawn in place of it and others. */
+  private withinBlock(line: number): number {
+    const block = this.view.lineBlockAt(this.placeOf(line));
+    if (block.type !== BlockType.WidgetRange) return 0;
+    const { first, count } = this.linesOf(block);
+    return ((line - first) / count) * block.height;
   }
 
   private placeOf(line: number): number {

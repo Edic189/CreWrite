@@ -7,23 +7,16 @@
 
 import type { Drawing } from "../types";
 import { canvasToDrawing } from "./canvas";
-
-let seq = 0;
+import { renderDiagram } from "./diagram";
 
 /** Draw the diagram with the given `source`, or throw. */
 export async function drawMermaid(source: string): Promise<Drawing> {
-  const mermaid = (await import("mermaid")).default;
-  // Every time: the settings are global, and the preview sets its own (dark).
-  mermaid.initialize({
-    startOnLoad: false,
-    securityLevel: "strict",
+  const svg = await renderDiagram(source, {
     theme: "neutral", // light, prints well on white paper
-    suppressErrorRendering: true, // or a failed diagram stays on the page
     flowchart: { htmlLabels: false },
     // Some diagram types read the flag at the top level too.
     htmlLabels: false,
   });
-  const { svg } = await mermaid.render(`export-mmd-${seq++}`, source);
   return await drawSvg(svg);
 }
 

@@ -9,6 +9,7 @@ import {
   addProperties,
   CALLOUT,
   CODE,
+  DIAGRAM,
   insertBlock,
   insertText,
   isInText,
@@ -57,6 +58,7 @@ const BLOCKS = [
   block("Callout", CALLOUT, "> [!note]", "note box warning tip"),
   block("Table", TABLE),
   block("Code block", CODE, "```"),
+  block("Diagram", DIAGRAM, "```mermaid", "mermaid chart flowchart"),
   block("Divider", RULE, "---", "line rule"),
 ];
 

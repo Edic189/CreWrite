@@ -41,8 +41,8 @@ What that means in practice:
 
 | To… | there is… |
 |---|---|
-| **Write** | Markdown that looks finished while you type: headings, tables, images, callouts, tasks, properties. A `/` menu and a bar for selected text. |
-| **Read** | One switch between writing and reading, at the same place in the note. Mermaid diagrams. |
+| **Write** | Markdown that looks finished while you type: headings, tables, images, diagrams, callouts, tasks, properties. A `/` menu and a bar for selected text. |
+| **Read** | One switch between writing and reading, at the same place in the note. Mermaid diagrams in both. |
 | **Connect** | `[[links]]` between notes, `#tags`, a list of the notes that mention this one, and a graph of them all. |
 | **Find** | Any note by a few letters of its name, or by what is written in it. |
 | **Keep safe** | Saves by itself, never leaves half a file, asks when another program changed the same note, deletes to the Trash. |
@@ -122,7 +122,7 @@ takes the opposite stance:
 - **Quick open** (`⌘/Ctrl+O`) — type a few letters of a note's name, with or without
   accents (`zc` finds *Zeleni čaj*). It offers the last notes first, and can create one.
 - **Links follow** — renaming or moving a note or folder updates the links to it, both
-  `[[wikilinks]]` and Markdown links.
+  `[[wikilinks]]` and Markdown links. A note that moves keeps its images.
 - **Live external-change sync** — a Rust file watcher keeps the lists, index, and open
   note in sync when files change on disk. If a note changes while you're editing it,
   CreWrite pauses autosave and lets you keep your version, the other one, or both.
@@ -136,8 +136,10 @@ takes the opposite stance:
 - **Tables you write in** — `Tab` and `Enter` go through the cells and add rows, and the
   `⋯` button adds, aligns and deletes rows and columns. The note keeps a plain Markdown
   table; what you type or paste can't break it.
+- **Mermaid diagrams, drawn as you write them** — with the cursor in a ` ```mermaid `
+  block the diagram is under its source and follows it; elsewhere it is in its place.
 - **`/` menu** — type `/` on an empty line for headings, lists, a table, a callout, code,
-  an image, properties and more, or `/` and a letter within text for a link, an image or
+  a diagram, an image, properties and more, or `/` and a letter within text for a link, an image or
   the date.
 - **Bar for selected text** — bold, italic, strikethrough, highlight, code, link, and the
   kind of the line.
@@ -164,7 +166,7 @@ takes the opposite stance:
 - **Images** from the vault: `![](path.png)` and `![[name.png]]`, also with a size
   (`![[name.png|300]]`). Paste or drop an image into a note and it is saved to the
   vault's `attachments` folder.
-- **Mermaid diagrams** — ` ```mermaid ` fenced blocks render to SVG (lazily loaded).
+- **Mermaid diagrams** — ` ```mermaid ` blocks are drawn (Mermaid loads with the first).
 - **External links**, also plain addresses in the text, open in your system browser (never inside the app webview).
 
 ### Knowledge graph
@@ -330,6 +332,9 @@ CreWrite/
 │       ├── callouts.ts      # Which quotes are callouts, and of what kind
 │       ├── properties.ts    # Properties while writing
 │       ├── liveImages.ts    # Images while writing
+│       ├── liveDiagrams.ts  # Mermaid diagrams while writing
+│       ├── diagram.ts       # Draws a diagram, for all that show one
+│       ├── cursorPlaces.ts  # Where the markup is shown: at the cursor
 │       ├── noteImage.ts     # Where an image in a note is loaded from
 │       ├── blocks.ts        # Commands: kinds of lines, new blocks, links
 │       ├── slashMenu.ts     # The menu that "/" opens
