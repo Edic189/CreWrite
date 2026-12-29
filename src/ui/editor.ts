@@ -102,7 +102,10 @@ const appTheme = EditorView.theme(
       caretColor: "var(--accent)",
     },
     ".cm-line": { padding: "0" },
-    ".cm-scroller": { fontFamily: "var(--note-font)" },
+    // It is as high as the text, and the note around it is what scrolls. Left to itself,
+    // WebKit can give it a scrollbar that comes and goes, and a wide drawing changes its
+    // size each time.
+    ".cm-scroller": { fontFamily: "var(--note-font)", overflowY: "hidden" },
     ".cm-gutters": { backgroundColor: "var(--bg)", border: "none" },
     ".cm-cursor, .cm-dropCursor": { borderLeftColor: "var(--accent)" },
     // As exact as CodeMirror's own rule, or that one wins.
