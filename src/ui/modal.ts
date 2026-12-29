@@ -5,6 +5,19 @@
 // returns null), which is why "New note"/"New folder" appeared to do nothing.
 // These DOM-based dialogs work identically in the webview and in a browser.
 
+import { make } from "./controls.ts";
+
+interface DialogOptions {
+  title: string;
+  content?: HTMLElement[];
+  confirmLabel: string;
+  /** Confirming can't be undone: start on Cancel, so a stray Enter is harmless. */
+  danger?: boolean;
+  className?: string;
+  /** Has the cursor at first, instead of a button. */
+  focus?: HTMLElement;
+}
+
 interface PromptOptions {
   title: string;
   value?: string;
@@ -16,123 +29,30 @@ interface ConfirmOptions {
   title: string;
   message?: string;
   confirmLabel?: string;
-  /** Confirming can't be undone: start on Cancel, so a stray Enter is harmless. */
   danger?: boolean;
 }
 
-/** Build the overlay + card shell, returning the pieces and a close fn. */
-function buildModal(title: string): {
-  overlay: HTMLDivElement;
-  card: HTMLDivElement;
-  open: (onKey: (e: KeyboardEvent) => void) => void;
-  close: (onKey: (e: KeyboardEvent) => void) => void;
-} {
-  const overlay = document.createElement("div");
-  overlay.className = "modal-overlay";
-  const card = document.createElement("div");
-  card.className = "modal-card";
-  const heading = document.createElement("div");
-  heading.className = "modal-title";
-  heading.textContent = title;
-  card.appendChild(heading);
-  overlay.appendChild(card);
+/** Show a dialog with two buttons. Resolves to whether it was confirmed. */
+export function openDialog(opts: DialogOptions): Promise<boolean> {
+  return new Promise((resolve) => {
+    const heading = make("div", "modal-title", opts.title);
+    const cancelBtn = make("button", "modal-btn", "Cancel");
+    const okBtn = make("button", "modal-btn primary", opts.confirmLabel);
+    const actions = make("div", "modal-actions", cancelBtn, okBtn);
+    const card = make("div", `modal-card ${opts.className ?? ""}`, heading, ...(opts.content ?? []), actions);
+    const overlay = make("div", "modal-overlay", card);
+    const before = document.activeElement as HTMLElement | null;
 
-  return {
-    overlay,
-    card,
-    open: (onKey) => {
-      document.body.appendChild(overlay);
-      document.addEventListener("keydown", onKey);
-    },
-    close: (onKey) => {
+    const finish = (confirmed: boolean) => {
       overlay.remove();
       document.removeEventListener("keydown", onKey);
-    },
-  };
-}
-
-/** Prompt for a line of text. Resolves to the trimmed value, or null if cancelled. */
-export function promptText(opts: PromptOptions): Promise<string | null> {
-  return new Promise((resolve) => {
-    const { overlay, card, open, close } = buildModal(opts.title);
-
-    const input = document.createElement("input");
-    input.className = "modal-input";
-    input.type = "text";
-    input.value = opts.value ?? "";
-    input.placeholder = opts.placeholder ?? "";
-
-    const actions = document.createElement("div");
-    actions.className = "modal-actions";
-    const cancelBtn = document.createElement("button");
-    cancelBtn.className = "modal-btn";
-    cancelBtn.textContent = "Cancel";
-    const okBtn = document.createElement("button");
-    okBtn.className = "modal-btn primary";
-    okBtn.textContent = opts.confirmLabel ?? "Create";
-    actions.append(cancelBtn, okBtn);
-    card.append(input, actions);
-
-    const finish = (result: string | null) => {
-      close(onKey);
-      resolve(result);
-    };
-    const submit = () => {
-      const value = input.value.trim();
-      finish(value || null);
+      before?.focus?.();
+      resolve(confirmed);
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Enter") {
-        e.preventDefault();
-        if (document.activeElement === cancelBtn) finish(null);
-        else submit();
-      } else if (e.key === "Escape") {
-        e.preventDefault();
-        finish(null);
-      }
-    };
-
-    okBtn.addEventListener("click", submit);
-    cancelBtn.addEventListener("click", () => finish(null));
-    overlay.addEventListener("mousedown", (e) => {
-      if (e.target === overlay) finish(null);
-    });
-
-    open(onKey);
-    input.focus();
-    input.select();
-  });
-}
-
-/** Ask a yes/no question. Resolves true if confirmed, false otherwise. */
-export function confirmDialog(opts: ConfirmOptions): Promise<boolean> {
-  return new Promise((resolve) => {
-    const { overlay, card, open, close } = buildModal(opts.title);
-
-    if (opts.message) {
-      const msg = document.createElement("div");
-      msg.className = "modal-message";
-      msg.textContent = opts.message;
-      card.appendChild(msg);
-    }
-
-    const actions = document.createElement("div");
-    actions.className = "modal-actions";
-    const cancelBtn = document.createElement("button");
-    cancelBtn.className = "modal-btn";
-    cancelBtn.textContent = "Cancel";
-    const okBtn = document.createElement("button");
-    okBtn.className = "modal-btn primary";
-    okBtn.textContent = opts.confirmLabel ?? "OK";
-    actions.append(cancelBtn, okBtn);
-    card.appendChild(actions);
-
-    const finish = (result: boolean) => {
-      close(onKey);
-      resolve(result);
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Enter") {
+        // In a field for several lines it starts a new one.
+        if (document.activeElement?.tagName === "TEXTAREA" && !e.metaKey && !e.ctrlKey) return;
         e.preventDefault();
         finish(document.activeElement !== cancelBtn);
       } else if (e.key === "Escape") {
@@ -147,7 +67,33 @@ export function confirmDialog(opts: ConfirmOptions): Promise<boolean> {
       if (e.target === overlay) finish(false);
     });
 
-    open(onKey);
-    (opts.danger ? cancelBtn : okBtn).focus();
+    document.body.appendChild(overlay);
+    document.addEventListener("keydown", onKey);
+    (opts.focus ?? (opts.danger ? cancelBtn : okBtn)).focus();
+  });
+}
+
+/** Prompt for a line of text. Resolves to the trimmed value, or null if cancelled. */
+export async function promptText(opts: PromptOptions): Promise<string | null> {
+  const input = make("input", "modal-input");
+  input.type = "text";
+  input.value = opts.value ?? "";
+  input.placeholder = opts.placeholder ?? "";
+  const confirmed = openDialog({
+    title: opts.title,
+    content: [input],
+    confirmLabel: opts.confirmLabel ?? "Create",
+    focus: input,
+  });
+  input.select();
+  return ((await confirmed) && input.value.trim()) || null;
+}
+
+/** Ask a yes/no question. Resolves true if confirmed, false otherwise. */
+export function confirmDialog(opts: ConfirmOptions): Promise<boolean> {
+  return openDialog({
+    ...opts,
+    content: opts.message ? [make("div", "modal-message", opts.message)] : [],
+    confirmLabel: opts.confirmLabel ?? "OK",
   });
 }

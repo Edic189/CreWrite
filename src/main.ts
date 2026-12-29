@@ -40,7 +40,7 @@ import {
   type VaultInfo,
 } from "./types";
 import { Editor } from "./ui/editor";
-import { type ExportContext, type ExportOptions, ExportPanel } from "./ui/export";
+import { askExport, type ExportContext, type ExportOptions } from "./ui/export";
 import { GraphView } from "./ui/graph";
 import { iconSvg } from "./ui/icons";
 import { glyphToPngBase64 } from "./ui/glyphImage";
@@ -54,6 +54,7 @@ import { quickOpen } from "./ui/quickOpen";
 import { Preview } from "./ui/preview";
 import { GitLine } from "./ui/git";
 import { SettingsPanel } from "./ui/settings";
+import { TYPEFACES } from "./ui/settingsList";
 import { expandTo, makeDropTarget, renderFolders, sideRow } from "./ui/tree";
 import { drawVaultImage } from "./ui/vaultImage";
 
@@ -273,18 +274,11 @@ const graph = new GraphView(document.body, {
 // the persisted values during init(); behavior fields are read at action time.
 let settings: Settings = { ...DEFAULT_SETTINGS };
 
-// Font choices map to CSS font stacks (applied via the --note-font var).
-const FONT_STACKS: Record<Settings["editorFontFamily"], string> = {
-  mono: "var(--font-mono)",
-  sans: "var(--font-ui)",
-  serif: 'ui-serif, Georgia, Cambria, "Times New Roman", serif',
-};
-
 // Persisting on every keystroke of a color drag would spam the disk, so debounce
 // the write; the visual apply (applySettings) still runs instantly per change.
 const persistSettings = debounce((s: Settings) => void api.setSettings(s), 400);
 
-const settingsPanel = new SettingsPanel(document.body, {
+const settingsPanel = new SettingsPanel({
   onChange: (next) => {
     settings = next;
     applySettings(next);
@@ -427,7 +421,7 @@ function applySettings(s: Settings): void {
   root.setAttribute("data-theme", s.theme);
   applyAccent(s.accentColor);
   root.style.setProperty("--note-font-size", `${s.editorFontSize}px`);
-  root.style.setProperty("--note-font", FONT_STACKS[s.editorFontFamily] ?? FONT_STACKS.serif);
+  root.style.setProperty("--note-font", (TYPEFACES.find((face) => face.value === s.editorFontFamily) ?? TYPEFACES[0]).stack);
   root.style.setProperty("--note-line-height", String(s.editorLineHeight));
   root.style.setProperty("--content-width", `${s.contentWidth}px`);
   root.classList.toggle("readable-width", s.readableLineWidth);
@@ -497,10 +491,6 @@ function mixHex(
   const ch = (a: number, t: number) => Math.round(a + (t - a) * amt).toString(16).padStart(2, "0");
   return `#${ch(r, tr)}${ch(g, tg)}${ch(b, tb)}`;
 }
-
-const exportPanel = new ExportPanel(document.body, {
-  onExport: (opts) => void runExport(opts),
-});
 
 /** Save pasted or dropped images to the vault, and show them at the cursor. */
 async function insertImages(images: File[]): Promise<void> {
@@ -1446,7 +1436,7 @@ let closeQuickOpen: (() => void) | null = null;
 
 /** Whether something is open over the window. */
 function isDialogOpen(): boolean {
-  const overlays = document.querySelectorAll<HTMLElement>(".modal-overlay, .settings-overlay, .graph-overlay");
+  const overlays = document.querySelectorAll<HTMLElement>(".modal-overlay, .graph-overlay, .view");
   return Array.from(overlays).some((overlay) => !overlay.hidden);
 }
 
@@ -1644,12 +1634,13 @@ function chooseWhereTo(entry: Entry): void {
   });
 }
 
-function openExport(ctx: ExportContext): void {
-  exportPanel.open(ctx, {
+async function openExport(ctx: ExportContext): Promise<void> {
+  const chosen = await askExport(ctx, {
     format: settings.exportFormat,
     combine: settings.exportCombine,
     stripFrontmatter: settings.exportStripFrontmatter,
   });
+  if (chosen) await runExport(chosen);
 }
 
 /** What can be done with a note. */
@@ -1661,7 +1652,7 @@ function noteActions(path: string): MenuItem[] {
     { label: "Move to a folder…", run: () => chooseWhereTo(entry) },
     {
       label: "Export to PDF or Word…",
-      run: () => openExport({ activePath: path, selectedDir: parentDir(path) }),
+      run: () => void openExport({ activePath: path, selectedDir: parentDir(path) }),
     },
     "line",
     { label: "Delete", danger: true, run: () => void deleteEntry(entry) },
@@ -1679,7 +1670,7 @@ function folderActions(path: string): MenuItem[] {
     { label: "Move to a folder…", run: () => chooseWhereTo(entry) },
     {
       label: "Export to PDF or Word…",
-      run: () => openExport({ activePath: null, selectedDir: path }),
+      run: () => void openExport({ activePath: null, selectedDir: path }),
     },
     { label: "Join into one note…", run: () => void compileFolder(path) },
     "line",
@@ -1700,7 +1691,7 @@ async function openVaultMenu(): Promise<void> {
     "line",
     {
       label: "Export all notes…",
-      run: () => openExport({ activePath: null, selectedDir: "" }),
+      run: () => void openExport({ activePath: null, selectedDir: "" }),
     },
     { label: "Join all into one note…", run: () => void compileFolder("") },
   ]);

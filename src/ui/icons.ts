@@ -7,12 +7,14 @@ const SHAPES = {
   close: '<path d="M6 6l12 12M18 6L6 18"/>',
   code: '<path d="M8.500 7L3.500 12l5 5M15.500 7l5 5-5 5"/>',
   down: '<path d="M6 9l6 6 6-6"/>',
+  export: '<path d="M12 15V4M8 7.500L12 3.500l4 4"/><path d="M7 11H5.500v9h13v-9H17"/>',
   folder:
     '<path d="M3 6.500A1.500 1.500 0 0 1 4.500 5H9l2 2.500h8.500A1.500 1.500 0 0 1 21 9v8.500a1.500 1.500 0 0 1-1.500 1.500h-15A1.500 1.500 0 0 1 3 17.500z"/>',
   forward: '<path d="M9 6l6 6-6 6"/>',
   git: '<circle cx="6" cy="5.500" r="2.300"/><circle cx="6" cy="18.500" r="2.300"/><circle cx="18" cy="8" r="2.300"/><path d="M6 8v8M18 10.500c0 4-6 3.500-11 6"/>',
   graph:
     '<circle cx="6" cy="7" r="2.500"/><circle cx="18" cy="9" r="2.500"/><circle cx="10" cy="18" r="2.500"/><path d="M8.500 7.400l7 1.200M7 9.300l2.200 6.300M16.200 10.900l-4.500 5.300"/>',
+  info: '<circle cx="12" cy="12" r="8.500"/><path d="M12 11v5M12 8v.01"/>',
   link: '<path d="M10 13a4.500 4.500 0 0 0 6.800.5l3-3a4.500 4.500 0 0 0-6.400-6.400L12 5.500"/><path d="M14 11a4.500 4.500 0 0 0-6.800-.5l-3 3a4.500 4.500 0 0 0 6.400 6.400L12 18.500"/>',
   lists: '<rect x="3" y="4" width="18" height="16" rx="2.500"/><path d="M9 4v16"/>',
   more: '<circle cx="5.500" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="18.500" cy="12" r="1"/>',
@@ -21,6 +23,8 @@ const SHAPES = {
   plus: '<path d="M12 5v14M5 12h14"/>',
   settings: '<path d="M4 7h9M18 7h2M4 17h2M11 17h9"/><circle cx="15.500" cy="7" r="2.300"/><circle cx="8.500" cy="17" r="2.300"/>',
   tag: '<path d="M5 9h14M5 15h14M10 4L8 20M16 4l-2 16"/>',
+  text: '<path d="M3.500 18L8.500 6l5 12M5.200 14h6.600"/><circle cx="17.500" cy="15" r="3"/><path d="M20.500 12v6"/>',
+  theme: '<circle cx="12" cy="12" r="8.500"/><path d="M12 3.500v17a8.500 8.500 0 0 0 0-17z" fill="currentColor"/>',
 } as const;
 
 export type IconName = keyof typeof SHAPES;

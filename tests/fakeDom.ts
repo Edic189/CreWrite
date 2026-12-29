@@ -15,8 +15,11 @@ class FakeElement {
   onclick: ((e: unknown) => void) | null = null;
   private listeners = new Map<string, Set<(e: unknown) => void>>();
 
-  append(...nodes: FakeElement[]) {
-    for (const node of nodes) this.appendChild(node);
+  append(...nodes: (FakeElement | string)[]) {
+    for (const node of nodes) {
+      if (typeof node === "string") this.textContent += node;
+      else this.appendChild(node);
+    }
   }
   appendChild(node: FakeElement) {
     node.parent = this;

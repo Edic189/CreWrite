@@ -1,7 +1,8 @@
 /* CreWrite: folders, notes, and the open note side by side. Everything is drawn with
    system fonts and without any outside files. */
 
-:root {
+:root,
+[data-theme="light"] {
   color-scheme: light;
   --bg: #ffffff;
   --bg-sidebar: #f4f4f6; /* boxes and dialogs */
@@ -9,6 +10,7 @@
   --bg-list: #f7f7f8; /* second column */
   --bg-chosen: #ffffff; /* the folder or tag that is shown */
   --bg-field: #e9e9ec;
+  --bg-segment: #ffffff; /* the chosen one of a few choices in a field */
   --bg-hover: #e1e1e6;
   --bg-active: #e4e4e9;
   --border: #dedee2;
@@ -27,6 +29,9 @@
   --selected-text: var(--accent-contrast);
   --highlight: #ffe98f; /* ==text== */
   --shadow: 0 12px 28px rgba(24, 24, 27, 0.16);
+}
+
+:root {
   --font-ui: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   --font-mono: "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
   /* The text of notes, written or read. Set from the settings. */
@@ -37,24 +42,30 @@
   --content-width: 720px;
 }
 
-/* The other themes have fewer colours of their own: the columns follow from those. */
-:root:where([data-theme]:not([data-theme="light"])) {
+/* A theme holds for the element that has it as `data-theme`: the whole window, or its
+   picture in the settings.
+   These themes have fewer colours of their own: the columns follow from those. */
+[data-theme]:where(:not([data-theme="light"])) {
   color-scheme: dark;
+  --selected: var(--accent);
+  --selected-text: var(--accent-contrast);
   --bg-folders: var(--bg-sidebar);
   --bg-list: color-mix(in srgb, var(--bg-sidebar) 50%, var(--bg));
   --bg-chosen: var(--bg-active);
   --bg-field: color-mix(in srgb, var(--text) 8%, transparent);
+  --bg-segment: color-mix(in srgb, var(--text) 16%, var(--bg));
   --highlight: color-mix(in srgb, #ffd54a 30%, transparent);
   --shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
 }
-:root:is([data-theme="retro"], [data-theme="summer"]) {
+:is([data-theme="retro"], [data-theme="summer"]) {
   color-scheme: light;
+  --bg-segment: var(--bg);
   --highlight: color-mix(in srgb, #ffd54a 60%, transparent);
   --shadow: 0 12px 28px rgba(60, 40, 20, 0.18);
 }
 
 /* Dark — the same look at night. */
-:root[data-theme="dark"] {
+[data-theme="dark"] {
   --bg: #17171a;
   --bg-sidebar: #222226;
   --bg-hover: #2d2d33;
@@ -76,7 +87,7 @@
 }
 
 /* Grey — neutral slate (dark). */
-:root[data-theme="grey"] {
+[data-theme="grey"] {
   --bg: #1f2123;
   --bg-sidebar: #26282b;
   --bg-hover: #303336;
@@ -96,7 +107,7 @@
 }
 
 /* Forest green (dark). */
-:root[data-theme="forest"] {
+[data-theme="forest"] {
   --bg: #14201a;
   --bg-sidebar: #1a271f;
   --bg-hover: #223328;
@@ -116,7 +127,7 @@
 }
 
 /* Winter blue — icy navy (dark). */
-:root[data-theme="winter"] {
+[data-theme="winter"] {
   --bg: #131b2b;
   --bg-sidebar: #18212f;
   --bg-hover: #1f2a3c;
@@ -136,7 +147,7 @@
 }
 
 /* Sea — deep teal/aqua (dark). */
-:root[data-theme="sea"] {
+[data-theme="sea"] {
   --bg: #0e2226;
   --bg-sidebar: #122a2f;
   --bg-hover: #183a40;
@@ -156,7 +167,7 @@
 }
 
 /* Retro — warm sepia/cream (light). */
-:root[data-theme="retro"] {
+[data-theme="retro"] {
   --bg: #f4ecd8;
   --bg-sidebar: #ece2c9;
   --bg-hover: #e3d7ba;
@@ -176,7 +187,7 @@
 }
 
 /* Summer — warm yellow + pink (light). */
-:root[data-theme="summer"] {
+[data-theme="summer"] {
   --bg: #fffdf5;
   --bg-sidebar: #fff3d6;
   --bg-hover: #ffe7d0;
@@ -198,7 +209,7 @@
 /* ---- Fun themes (all dark) ---- */
 
 /* Dracula — classic purple. */
-:root[data-theme="dracula"] {
+[data-theme="dracula"] {
   --bg: #282a36;
   --bg-sidebar: #21222c;
   --bg-hover: #343746;
@@ -218,7 +229,7 @@
 }
 
 /* Nord — arctic frost. */
-:root[data-theme="nord"] {
+[data-theme="nord"] {
   --bg: #2e3440;
   --bg-sidebar: #2b303b;
   --bg-hover: #3b4252;
@@ -238,7 +249,7 @@
 }
 
 /* Gruvbox — retro warm orange. */
-:root[data-theme="gruvbox"] {
+[data-theme="gruvbox"] {
   --bg: #282828;
   --bg-sidebar: #1d2021;
   --bg-hover: #3c3836;
@@ -258,7 +269,7 @@
 }
 
 /* Mocha — warm coffee. */
-:root[data-theme="mocha"] {
+[data-theme="mocha"] {
   --bg: #2b2420;
   --bg-sidebar: #241e1a;
   --bg-hover: #3a322c;
@@ -278,7 +289,7 @@
 }
 
 /* Neon — cyberpunk cyan on near-black. */
-:root[data-theme="neon"] {
+[data-theme="neon"] {
   --bg: #0d0f1a;
   --bg-sidebar: #0a0c14;
   --bg-hover: #15182a;
@@ -298,7 +309,7 @@
 }
 
 /* Rosé — soft rose on plum. */
-:root[data-theme="rose"] {
+[data-theme="rose"] {
   --bg: #232136;
   --bg-sidebar: #2a273f;
   --bg-hover: #38354e;
@@ -1803,297 +1814,449 @@ summary.callout-title {
   background: var(--accent-hover);
 }
 
-/* ---- Settings ---- */
-.settings-overlay {
+/* ---- Pages in place of the three areas: settings, history ---- */
+.view {
   position: fixed;
   inset: 0;
-  z-index: 100;
-  background: rgba(0, 0, 0, 0.35);
-  display: flex;
-  align-items: center;
-  justify-content: center;
+  z-index: 50;
+  display: grid;
+  grid-template-columns: 224px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  background: var(--bg);
 }
-.settings-overlay[hidden] {
+.view[hidden] {
   display: none;
 }
-
-.settings-card {
-  background: var(--bg-sidebar);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  width: min(720px, 94vw);
-  height: min(560px, 88vh);
+.view-side {
   display: flex;
   flex-direction: column;
-  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5);
-  overflow: hidden;
+  gap: 1px;
+  min-width: 0;
+  padding: 12px 10px;
+  background: var(--bg-folders);
+  font-size: 14px;
+  user-select: none;
 }
-
-.settings-header {
+.view-back {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  padding: 12px 16px;
-  border-bottom: 1px solid var(--border);
-}
-.settings-title {
-  font-size: 14px;
+  gap: 6px;
+  flex: none;
+  height: 34px;
+  margin-bottom: 10px;
+  padding: 0 8px 0 4px;
+  border-radius: 6px;
+  font-size: 15px;
   font-weight: 600;
-}
-.settings-close {
-  background: transparent;
-  border: none;
-  color: var(--text-dim);
-  font-size: 14px;
   cursor: pointer;
-  padding: 4px 8px;
-  border-radius: 4px;
 }
-.settings-close:hover {
+.view-back:hover {
   background: var(--bg-hover);
-  color: var(--text);
 }
-
-/* Tab rail + body live side by side and fill the card. */
-.settings-main {
-  flex: 1;
-  display: flex;
-  min-height: 0;
+.view-side .search-field {
+  margin: 0 0 12px;
 }
-.settings-nav {
-  flex: 0 0 150px;
-  border-right: 1px solid var(--border);
-  padding: 10px 8px;
+.view-list {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  overflow-y: auto;
-}
-.settings-tab {
-  text-align: left;
-  background: transparent;
-  border: none;
-  border-radius: 6px;
-  color: var(--text-dim);
-  font-family: var(--font-ui);
-  font-size: 13px;
-  padding: 7px 10px;
-  cursor: pointer;
-}
-.settings-tab:hover {
-  background: var(--bg-hover);
-  color: var(--text);
-}
-.settings-tab.active {
-  background: var(--bg-active);
-  color: var(--text);
-  font-weight: 600;
-}
-
-.settings-body {
+  gap: 1px;
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
-  padding: 6px 18px 18px;
 }
-.settings-section {
-  margin-top: 14px;
+.view-list > :focus-visible {
+  outline-offset: -2px; /* the list cuts off what is outside */
 }
-.settings-section-title {
-  font-size: 11px;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  color: var(--text-dim);
+.view-main {
+  min-width: 0;
+  overflow: hidden auto;
+  scrollbar-gutter: stable;
+  container-type: inline-size;
+}
+
+/* ---- Settings ---- */
+.settings-page {
+  max-width: 720px;
+  margin-inline: auto;
+  padding: 34px 40px 64px;
+}
+.settings-title {
+  margin-bottom: 22px;
+  font: 600 34px/1.15 var(--note-font);
+  letter-spacing: -0.015em;
+}
+.settings-group + .settings-group {
+  margin-top: 34px;
+}
+.settings-group-title {
   margin-bottom: 4px;
-  padding-bottom: 5px;
-  border-bottom: 1px solid var(--border);
-}
-
-.settings-footer {
-  display: flex;
-  justify-content: flex-end;
-  padding: 10px 16px;
-  border-top: 1px solid var(--border);
-}
-.settings-reset {
-  background: transparent;
-  border: 1px solid var(--border);
-  border-radius: 5px;
+  font-size: 13px;
+  font-weight: 400;
   color: var(--text-dim);
-  font-family: var(--font-ui);
-  font-size: 12px;
-  padding: 5px 12px;
-  cursor: pointer;
 }
-.settings-reset:hover {
-  background: var(--bg-hover);
-  color: var(--text);
-  border-color: var(--text-dim);
-}
-
 .setting-row {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 9px 2px;
-  cursor: pointer;
+  gap: 14px;
+  min-height: 52px;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--border);
+  font-size: 14px;
+}
+.setting-row[hidden] {
+  display: none;
 }
 .setting-text {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  flex: 1;
   min-width: 0;
 }
-.setting-label {
-  font-size: 13px;
-}
 .setting-help {
-  font-size: 11px;
-  line-height: 1.35;
-  color: var(--text-dim);
-}
-.setting-note {
-  font-size: 12px;
-  line-height: 1.45;
-  color: var(--text-dim);
-  padding: 4px 2px;
-}
-.setting-control {
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: 5px;
-  color: var(--text);
-  font-family: var(--font-ui);
   font-size: 13px;
+  line-height: 1.4;
+  color: var(--text-dim);
+}
+.setting-wide {
+  margin-bottom: 14px;
+}
+.setting-wide .settings-group-title {
+  margin-bottom: 10px;
+}
+/* In a narrow window the control goes below its name. */
+@container (max-width: 520px) {
+  .settings-page {
+    padding-inline: 24px;
+  }
+  .setting-row:not(:has(> .switch)) {
+    flex-wrap: wrap;
+  }
+  .setting-row:not(:has(> .switch)) .setting-text {
+    flex-basis: 100%;
+  }
+  .typeface {
+    flex-direction: column;
+    gap: 8px;
+  }
+}
+/* A setting that has no effect while another one is as it is. */
+.off .setting-text,
+.off > :last-child {
+  opacity: 0.45;
+}
+.setting-reset {
+  flex: none;
   padding: 4px 8px;
-  outline: none;
-  flex-shrink: 0;
-}
-.setting-control:focus {
-  border-color: var(--accent);
-}
-select.setting-control {
-  cursor: pointer;
-}
-.setting-checkbox {
-  width: 16px;
-  height: 16px;
-  padding: 0;
-  cursor: pointer;
-  accent-color: var(--accent);
-}
-.setting-number {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  flex-shrink: 0;
-}
-.setting-number .setting-control {
-  width: 72px;
-}
-.setting-unit {
-  font-size: 12px;
+  border-radius: 6px;
+  font-size: 13px;
   color: var(--text-dim);
-}
-
-/* Theme swatches */
-.theme-swatches {
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 10px;
-  margin-top: 10px;
-}
-.theme-swatch {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 6px;
-  background: transparent;
-  border: none;
-  padding: 0;
-  cursor: pointer;
-  font-family: var(--font-ui);
-}
-.swatch-chip {
-  width: 100%;
-  height: 46px;
-  border-radius: 7px;
-  border: 1px solid var(--border);
-  display: flex;
-  align-items: flex-end;
-  padding: 7px;
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.04);
-}
-.theme-swatch.selected .swatch-chip {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 2px var(--accent);
-}
-.swatch-dot {
-  width: 16px;
-  height: 16px;
-  border-radius: 50%;
-}
-.swatch-label {
-  font-size: 12px;
-  color: var(--text-dim);
-}
-.theme-swatch.selected .swatch-label {
-  color: var(--text);
-  font-weight: 600;
-}
-
-/* Accent color picker */
-.setting-color {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
-}
-.setting-color-input {
-  width: 36px;
-  height: 26px;
-  padding: 0;
-  border: 1px solid var(--border);
-  border-radius: 5px;
-  background: var(--bg);
   cursor: pointer;
 }
-.setting-color-clear {
-  background: transparent;
-  border: 1px solid var(--border);
-  border-radius: 5px;
-  color: var(--text-dim);
-  font-family: var(--font-ui);
-  font-size: 12px;
-  padding: 4px 10px;
-  cursor: pointer;
-}
-.setting-color-clear:hover:not(:disabled) {
+.setting-reset:hover {
   background: var(--bg-hover);
   color: var(--text);
 }
-.setting-color-clear:disabled {
-  opacity: 0.5;
-  cursor: default;
+.setting-reset[hidden] {
+  display: none;
 }
 
-/* About tab */
+/* The radio buttons themselves are drawn by what is beside them. */
+[role="radiogroup"] input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+[role="radiogroup"] label {
+  position: relative;
+  cursor: pointer;
+}
+[role="radiogroup"] :focus-visible + * {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.segments {
+  display: flex;
+  flex: none;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--bg-field);
+}
+.segments span {
+  display: block;
+  min-width: 44px;
+  padding: 5px 12px;
+  border-radius: 6px;
+  font-size: 13px;
+  text-align: center;
+  color: var(--text-dim);
+}
+.segments :checked + span {
+  background: var(--bg-segment);
+  color: var(--text);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18);
+}
+
+.switch {
+  appearance: none;
+  flex: none;
+  position: relative;
+  width: 38px;
+  height: 22px;
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--text-dim) 55%, var(--bg));
+  cursor: pointer;
+  transition: background 0.15s;
+}
+.switch::before {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #ffffff;
+  transition: transform 0.15s;
+}
+.switch:checked {
+  background: var(--accent);
+}
+.switch:checked::before {
+  background: var(--accent-contrast);
+  transform: translateX(16px);
+}
+
+.slider-control {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 12px;
+}
+.slider {
+  appearance: none;
+  width: 180px;
+  height: 20px;
+  background: none;
+  cursor: pointer;
+}
+.slider::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 2px;
+  background: linear-gradient(
+    to right,
+    var(--accent) var(--filled),
+    color-mix(in srgb, var(--text-dim) 45%, var(--bg)) var(--filled)
+  );
+}
+.slider::-webkit-slider-thumb {
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  margin-top: -6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.slider-value {
+  min-width: 56px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  color: var(--text-dim);
+}
+
+.list-control {
+  position: relative;
+  flex: none;
+}
+.list-control select {
+  appearance: none;
+  height: 31px;
+  padding: 0 32px 0 12px;
+  border: none;
+  border-radius: 8px;
+  background: var(--bg-field);
+  color: var(--text);
+  font: 13px var(--font-ui);
+  cursor: pointer;
+}
+.list-control .icon {
+  position: absolute;
+  top: 8px;
+  right: 10px;
+  width: 15px;
+  height: 15px;
+  color: var(--text-dim);
+  pointer-events: none;
+}
+
+/* Every theme as a small window in its own colours. */
+.themes {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+  gap: 16px 14px;
+}
+.theme-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  border-radius: 9px;
+  font-size: 13px;
+  text-align: center;
+  color: var(--text-dim);
+}
+.theme-window {
+  display: grid;
+  grid-template-columns: 22% 30% 1fr;
+  height: 74px;
+  overflow: hidden;
+  border-radius: 8px;
+  box-shadow: 0 0 0 1px var(--border);
+  background: var(--bg);
+  color: var(--text);
+  font: 600 17px/1 var(--note-font);
+  text-align: left;
+}
+.theme-window span {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 10px 6px;
+}
+.theme-window span:nth-child(1) {
+  background: var(--bg-folders);
+}
+.theme-window span:nth-child(2) {
+  padding: 0;
+  gap: 0;
+  background: var(--bg-list);
+}
+.theme-window span:nth-child(3) {
+  padding-left: 9px;
+}
+.theme-window i {
+  height: 3px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--text-dim) 55%, transparent);
+}
+.theme-window span:nth-child(2) i {
+  height: 33%;
+  border-radius: 0;
+  background: none;
+  border-bottom: 1px solid var(--border);
+}
+.theme-window span:nth-child(2) i:first-child {
+  background: var(--selected);
+}
+.theme-window span:nth-child(3) i:last-child {
+  width: 55%;
+  background: var(--accent);
+}
+.themes :checked + .theme-tile {
+  color: var(--text);
+  font-weight: 600;
+}
+.themes :checked + .theme-tile .theme-window {
+  box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--accent);
+}
+
+.typefaces {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+}
+.typeface {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 16px;
+  border-radius: 9px;
+  background: var(--bg-field);
+  font-size: 13px;
+  color: var(--text-dim);
+}
+.typeface-letters {
+  font-size: 30px;
+  line-height: 1;
+  color: var(--text);
+}
+.typefaces :checked + .typeface {
+  box-shadow: inset 0 0 0 2px var(--accent);
+  color: var(--text);
+  font-weight: 600;
+}
+.typefaces :checked + .typeface .typeface-letters {
+  font-weight: 400;
+}
+
+.accent-well {
+  appearance: none;
+  flex: none;
+  width: 44px;
+  height: 26px;
+  border: none;
+  border-radius: 13px;
+  background: none;
+  overflow: hidden;
+  cursor: pointer;
+}
+.accent-well::-webkit-color-swatch-wrapper {
+  padding: 0;
+}
+.accent-well::-webkit-color-swatch {
+  border: none;
+}
+
+/* A sheet with a piece of a note, across the whole page. Its height stays the same, so
+   that a slider doesn't move away while it is dragged. */
+.sample {
+  height: 292px;
+  margin: 0 calc(50% - 50cqw) 24px;
+  padding: 18px 32px 0;
+  overflow: hidden;
+  background: var(--bg-list);
+  border-block: 1px solid var(--border);
+}
+.sample-text {
+  height: 100%;
+  padding: 26px 40px 0;
+  margin-inline: auto;
+  background: var(--bg);
+  box-shadow: 0 0 0 1px var(--border);
+}
+:root.readable-width .sample-text {
+  max-width: var(--content-width);
+}
+
+.about-logo {
+  width: 84px;
+  height: 84px;
+  margin-bottom: 14px;
+}
+.about-text {
+  margin: -12px 0 26px;
+  color: var(--text-dim);
+}
 .about-list {
   display: grid;
   grid-template-columns: auto 1fr;
-  gap: 8px 16px;
-  margin-top: 12px;
-  font-size: 13px;
+  gap: 10px 20px;
+  font-size: 14px;
+  user-select: text;
 }
 .about-list dt {
   color: var(--text-dim);
 }
 .about-list dd {
-  word-break: break-all;
-}
-.about-list dd.about-empty {
-  color: var(--text-dim);
+  overflow-wrap: anywhere;
 }
 
-/* Export popup hint line. */
+/* ---- Export ---- */
+.export-card {
+  width: min(500px, 92vw);
+}
+.export-card .setting-row:last-of-type {
+  border-bottom: none;
+}
