@@ -200,7 +200,7 @@ export class SettingsPanel {
         { value: "edit", label: "Edit mode" },
         { value: "preview", label: "Preview mode" },
       ], (v) => this.update("defaultView", v as Settings["defaultView"]),
-        "Which view a note opens in."),
+        "Which view you start in. After that, the view stays as you leave it."),
       this.select("New notes go to", s.newNoteLocation, [
         { value: "current", label: "Current folder" },
         { value: "root", label: "Vault root" },

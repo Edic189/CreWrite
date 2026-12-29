@@ -1,31 +1,32 @@
-// Graph View: a hand-rolled force-directed layout on <canvas>. No graph library
-// — the simulation is a standard spring-electrical model (Fruchterman-Reingold
-// style): edges pull connected nodes together, all nodes repel each other, and
-// a weak gravity keeps the layout centered. Cooling (alpha decay) settles it,
-// and any interaction reheats it.
+// Graph View: a hand-rolled force-directed graph on <canvas>. No graph library —
+// the layout itself is in `graphLayout.ts`. Cooling (alpha decay) settles it, and
+// dragging a node reheats it.
 //
 // Interactions: scroll to zoom, drag the background to pan, drag a node to move
 // it, click a node to open that note. Esc or the close button dismisses.
 
 import type { GraphData } from "../types";
+import { layoutRadius, seed, step, type LayoutNode } from "./graphLayout";
 import { iconSvg } from "./icons";
 
-interface SimNode {
+interface SimNode extends LayoutNode {
   id: string;
   label: string;
   degree: number;
-  x: number;
-  y: number;
-  vx: number;
-  vy: number;
-  /** Pinned by the user (during drag) — skip force integration. */
-  fixed: boolean;
 }
 
 interface SimEdge {
   source: SimNode;
   target: SimNode;
 }
+
+/** Below this the layout stands still. */
+const COLD = 0.01;
+/** Labels drawn at once. More would only cover each other, and text is slow. */
+const MAX_LABELS = 150;
+/** Lines drawn in one go: fewer calls, but short enough paths to stay fast. */
+const EDGE_BATCH = 100;
+const MIN_SCALE = 0.05;
 
 export interface GraphCallbacks {
   onOpenNote: (path: string) => void;
@@ -37,6 +38,8 @@ export class GraphView {
   private ctx: CanvasRenderingContext2D;
 
   private nodes: SimNode[] = [];
+  /** The same nodes, best connected first: the order they get labels in. */
+  private byDegree: SimNode[] = [];
   private edges: SimEdge[] = [];
 
   // Logical (CSS-pixel) canvas size. All simulation/drawing happens in this
@@ -99,17 +102,14 @@ export class GraphView {
     this.refreshColors(); // pick up the current theme / custom accent
     const { width, height } = this.sizeCanvas();
 
-    // Seed positions on a circle so the layout unfolds predictably.
     const map = new Map<string, SimNode>();
-    this.nodes = data.nodes.map((n, i) => {
-      const angle = (i / Math.max(1, data.nodes.length)) * Math.PI * 2;
-      const radius = Math.min(width, height) * 0.3;
+    this.nodes = data.nodes.map((n) => {
       const node: SimNode = {
         id: n.id,
         label: n.label,
         degree: n.degree,
-        x: width / 2 + Math.cos(angle) * radius,
-        y: height / 2 + Math.sin(angle) * radius,
+        x: 0,
+        y: 0,
         vx: 0,
         vy: 0,
         fixed: false,
@@ -117,13 +117,18 @@ export class GraphView {
       map.set(n.id, node);
       return node;
     });
+    seed(this.nodes, width / 2, height / 2);
+    this.byDegree = [...this.nodes].sort((a, b) => b.degree - a.degree);
     this.edges = data.edges
       .map((e) => ({ source: map.get(e.source), target: map.get(e.target) }))
       .filter((e): e is SimEdge => !!e.source && !!e.target);
 
-    this.scale = 1;
-    this.offsetX = 0;
-    this.offsetY = 0;
+    // Start zoomed out far enough to see a big vault whole.
+    const fit = (0.45 * Math.min(width, height)) / layoutRadius(this.nodes.length || 1);
+    this.scale = Math.min(1, Math.max(MIN_SCALE, fit));
+    this.offsetX = (width / 2) * (1 - this.scale);
+    this.offsetY = (height / 2) * (1 - this.scale);
+    this.hover = null;
     this.alpha = 1;
     this.startLoop();
   }
@@ -135,74 +140,6 @@ export class GraphView {
 
   get isOpen(): boolean {
     return !this.overlay.hidden;
-  }
-
-  // --- Simulation ---------------------------------------------------------
-
-  private tick(): void {
-    const cx = this.viewW / 2;
-    const cy = this.viewH / 2;
-
-    const repulsion = 9000; // node-node repulsive constant
-    const springLen = 90; // ideal edge length
-    const springK = 0.02; // edge stiffness
-    const gravity = 0.015; // pull toward center
-    const damping = 0.85;
-
-    // Repulsion (O(n^2) — fine for the typical vault size).
-    for (let i = 0; i < this.nodes.length; i++) {
-      const a = this.nodes[i];
-      for (let j = i + 1; j < this.nodes.length; j++) {
-        const b = this.nodes[j];
-        let dx = a.x - b.x;
-        let dy = a.y - b.y;
-        let distSq = dx * dx + dy * dy;
-        if (distSq < 0.01) {
-          dx = (Math.random() - 0.5) * 0.1;
-          dy = (Math.random() - 0.5) * 0.1;
-          distSq = dx * dx + dy * dy;
-        }
-        const force = repulsion / distSq;
-        const dist = Math.sqrt(distSq);
-        const fx = (dx / dist) * force;
-        const fy = (dy / dist) * force;
-        a.vx += fx;
-        a.vy += fy;
-        b.vx -= fx;
-        b.vy -= fy;
-      }
-    }
-
-    // Spring attraction along edges.
-    for (const e of this.edges) {
-      const dx = e.target.x - e.source.x;
-      const dy = e.target.y - e.source.y;
-      const dist = Math.sqrt(dx * dx + dy * dy) || 0.01;
-      const force = (dist - springLen) * springK;
-      const fx = (dx / dist) * force;
-      const fy = (dy / dist) * force;
-      e.source.vx += fx;
-      e.source.vy += fy;
-      e.target.vx -= fx;
-      e.target.vy -= fy;
-    }
-
-    // Integrate with gravity + damping, scaled by cooling alpha.
-    for (const n of this.nodes) {
-      if (n.fixed) {
-        n.vx = 0;
-        n.vy = 0;
-        continue;
-      }
-      n.vx += (cx - n.x) * gravity;
-      n.vy += (cy - n.y) * gravity;
-      n.vx *= damping;
-      n.vy *= damping;
-      n.x += n.vx * this.alpha;
-      n.y += n.vy * this.alpha;
-    }
-
-    this.alpha *= 0.992; // cool down
   }
 
   /** Cache the current theme/accent colors from CSS (called on open). */
@@ -225,44 +162,79 @@ export class GraphView {
     ctx.translate(this.offsetX, this.offsetY);
     ctx.scale(this.scale, this.scale);
 
+    // What is on screen, in world coordinates.
+    const { x: left, y: top } = this.screenToWorld(0, 0);
+    const { x: right, y: bottom } = this.screenToWorld(this.viewW, this.viewH);
+
     // Edges — a faint wash of the accent, so they read on any theme.
     ctx.save();
     ctx.globalAlpha = 0.28;
     ctx.strokeStyle = this.colors.accent;
     ctx.lineWidth = 1;
-    for (const e of this.edges) {
-      ctx.beginPath();
-      ctx.moveTo(e.source.x, e.source.y);
-      ctx.lineTo(e.target.x, e.target.y);
-      ctx.stroke();
+    ctx.beginPath();
+    let lines = 0;
+    for (const { source: a, target: b } of this.edges) {
+      if (a.x < left && b.x < left) continue;
+      if (a.x > right && b.x > right) continue;
+      if (a.y < top && b.y < top) continue;
+      if (a.y > bottom && b.y > bottom) continue;
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+      if (++lines % EDGE_BATCH === 0) {
+        ctx.stroke();
+        ctx.beginPath();
+      }
     }
+    ctx.stroke();
     ctx.restore();
 
     // Nodes.
+    const margin = 20; // more than the biggest node
+    const visible = (n: SimNode) =>
+      n.x > left - margin && n.x < right + margin && n.y > top - margin && n.y < bottom + margin;
+    ctx.fillStyle = this.colors.accent;
     for (const n of this.nodes) {
-      const r = this.radius(n);
-      const isHover = n === this.hover;
-      ctx.beginPath();
-      ctx.arc(n.x, n.y, r, 0, Math.PI * 2);
-      ctx.fillStyle = isHover ? this.colors.accentHover : this.colors.accent;
-      ctx.fill();
+      if (visible(n)) this.dot(n);
+    }
 
-      // Labels for hovered or well-connected nodes (avoids clutter).
-      if (isHover || n.degree >= 2 || this.scale > 1.4) {
-        ctx.fillStyle = isHover ? this.colors.text : this.colors.textDim;
-        ctx.font = `${12 / this.scale + 2}px -apple-system, sans-serif`;
-        ctx.textAlign = "center";
-        ctx.fillText(n.label, n.x, n.y - r - 4);
-      }
+    // Labels for well-connected nodes, or all when zoomed in, as far as there is
+    // room for them.
+    ctx.font = `${12 / this.scale + 2}px -apple-system, sans-serif`;
+    ctx.textAlign = "center";
+    ctx.fillStyle = this.colors.textDim;
+    let labels = 0;
+    for (const n of this.byDegree) {
+      if (labels >= MAX_LABELS || (n.degree < 2 && this.scale <= 1.4)) break;
+      if (n === this.hover || !visible(n)) continue;
+      ctx.fillText(n.label, n.x, n.y - this.radius(n) - 4);
+      labels++;
+    }
+
+    // The one under the pointer goes on top.
+    if (this.hover) {
+      ctx.fillStyle = this.colors.accentHover;
+      this.dot(this.hover);
+      ctx.fillStyle = this.colors.text;
+      ctx.fillText(this.hover.label, this.hover.x, this.hover.y - this.radius(this.hover) - 4);
     }
     ctx.restore();
   }
 
+  private dot(n: SimNode): void {
+    this.ctx.beginPath();
+    this.ctx.arc(n.x, n.y, this.radius(n), 0, Math.PI * 2);
+    this.ctx.fill();
+  }
+
   private loop = (): void => {
-    this.tick();
+    // Panning, zooming and hovering only redraw: a settled layout stays put.
+    if (this.alpha > COLD) {
+      step(this.nodes, this.edges, this.viewW / 2, this.viewH / 2, this.alpha);
+      this.alpha *= 0.992; // cool down
+    }
     this.draw();
     // Keep animating while warm or while the user is interacting.
-    if (this.alpha > 0.01 || this.dragNode) {
+    if (this.alpha > COLD || this.dragNode) {
       this.rafId = requestAnimationFrame(this.loop);
     } else {
       this.rafId = null;
@@ -403,7 +375,7 @@ export class GraphView {
         e.preventDefault();
         const { x: sx, y: sy } = this.localPoint(e);
         const factor = e.deltaY < 0 ? 1.1 : 1 / 1.1;
-        const newScale = Math.min(4, Math.max(0.2, this.scale * factor));
+        const newScale = Math.min(4, Math.max(MIN_SCALE, this.scale * factor));
         // Zoom toward the cursor: keep the world point under the cursor fixed.
         const world = this.screenToWorld(sx, sy);
         this.scale = newScale;

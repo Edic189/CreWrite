@@ -120,10 +120,11 @@ takes the opposite stance:
 - **Built-in export to DOCX and PDF** — fully compiled into the app, **no Pandoc or
   any external tool required**. DOCX is generated with [`docx-rs`] and PDF with
   [`genpdf`] (fonts embedded).
-- **Formatting carries over** — headings, bold/italic, lists, blockquotes, code
-  blocks, real **tables** (bordered, with a bold header), and **task-list checkboxes**
-  (☐ / ☑). **Mermaid diagrams** embed as images in PDF; in Word they export as their
-  source text.
+- **Formatting carries over** — headings, bold/italic, nested lists, blockquotes, code
+  blocks, real **tables** (bordered, with a bold header), **task-list checkboxes**
+  (☐ / ☑), and emoji. In Word, headings, lists and links are Word's own; in PDF, a
+  link's address is printed after it. **Mermaid diagrams** embed as images in PDF; in
+  Word they export as their source text.
 - Choose the **scope** (current note / a folder / the whole vault), **combine into one
   document or one file per note**, and optionally **strip frontmatter**.
 - **Compile a folder** into a single Markdown file (each note prefixed with an `# H1`,
@@ -230,9 +231,13 @@ CreWrite/
 │       ├── editor.ts        # CodeMirror 6 editor
 │       ├── preview.ts       # Sanitized HTML preview + Mermaid + tasks
 │       ├── tree.ts          # File tree (icons, selection, drag & drop)
+│       ├── toggleWrap.ts    # ⌘B / ⌘I
 │       ├── graph.ts         # Graph view
+│       ├── graphLayout.ts   # Its force-directed layout
 │       ├── settings.ts      # Tabbed settings panel
 │       ├── export.ts        # Export popup
+│       ├── mermaidImage.ts  # Diagrams → PNG for PDF export
+│       ├── glyphImage.ts    # Emoji → PNG for PDF export
 │       ├── modal.ts         # In-app prompt/confirm dialogs
 │       └── icons.ts         # Material Symbols (inlined SVG)
 └── src-tauri/               # Backend (Rust)
@@ -244,7 +249,7 @@ CreWrite/
         ├── vault/           # Path validation + filesystem ops
         ├── markdown.rs      # GFM render + sanitize + task toggle
         ├── index.rs         # Links / tags / backlinks / graph
-        ├── export.rs        # Markdown → DOCX / PDF
+        ├── export/          # Markdown → DOCX / PDF
         ├── compile.rs       # Concatenate a folder into one file
         ├── config.rs        # Settings + recent vaults (config.json)
         └── watcher.rs       # Filesystem change events

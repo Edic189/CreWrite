@@ -61,7 +61,7 @@ both the `.app` and the `.dmg`. The results land in
   "identified developer" app, but copies *downloaded* from the internet still get
   a warning until notarized — set all four variables for the clean experience.
 - The `bundle.macOS.entitlements` reference in `tauri.conf.json` points at
-  `src-tauri/entitlements.plist` (hardened-runtime entitlements for the WebView).
+  `src-tauri/entitlements.plist` (hardened-runtime entitlements; none are needed).
   It's only applied when the app is code-signed.
 - **Universal (Intel + Apple Silicon):** add `--target universal-apple-darwin` to
   the build to produce a binary that runs on both.

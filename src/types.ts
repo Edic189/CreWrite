@@ -110,6 +110,19 @@ export const DEFAULT_SETTINGS: Settings = {
 };
 
 /** App version + config location (from the `app_info` command). */
+/** What the backend can't draw itself for a PDF: Mermaid diagrams (by source) and
+ * characters its fonts lack. */
+export interface ExportImagesNeeded {
+  diagrams: string[];
+  glyphs: string[];
+}
+
+/** PNGs (base64) of what `ExportImagesNeeded` lists, by the same strings. */
+export interface ExportImages {
+  diagrams: Record<string, string>;
+  glyphs: Record<string, string>;
+}
+
 export interface AppInfo {
   version: string;
   configPath: string | null;

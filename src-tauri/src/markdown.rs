@@ -1,9 +1,9 @@
 //! Markdown rendering + link/tag extraction (Phases 2–3).
 //!
 //! A note is split into optional YAML frontmatter and a Markdown body. We then
-//! transform Obsidian-style constructs **outside code** by pre-scanning the raw
-//! body (`pulldown-cmark` would otherwise tear `[[..]]` apart trying to parse
-//! the inner `[..]` as a reference link):
+//! transform Obsidian-style constructs in the raw body (`pulldown-cmark` would
+//! otherwise tear `[[..]]` apart trying to parse the inner `[..]` as a reference
+//! link), leaving code, Markdown links and HTML tags alone:
 //!   - `[[target]]`, `[[target|alias]]`, `[[target#heading]]` → `<a>` anchors,
 //!     resolved against the vault index (existing vs. missing).
 //!   - `#tag` → `<span class="tag">` chips.
@@ -11,14 +11,16 @@
 //! (`ammonia`) before reaching the webview — notes are untrusted input and the
 //! webview has IPC access.
 //!
-//! The same code-aware scan ([`scan_non_code`]) powers [`extract`], which feeds
-//! the vault index. This module is Tauri-free and unit-tested.
+//! The same scan ([`scan_text`]) powers [`extract`], which feeds the vault index,
+//! and [`label_wikilinks`], which prepares a note for export. This module is
+//! Tauri-free and unit-tested.
 
 use std::collections::BTreeSet;
+use std::ops::Range;
 use std::sync::LazyLock;
 
 use ammonia::Builder;
-use pulldown_cmark::{html, Event, Options, Parser};
+use pulldown_cmark::{html, Event, LinkType, Options, Parser, Tag};
 use regex::Regex;
 use serde::Serialize;
 
@@ -68,6 +70,15 @@ static WIKILINK_RE: LazyLock<Regex> =
 static TAG_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(^|[\s(])(#[\p{L}\p{N}_/\-]+)").expect("valid tag regex"));
 
+// An HTML comment or tag, within a block of raw HTML.
+static HTML_TAG_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?s)<!--.*?-->|<[^>]*>").expect("valid html tag regex"));
+
+// A raw HTML element whose content is not text to read (or is preformatted).
+static HTML_RAW_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^\s*<(pre|script|style|textarea)\b").expect("valid raw html regex")
+});
+
 /// GFM feature set we enable.
 fn gfm_options() -> Options {
     let mut options = Options::empty();
@@ -88,9 +99,9 @@ pub fn render(content: &str, resolve: impl Fn(&str) -> Option<String>) -> Render
     let mut seen_links: BTreeSet<String> = BTreeSet::new();
     let mut tags: BTreeSet<String> = BTreeSet::new();
 
-    // Pre-transform wikilinks/tags into inline HTML (outside code), then let
-    // pulldown-cmark parse the rest as Markdown and pass our HTML through.
-    let transformed = scan_non_code(body, |chunk| {
+    // Pre-transform wikilinks/tags into inline HTML, then let pulldown-cmark
+    // parse the rest as Markdown and pass our HTML through.
+    let transformed = scan_text(body, |chunk| {
         transform_chunk(chunk, &resolve, &mut links, &mut seen_links, &mut tags)
     });
 
@@ -126,7 +137,7 @@ pub fn extract(content: &str) -> Extracted {
     let mut seen: BTreeSet<String> = BTreeSet::new();
     let mut tags: BTreeSet<String> = BTreeSet::new();
 
-    scan_non_code(body, |chunk| {
+    scan_text(body, |chunk| {
         for caps in WIKILINK_RE.captures_iter(chunk) {
             let (target, _) = clean_wikilink(&caps[1]);
             if !target.is_empty() && seen.insert(target.clone()) {
@@ -179,103 +190,81 @@ pub fn toggle_task(content: &str, index: usize) -> Option<String> {
     Some(out)
 }
 
-/// Walk `body`, calling `on_text` with each run of text that lies **outside**
-/// code (fenced blocks and inline spans), and passing code through verbatim.
+/// Replace each `[[wikilink]]` in `body` with the text it is shown as, for
+/// output that has nowhere to link to.
+pub fn label_wikilinks(body: &str) -> String {
+    scan_text(body, |chunk| {
+        WIKILINK_RE
+            .replace_all(chunk, |caps: &regex::Captures| escape_text(&clean_wikilink(&caps[1]).1))
+            .into_owned()
+    })
+}
+
+/// Walk `body`, calling `on_text` with each run of text that can hold wikilinks
+/// and tags, and passing the rest (see [`literal_ranges`]) through verbatim.
 /// Returns the rebuilt string (`on_text`'s outputs spliced back in).
-fn scan_non_code<F: FnMut(&str) -> String>(body: &str, mut on_text: F) -> String {
+fn scan_text<F: FnMut(&str) -> String>(body: &str, mut on_text: F) -> String {
     let mut out = String::with_capacity(body.len());
-    let mut fence: Option<(char, usize)> = None; // (fence char, min length) when open
-
-    for line in body.split_inclusive('\n') {
-        let marker = fence_marker(line.trim_start());
-        match fence {
-            // Inside a fenced code block: emit verbatim, watch for the closer.
-            Some((fc, flen)) => {
-                out.push_str(line);
-                if let Some((c, len)) = marker {
-                    if c == fc && len >= flen {
-                        fence = None;
-                    }
-                }
-            }
-            None => match marker {
-                // Opening fence: emit verbatim, enter code mode.
-                Some((c, len)) => {
-                    out.push_str(line);
-                    fence = Some((c, len));
-                }
-                // Normal line: handle inline code, transform the rest.
-                None => out.push_str(&process_inline(line, &mut on_text)),
-            },
+    let mut pos = 0;
+    for range in literal_ranges(body) {
+        if range.start > pos {
+            out.push_str(&on_text(&body[pos..range.start]));
         }
+        // Ranges can nest (HTML inside a link): emit only what is still ahead.
+        if range.end > pos {
+            out.push_str(&body[pos.max(range.start)..range.end]);
+            pos = range.end;
+        }
+    }
+    if pos < body.len() {
+        out.push_str(&on_text(&body[pos..]));
     }
     out
 }
 
-/// If `trimmed` (a left-trimmed line) opens/closes a code fence, return the
-/// fence character and its run length.
-fn fence_marker(trimmed: &str) -> Option<(char, usize)> {
-    for marker in ['`', '~'] {
-        let len = trimmed.chars().take_while(|&c| c == marker).count();
-        if len >= 3 {
-            return Some((marker, len));
-        }
-    }
-    None
-}
+/// The parts of `body` where `[[..]]` and `#..` mean nothing special: code,
+/// Markdown links (`[x](#heading)`), their definitions, and HTML tags. Found by
+/// the Markdown parser itself, so this always agrees with what gets rendered.
+fn literal_ranges(body: &str) -> Vec<Range<usize>> {
+    let events = Parser::new_ext(body, gfm_options()).into_offset_iter();
+    let mut ranges: Vec<Range<usize>> =
+        events.reference_definitions().iter().map(|(_, def)| def.span.clone()).collect();
 
-/// Split a single line around inline code spans, transforming the non-code
-/// parts via `on_text` and emitting code spans verbatim.
-fn process_inline<F: FnMut(&str) -> String>(line: &str, on_text: &mut F) -> String {
-    let bytes = line.as_bytes();
-    let mut out = String::with_capacity(line.len());
-    let mut i = 0;
-    let mut text_start = 0;
-
-    while i < line.len() {
-        if bytes[i] != b'`' {
-            i += 1;
-            continue;
-        }
-        let run_start = i;
-        while i < line.len() && bytes[i] == b'`' {
-            i += 1;
-        }
-        let run_len = i - run_start;
-        // A code span closes on a backtick run of the *same* length.
-        if let Some(close_end) = find_backtick_run(line, i, run_len) {
-            out.push_str(&on_text(&line[text_start..run_start]));
-            out.push_str(&line[run_start..close_end]); // verbatim code span
-            i = close_end;
-            text_start = i;
-        }
-        // No closer: the backticks are literal; leave them in the pending text.
-    }
-    out.push_str(&on_text(&line[text_start..]));
-    out
-}
-
-/// Find the end index of the next run of exactly `n` backticks at/after `from`.
-fn find_backtick_run(line: &str, from: usize, n: usize) -> Option<usize> {
-    let bytes = line.as_bytes();
-    let mut i = from;
-    while i < line.len() {
-        if bytes[i] == b'`' {
-            let start = i;
-            while i < line.len() && bytes[i] == b'`' {
-                i += 1;
+    for (event, range) in events {
+        match event {
+            Event::Start(Tag::CodeBlock(_)) | Event::Code(_) | Event::InlineHtml(_) => {
+                ranges.push(range);
             }
-            if i - start == n {
-                return Some(i);
+            Event::Start(Tag::Link { link_type, .. } | Tag::Image { link_type, .. }) => {
+                // `[[Note]](1893)` is a wikilink with something in brackets after
+                // it, and `[[Note]]` stays one even where `[Note]` is defined.
+                let is_wikilink = link_type == LinkType::Shortcut
+                    || WIKILINK_RE.find(&body[range.clone()]).is_some_and(|m| m.start() == 0);
+                if !is_wikilink {
+                    ranges.push(range);
+                }
             }
-        } else {
-            i += 1;
+            Event::Start(Tag::HtmlBlock) => {
+                let block = &body[range.clone()];
+                if HTML_RAW_RE.is_match(block) {
+                    ranges.push(range);
+                } else {
+                    // Text between the tags can still hold links and tags.
+                    ranges.extend(
+                        HTML_TAG_RE
+                            .find_iter(block)
+                            .map(|m| range.start + m.start()..range.start + m.end()),
+                    );
+                }
+            }
+            _ => {}
         }
     }
-    None
+    ranges.sort_by_key(|range| range.start);
+    ranges
 }
 
-/// Transform one out-of-code chunk: replace wikilinks/tags with inline HTML,
+/// Transform one chunk of text: replace wikilinks/tags with inline HTML,
 /// leaving the rest as raw Markdown for pulldown-cmark to handle.
 fn transform_chunk(
     chunk: &str,
@@ -312,8 +301,8 @@ fn transform_tags(text: &str, tags: &mut BTreeSet<String>) -> String {
             tags.insert(name.to_string());
             out.push_str(&format!(
                 "<span class=\"tag\" data-tag=\"{}\">{}</span>",
-                escape_html(name),
-                escape_html(tag_with_hash),
+                escape_text(name),
+                escape_text(tag_with_hash),
             ));
         } else {
             out.push_str(tag_with_hash);
@@ -335,7 +324,7 @@ fn wikilink_html(
     if target.is_empty() {
         // e.g. `[[#heading]]` (intra-note) — show literally, wrapped so
         // pulldown-cmark doesn't try to re-parse the brackets.
-        return format!("<span>{}</span>", escape_html(&format!("[[{inner}]]")));
+        return format!("<span>{}</span>", escape_text(&format!("[[{inner}]]")));
     }
 
     let path = resolve(&target);
@@ -349,14 +338,14 @@ fn wikilink_html(
     match path {
         Some(p) => format!(
             "<a class=\"wikilink\" data-path=\"{}\" data-target=\"{}\">{}</a>",
-            escape_html(&p),
-            escape_html(&target),
-            escape_html(&label),
+            escape_text(&p),
+            escape_text(&target),
+            escape_text(&label),
         ),
         None => format!(
             "<a class=\"wikilink missing\" data-target=\"{}\">{}</a>",
-            escape_html(&target),
-            escape_html(&label),
+            escape_text(&target),
+            escape_text(&label),
         ),
     }
 }
@@ -364,9 +353,11 @@ fn wikilink_html(
 /// Split a wikilink's inner text into `(resolve_target, display_label)`.
 /// Handles `target|alias` and strips `#heading` / `^block` from the target.
 fn clean_wikilink(inner: &str) -> (String, String) {
+    // In a table the separator is written `\|`, or it would end the cell.
+    let inner = inner.replace("\\|", "|");
     let (link_part, alias) = match inner.split_once('|') {
         Some((l, a)) => (l, Some(a.trim())),
-        None => (inner, None),
+        None => (inner.as_str(), None),
     };
     let target = link_part
         .split(['#', '^'])
@@ -411,11 +402,37 @@ fn collect_frontmatter_tags(value: &serde_json::Value, tags: &mut BTreeSet<Strin
     }
 }
 
-fn escape_html(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
+/// Escape text that goes into the Markdown source as HTML, so that neither reads
+/// anything in it as markup (`[[__init__]]` is a name, not bold text).
+fn escape_text(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' | '<' | '>' | '"' | '*' | '_' | '`' | '~' | '|' | '[' | ']' | '\\' => {
+                out.push_str(&format!("&#{};", c as u32));
+            }
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// The readable text of a piece of raw HTML: tags and comments dropped.
+pub fn html_text(html: &str) -> String {
+    static TEXT_ONLY: LazyLock<Builder<'static>> = LazyLock::new(|| {
+        let mut builder = Builder::empty();
+        builder.clean_content_tags(["script", "style"].into());
+        builder
+    });
+    // `clean` escapes what is left; nothing else comes out as an entity.
+    TEXT_ONLY
+        .clean(html)
+        .to_string()
+        .replace("&nbsp;", "\u{a0}")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&amp;", "&")
 }
 
 /// Run generated HTML through a configured `ammonia` cleaner.
@@ -441,7 +458,6 @@ fn sanitize(raw_html: &str) -> String {
 }
 
 /// Return the body of `content` with any leading YAML frontmatter removed.
-/// Used by the folder-compile feature.
 pub fn body_without_frontmatter(content: &str) -> &str {
     split_frontmatter(content).1
 }
@@ -463,7 +479,9 @@ fn parse_frontmatter(content: &str) -> (Option<serde_json::Value>, Option<String
 }
 
 /// Split a leading `---` frontmatter fence from the body. See module docs.
-fn split_frontmatter(content: &str) -> (Option<&str>, &str) {
+pub fn split_frontmatter(content: &str) -> (Option<&str>, &str) {
+    // Some Windows editors put an invisible byte-order mark at the very start.
+    let content = content.strip_prefix('\u{feff}').unwrap_or(content);
     let after_open = content
         .strip_prefix("---\n")
         .or_else(|| content.strip_prefix("---\r\n"));
@@ -592,6 +610,80 @@ mod tests {
     fn inline_code_wikilink_ignored() {
         let ex = extract("`[[NotALink]]` but [[Real]]");
         assert_eq!(ex.links, vec!["Real".to_string()]);
+    }
+
+    #[test]
+    fn markdown_links_and_html_are_left_alone() {
+        let md = "[jump](#section) [ref][r] <a href=\"x\" title=\"a #no b\">t</a>\n\n[r]: #anchor\n";
+        let out = render(md, no_resolve);
+        assert!(out.html.contains("<a href=\"#section\""), "{}", out.html);
+        assert!(out.html.contains(">jump</a>"));
+        assert!(out.html.contains("<a href=\"#anchor\""), "{}", out.html);
+        assert!(out.tags.is_empty(), "{:?}", out.tags);
+        assert!(extract(md).tags.is_empty());
+    }
+
+    #[test]
+    fn code_is_what_the_parser_says_is_code() {
+        // Indented code shows its text, not our HTML for links and tags.
+        let out = render("para\n\n    [[Code]] #code\n\nafter #tag", no_resolve);
+        assert!(out.html.contains("[[Code]] #code"), "{}", out.html);
+        assert_eq!(out.tags, ["tag"]);
+        assert!(out.links.is_empty());
+
+        // A one-line ``` span is not an open fence.
+        let ex = extract("```x```\n\n[[Link]] #tag\n\n```\n[[No]]\n```\n[[Last]]");
+        assert_eq!(ex.links, ["Link", "Last"]);
+        assert_eq!(ex.tags, ["tag"]);
+
+        // A code span may run over a line break.
+        assert!(extract("a `b\n[[No]]` c").links.is_empty());
+    }
+
+    #[test]
+    fn wikilinks_next_to_markdown_syntax() {
+        let links = |md: &str| extract(md).links;
+        assert_eq!(links("[[Krleža]](1893)"), ["Krleža"]);
+        assert_eq!(links("[[Note]]\n\n[Note]: https://example.com"), ["Note"]);
+        assert_eq!(links("<details>\n[[Inside]]\n</details>"), ["Inside"]);
+        assert!(links("<!-- [[Hidden]] -->").is_empty());
+
+        // Characters that are Markdown syntax elsewhere are part of the name.
+        let out = render("[[__init__]] and [[a*b|x*y*z]]", no_resolve);
+        assert!(out.html.contains(">__init__</a>"), "{}", out.html);
+        assert!(out.html.contains(">x*y*z</a>"), "{}", out.html);
+        assert_eq!(out.links[1].target, "a*b");
+    }
+
+    #[test]
+    fn wikilink_alias_in_a_table() {
+        let md = "| a | b |\n|---|---|\n| [[Note\\|alias]] | x |";
+        let out = render(md, |t| (t == "Note").then(|| "Note.md".into()));
+        assert!(out.html.contains("data-path=\"Note.md\""), "{}", out.html);
+        assert!(out.html.contains(">alias</a>"));
+        assert_eq!(out.html.matches("<td>").count(), 2);
+        assert_eq!(extract(md).links, ["Note"]);
+    }
+
+    #[test]
+    fn byte_order_mark_does_not_hide_frontmatter() {
+        let md = "\u{feff}---\ntitle: T\n---\n# Body\n\n- [ ] task";
+        let out = render(md, no_resolve);
+        assert_eq!(out.frontmatter.unwrap()["title"], "T");
+        assert!(out.html.contains("<h1>Body</h1>"));
+        assert_eq!(toggle_task(md, 0).unwrap(), md.replace("[ ]", "[x]"));
+        assert!(render("\u{feff}# Body", no_resolve).html.contains("<h1>Body</h1>"));
+    }
+
+    #[test]
+    fn labels_wikilinks_for_export() {
+        assert_eq!(label_wikilinks("See [[a/Note|the note]], [[Other]]."), "See the note, Other.");
+        assert_eq!(label_wikilinks("`[[code]]`"), "`[[code]]`");
+    }
+
+    #[test]
+    fn html_text_keeps_only_what_is_read() {
+        assert_eq!(html_text("<b>a &amp; b</b><!-- c --> &lt;d&gt;<style>e{}</style>"), "a & b <d>");
     }
 
     #[test]

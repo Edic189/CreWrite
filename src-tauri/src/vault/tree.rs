@@ -52,20 +52,40 @@ pub fn build_tree(root: &Path) -> AppResult<FileNode> {
 }
 
 /// Collect every Markdown file in the vault as a flat list of vault-relative,
-/// forward-slash paths (sorted). Shares the tree's ignore rules. Used by the
-/// link/tag index, which needs a flat scan rather than a nested structure.
+/// forward-slash paths (sorted). Shares the tree's ignore rules. Fails if a
+/// folder can't be read, so an export or compile is never quietly incomplete.
 pub fn collect_files(root: &Path) -> AppResult<Vec<String>> {
+    collect(root, false)
+}
+
+/// Like [`collect_files`], but without the notes in folders that can't be read:
+/// one of those must not cost the rest of the vault its links and tags.
+pub fn collect_readable_files(root: &Path) -> AppResult<Vec<String>> {
+    collect(root, true)
+}
+
+fn collect(root: &Path, skip_unreadable: bool) -> AppResult<Vec<String>> {
     let mut out = Vec::new();
-    collect_into(root, root, 0, &mut out)?;
+    collect_into(root, root, 0, skip_unreadable, &mut out)?;
     out.sort();
     Ok(out)
 }
 
-fn collect_into(root: &Path, dir: &Path, depth: usize, out: &mut Vec<String>) -> AppResult<()> {
+fn collect_into(
+    root: &Path,
+    dir: &Path,
+    depth: usize,
+    skip_unreadable: bool,
+    out: &mut Vec<String>,
+) -> AppResult<()> {
     if depth >= MAX_DEPTH {
         return Ok(());
     }
-    let entries = std::fs::read_dir(dir).map_err(|e| AppError::io(dir, e))?;
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(_) if skip_unreadable && depth > 0 => return Ok(()),
+        Err(e) => return Err(AppError::io(dir, e)),
+    };
     for entry in entries {
         let entry = entry.map_err(|e| AppError::io(dir, e))?;
         let path = entry.path();
@@ -78,7 +98,7 @@ fn collect_into(root: &Path, dir: &Path, depth: usize, out: &mut Vec<String>) ->
         let file_type = entry.file_type().map_err(|e| AppError::io(&path, e))?;
         if file_type.is_dir() {
             if !is_ignored_dir(name) {
-                collect_into(root, &path, depth + 1, out)?;
+                collect_into(root, &path, depth + 1, skip_unreadable, out)?;
             }
         } else if file_type.is_file() && is_markdown(&path) {
             if let Some(rel) = to_relative(root, &path) {
@@ -95,7 +115,13 @@ fn read_children(root: &Path, dir: &Path, depth: usize) -> AppResult<Vec<FileNod
         return Ok(Vec::new());
     }
 
-    let entries = std::fs::read_dir(dir).map_err(|e| AppError::io(dir, e))?;
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        // A folder that can't be read is shown empty: it must not keep the rest
+        // of the vault from opening.
+        Err(_) if depth > 0 => return Ok(Vec::new()),
+        Err(e) => return Err(AppError::io(dir, e)),
+    };
     let mut nodes: Vec<FileNode> = Vec::new();
 
     for entry in entries {
@@ -151,4 +177,32 @@ fn sort_nodes(nodes: &mut [FileNode]) {
         (false, true) => std::cmp::Ordering::Greater,
         _ => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
     });
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn unreadable_folder_does_not_hide_the_rest() {
+        let root = std::env::temp_dir().join(format!("crewrite-tree-{}", std::process::id()));
+        let locked = root.join("locked");
+        std::fs::create_dir_all(&locked).unwrap();
+        std::fs::write(root.join("a.md"), "a").unwrap();
+        std::fs::write(locked.join("b.md"), "b").unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+        let tree = build_tree(&root);
+        let readable = collect_readable_files(&root);
+        let all = collect_files(&root);
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+
+        let names: Vec<String> = tree.unwrap().children.into_iter().map(|n| n.name).collect();
+        assert_eq!(names, ["locked", "a.md"]);
+        assert_eq!(readable.unwrap(), ["a.md"]);
+        assert!(all.is_err());
+        assert!(build_tree(&root).is_err()); // the vault itself is gone
+    }
 }

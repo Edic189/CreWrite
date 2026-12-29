@@ -262,8 +262,10 @@ pub async fn app_info(app: AppHandle) -> AppResult<AppInfo> {
 /// Export notes to `format` ("docx" | "pdf"), converted in-process (no external
 /// tools). Opens a native Save dialog (single/combined) or a folder picker
 /// (one-per-note), and asks before replacing files in that folder. Returns the
-/// number of files written, or `None` if cancelled.
+/// number of files written, or `None` if cancelled. `diagrams` and `glyphs` are the
+/// PNGs (base64) of what [`export_images_needed`] asked for.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn export_documents(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -272,21 +274,12 @@ pub async fn export_documents(
     combine: bool,
     strip_frontmatter: bool,
     format: String,
-    images: HashMap<String, String>,
+    diagrams: HashMap<String, String>,
+    glyphs: HashMap<String, String>,
 ) -> AppResult<Option<u32>> {
     let docs = state
         .with_root(|root| export::gather(root, &scope, &path, combine, strip_frontmatter))?;
-    // Decode the webview-rendered Mermaid PNGs (base64) keyed by diagram source.
-    use base64::Engine as _;
-    let images: HashMap<String, Vec<u8>> = images
-        .into_iter()
-        .filter_map(|(src, b64)| {
-            base64::engine::general_purpose::STANDARD
-                .decode(b64.as_bytes())
-                .ok()
-                .map(|bytes| (src, bytes))
-        })
-        .collect();
+    let images = export::Images { diagrams: decode_pngs(diagrams), glyphs: decode_pngs(glyphs) };
     let ext = if format == "pdf" { "pdf" } else { "docx" };
     let filter = if ext == "pdf" { "PDF" } else { "Word document" };
 
@@ -301,7 +294,7 @@ pub async fn export_documents(
             return Ok(None);
         };
         let out = file.into_path().map_err(|e| AppError::InvalidPath(e.to_string()))?;
-        let bytes = export::convert(&docs[0].content, ext, &images)?;
+        let bytes = export::convert(&docs[0], ext, &images)?;
         std::fs::write(&out, bytes).map_err(|e| AppError::io(&out, e))?;
         Ok(Some(1))
     } else {
@@ -337,7 +330,7 @@ pub async fn export_documents(
         }
 
         for (doc, out) in docs.iter().zip(&outputs) {
-            let bytes = export::convert(&doc.content, ext, &images)?;
+            let bytes = export::convert(doc, ext, &images)?;
             std::fs::write(out, bytes).map_err(|e| AppError::io(out, e))?;
         }
         Ok(Some(docs.len() as u32))
@@ -384,20 +377,30 @@ pub async fn git_discard(state: State<'_, AppState>) -> AppResult<git::GitStatus
     })
 }
 
-/// The trimmed source of every unique ```mermaid block in the export set, so the
-/// frontend can render each to a PNG (in the webview) and pass them back to
-/// `export_documents` for embedding.
+/// What a PDF of the export set needs drawn as pictures (Mermaid diagrams, emoji).
+/// The frontend draws them in the webview and passes them to `export_documents`.
 #[tauri::command]
-pub async fn export_mermaid_sources(
+pub async fn export_images_needed(
     state: State<'_, AppState>,
     scope: String,
     path: String,
     combine: bool,
     strip_frontmatter: bool,
-) -> AppResult<Vec<String>> {
+) -> AppResult<export::ImagesNeeded> {
     let docs = state
         .with_root(|root| export::gather(root, &scope, &path, combine, strip_frontmatter))?;
-    Ok(export::mermaid_sources(&docs))
+    export::images_needed(&docs)
+}
+
+/// Decode the values of `pngs` from base64, leaving out any that aren't.
+fn decode_pngs(pngs: HashMap<String, String>) -> HashMap<String, Vec<u8>> {
+    use base64::Engine as _;
+    pngs.into_iter()
+        .filter_map(|(key, png)| {
+            let bytes = base64::engine::general_purpose::STANDARD.decode(png).ok()?;
+            Some((key, bytes))
+        })
+        .collect()
 }
 
 /// Compile every note under `dir` (recursive) into a single Markdown file at

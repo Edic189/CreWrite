@@ -93,7 +93,7 @@ pub fn run() {
             commands::set_settings,
             commands::app_info,
             commands::export_documents,
-            commands::export_mermaid_sources,
+            commands::export_images_needed,
             commands::git_status,
             commands::git_init,
             commands::git_commit,

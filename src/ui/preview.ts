@@ -170,6 +170,7 @@ export class Preview {
       startOnLoad: false,
       theme: lightThemes.includes(theme) ? "neutral" : "dark",
       securityLevel: "strict",
+      suppressErrorRendering: true, // or a failed diagram stays on the page
     });
 
     for (const code of blocks) {

@@ -24,7 +24,7 @@ import {
   syntaxHighlighting,
 } from "@codemirror/language";
 import { highlightSelectionMatches, searchKeymap } from "@codemirror/search";
-import { Compartment, EditorSelection, EditorState } from "@codemirror/state";
+import { Compartment, EditorState } from "@codemirror/state";
 import {
   drawSelection,
   EditorView,
@@ -37,6 +37,7 @@ import {
 import { tags as t } from "@lezer/highlight";
 
 import { openDoc, replaceDoc, resettableHistory } from "./docSwap";
+import { toggleWrap } from "./toggleWrap";
 
 export interface EditorCallbacks {
   /** Fired immediately on every user edit — used to mark the note dirty. */
@@ -205,22 +206,6 @@ function tagSource(getTags: () => string[]) {
     const from = before.from + 1; // after the "#"
     const options: Completion[] = getTags().map((tag) => ({ label: tag, type: "keyword" }));
     return { from, options, validFor: /[\w/-]*/ };
-  };
-}
-
-/** Wrap each selection in `marker` (e.g. `**` for bold), keeping it selected. */
-function toggleWrap(marker: string) {
-  return (view: EditorView): boolean => {
-    view.dispatch(
-      view.state.changeByRange((range) => ({
-        changes: [
-          { from: range.from, insert: marker },
-          { from: range.to, insert: marker },
-        ],
-        range: EditorSelection.range(range.from + marker.length, range.to + marker.length),
-      })),
-    );
-    return true;
   };
 }
 

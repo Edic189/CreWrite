@@ -134,13 +134,26 @@ pub fn rename_entry(root: &Path, from: &str, to: &str) -> AppResult<()> {
     if !from_path.exists() {
         return Err(AppError::NotFound(format!("'{from}' does not exist")));
     }
-    if to_path.exists() {
+    if to_path.exists() && !is_same_entry(&from_path, &to_path) {
         return Err(AppError::AlreadyExists(to.to_string()));
     }
     if let Some(parent) = to_path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
     }
     std::fs::rename(&from_path, &to_path).map_err(|e| AppError::io(&to_path, e))
+}
+
+/// Whether two existing paths are one file or folder written differently, as in
+/// "note.md" → "Note.md" on a drive that ignores case (the usual on macOS).
+fn is_same_entry(a: &Path, b: &Path) -> bool {
+    let key = |path: &Path| path.file_name().map(|name| crate::vault::name_key(&name.to_string_lossy()));
+    let is_link = |path: &Path| path.is_symlink();
+    // Links are left out: a link and what it leads to are two things.
+    a.parent() == b.parent()
+        && key(a) == key(b)
+        && !is_link(a)
+        && !is_link(b)
+        && matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
 }
 
 /// "Delete" a note or folder by moving it to the operating-system Trash
@@ -202,6 +215,39 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         // Note: delete is intentionally NOT exercised here — it now moves to the
         // OS Trash, and unit tests shouldn't pollute the developer's Trash.
+    }
+
+    #[test]
+    fn a_rename_can_change_only_the_case() {
+        let root = tmp_vault();
+        write_note(&root, "bilješka.md", "x").unwrap();
+        write_note(&root, "mapa/a.md", "a").unwrap();
+        rename_entry(&root, "bilješka.md", "Bilješka.md").unwrap();
+        rename_entry(&root, "mapa", "Mapa").unwrap();
+        let mut names: Vec<String> = std::fs::read_dir(&root)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["Bilješka.md", "Mapa"]);
+        assert_eq!(read_note(&root, "Bilješka.md").unwrap(), "x");
+
+        // Any other note in the way still stops it.
+        write_note(&root, "other.md", "y").unwrap();
+        assert!(rename_entry(&root, "Bilješka.md", "other.md").is_err());
+        assert_eq!(read_note(&root, "other.md").unwrap(), "y");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_is_never_renamed_over_its_target() {
+        let root = tmp_vault();
+        write_note(&root, "note.md", "x").unwrap();
+        std::os::unix::fs::symlink(root.join("note.md"), root.join("link.md")).unwrap();
+        assert!(rename_entry(&root, "link.md", "note.md").is_err());
+        assert_eq!(read_note(&root, "note.md").unwrap(), "x");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

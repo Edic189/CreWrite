@@ -8,6 +8,8 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   AppInfo,
   ChangeEvent,
+  ExportImages,
+  ExportImagesNeeded,
   FileNode,
   GitStatus,
   GraphData,
@@ -81,14 +83,14 @@ export function gitDiscard(): Promise<GitStatus> {
 }
 
 /** Export notes to "docx"/"pdf" (built-in); resolves to #files written, or null if cancelled.
- * `images` maps each ```mermaid block's trimmed source to its rendered PNG (base64). */
+ * `images` are the PNGs (base64) of what `exportImagesNeeded` asked for. */
 export function exportDocuments(
   scope: string,
   path: string,
   combine: boolean,
   stripFrontmatter: boolean,
   format: string,
-  images: Record<string, string>,
+  images: ExportImages,
 ): Promise<number | null> {
   return invoke<number | null>("export_documents", {
     scope,
@@ -96,18 +98,19 @@ export function exportDocuments(
     combine,
     stripFrontmatter,
     format,
-    images,
+    diagrams: images.diagrams,
+    glyphs: images.glyphs,
   });
 }
 
-/** Trimmed source of every unique ```mermaid block in the export set. */
-export function exportMermaidSources(
+/** What a PDF of the export set needs drawn here, in the webview. */
+export function exportImagesNeeded(
   scope: string,
   path: string,
   combine: boolean,
   stripFrontmatter: boolean,
-): Promise<string[]> {
-  return invoke<string[]>("export_mermaid_sources", { scope, path, combine, stripFrontmatter });
+): Promise<ExportImagesNeeded> {
+  return invoke<ExportImagesNeeded>("export_images_needed", { scope, path, combine, stripFrontmatter });
 }
 
 /** Re-read the current vault's file tree. */

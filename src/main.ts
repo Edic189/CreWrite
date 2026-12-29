@@ -16,6 +16,7 @@ import {
   isAppError,
   type AppInfo,
   type ChangeEvent,
+  type ExportImages,
   type FileNode,
   type NoteRef,
   type Settings,
@@ -25,6 +26,7 @@ import { Editor } from "./ui/editor";
 import { ExportPanel, type ExportOptions } from "./ui/export";
 import { GraphView } from "./ui/graph";
 import { iconSvg } from "./ui/icons";
+import { glyphToPngBase64 } from "./ui/glyphImage";
 import { mermaidToPngBase64 } from "./ui/mermaidImage";
 import { confirmDialog, promptText } from "./ui/modal";
 import { Preview } from "./ui/preview";
@@ -458,36 +460,40 @@ const exportPanel = new ExportPanel(document.body, {
   onExport: (opts) => void runExport(opts),
 });
 
+/** Draw what the backend can't for a PDF: Mermaid diagrams (JS only) and emoji. If
+ * one fails, the PDF gets the diagram's source, or an empty box for the emoji. */
+async function drawExportImages(opts: ExportOptions, images: ExportImages): Promise<void> {
+  try {
+    const needed = await api.exportImagesNeeded(
+      opts.scope,
+      opts.path,
+      opts.combine,
+      opts.stripFrontmatter,
+    );
+    for (const glyph of needed.glyphs) images.glyphs[glyph] = glyphToPngBase64(glyph);
+
+    const total = needed.diagrams.length;
+    if (total) setSaveStatus(`Rendering ${total} diagram${total === 1 ? "" : "s"}…`);
+    for (const source of needed.diagrams) {
+      try {
+        images.diagrams[source] = await mermaidToPngBase64(source);
+      } catch (e) {
+        console.warn("mermaid export render failed; keeping source as code", e);
+      }
+    }
+    if (total) setSaveStatus("Exporting…");
+  } catch (e) {
+    console.warn("drawing images failed; exporting without them", e);
+  }
+}
+
 /** Run a built-in export (DOCX/PDF generated in Rust, saved via a dialog). */
 async function runExport(opts: ExportOptions): Promise<void> {
   try {
     setSaveStatus("Exporting…");
-    // Mermaid diagrams embed as images in PDF only. For PDF, pre-render each
-    // one to a PNG here in the webview (Mermaid is JS-only) and pass them to
-    // Rust keyed by source. For DOCX we send nothing, so they export as source
-    // text. Any diagram that fails to render falls back to its code block.
-    const images: Record<string, string> = {};
-    if (opts.format === "pdf") {
-      try {
-        const sources = await api.exportMermaidSources(
-          opts.scope,
-          opts.path,
-          opts.combine,
-          opts.stripFrontmatter,
-        );
-        if (sources.length) setSaveStatus(`Rendering ${sources.length} diagram${sources.length === 1 ? "" : "s"}…`);
-        for (const src of sources) {
-          try {
-            images[src] = await mermaidToPngBase64(src);
-          } catch (e) {
-            console.warn("mermaid export render failed; keeping source as code", e);
-          }
-        }
-        if (sources.length) setSaveStatus("Exporting…");
-      } catch (e) {
-        console.warn("mermaid source scan failed; exporting without diagrams", e);
-      }
-    }
+    // Word shows any character itself, and gets diagrams as their source text.
+    const images: ExportImages = { diagrams: {}, glyphs: {} };
+    if (opts.format === "pdf") await drawExportImages(opts, images);
     const count = await api.exportDocuments(
       opts.scope,
       opts.path,
@@ -686,9 +692,15 @@ function showTree(): void {
   el.searchResults.hidden = true;
 }
 
+/** Text as it is compared in search: without case, and with accents written one
+ * way (macOS can store "č" as "c" plus an accent). */
+function searchKey(text: string): string {
+  return text.normalize("NFC").toLowerCase();
+}
+
 /** Filter notes by filename and render the results, or fall back to the tree. */
 function runSearch(query: string): void {
-  const q = query.trim().toLowerCase();
+  const q = searchKey(query.trim());
   const { tree } = getState();
   if (!q || !tree) {
     showTree();
@@ -701,7 +713,7 @@ function runSearch(query: string): void {
   const scored = files
     .map((f) => {
       // Filename-only matching (the path is shown only for disambiguation).
-      const name = f.name.toLowerCase();
+      const name = searchKey(f.name);
       let score = -1;
       if (name === q) score = 0;
       else if (name.startsWith(q)) score = 1;
@@ -931,7 +943,7 @@ async function createMissingNote(target: string): Promise<void> {
     expandTo(path);
     setState({ tree });
     refreshTreeView();
-    await openNote(path);
+    await openNote(path, true);
   } catch (err) {
     reportError("createMissingNote", err);
   }
@@ -1104,7 +1116,8 @@ async function leaveNote(): Promise<boolean> {
 
 let openRequest = 0;
 
-async function openNote(path: string): Promise<void> {
+/** Open a note. `isNew`: it was just created, so it is there to be written in. */
+async function openNote(path: string, isNew = false): Promise<void> {
   const request = ++openRequest;
   try {
     let content: string;
@@ -1114,6 +1127,7 @@ async function openNote(path: string): Promise<void> {
       if (request !== openRequest) return; // a later click won
     } while (getState().dirty); // typed while the note was loading
 
+    const isFirst = getState().activePath === null;
     session.open(path, content);
     // New notes/folders default to the open note's folder; the note becomes
     // the delete target.
@@ -1125,8 +1139,10 @@ async function openNote(path: string): Promise<void> {
     setSaveStatus(takeCopyNotice() ?? "Saved");
     editor.setContent(content);
     refreshEditorStats();
-    // Open in the configured default view (focuses the editor, or renders preview).
-    setPreviewMode(settings.defaultView === "preview");
+    // The first note opens in the configured view (focuses the editor, or renders
+    // the preview). After that the view stays as it is, so following links while
+    // reading doesn't switch to editing.
+    setPreviewMode(!isNew && (isFirst ? settings.defaultView === "preview" : previewMode));
     refreshTreeView();
     void showBacklinks();
   } catch (err) {
@@ -1192,7 +1208,7 @@ async function newNote(): Promise<void> {
     expandTo(path);
     setState({ tree });
     refreshTreeView();
-    await openNote(path);
+    await openNote(path, true);
   } catch (err) {
     reportError("newNote", err);
   }

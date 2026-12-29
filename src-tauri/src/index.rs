@@ -18,7 +18,7 @@ use serde::Serialize;
 
 use crate::error::AppResult;
 use crate::markdown;
-use crate::vault::{note_name, strip_md_ext, tree};
+use crate::vault::{name_key, note_name, strip_md_ext, tree};
 
 /// One indexed note's extracted metadata.
 #[derive(Debug, Clone)]
@@ -37,7 +37,7 @@ struct NoteEntry {
 #[derive(Debug, Default)]
 pub struct VaultIndex {
     notes: Vec<NoteEntry>,
-    /// Lowercased lookup key → note path. Keys are both the full path-without-
+    /// Lookup key ([`name_key`]) → note path. Keys are both the full path-without-
     /// extension and the bare basename-without-extension.
     resolve: HashMap<String, String>,
 }
@@ -87,7 +87,7 @@ pub struct TagCount {
 
 /// Build the index by scanning the vault at `root`.
 pub fn build(root: &Path) -> AppResult<VaultIndex> {
-    let files = tree::collect_files(root)?;
+    let files = tree::collect_readable_files(root)?;
     let mut notes = Vec::with_capacity(files.len());
 
     for path in files {
@@ -113,7 +113,7 @@ pub fn build(root: &Path) -> AppResult<VaultIndex> {
 impl VaultIndex {
     /// Resolve a raw wikilink target to a note path, if one exists.
     pub fn resolve(&self, target: &str) -> Option<String> {
-        let key = strip_md_ext(&target.replace('\\', "/")).to_lowercase();
+        let key = name_key(strip_md_ext(&target.replace('\\', "/")));
         self.resolve.get(&key).cloned()
     }
 
@@ -223,7 +223,7 @@ fn build_resolve(notes: &[NoteEntry]) -> HashMap<String, String> {
 
 /// Insert `key → path`, preferring the shorter (fewer-segment) path on conflict.
 fn consider(map: &mut HashMap<String, String>, key: &str, path: &str) {
-    let key = key.to_lowercase();
+    let key = name_key(key);
     match map.get(&key) {
         Some(existing) if segment_count(existing) <= segment_count(path) => {}
         _ => {
@@ -273,6 +273,16 @@ mod tests {
         assert_eq!(idx.resolve("Vježba"), None);
         assert_eq!(idx.backlinks("Bilješke.md").len(), 1);
         assert_eq!(idx.graph().edges.len(), 1);
+    }
+
+    #[test]
+    fn names_stored_with_separate_accents_resolve() {
+        let decomposed = "Biljes\u{30c}ke/C\u{30c}aj.md";
+        let idx = index(vec![note(decomposed, &[], &[]), note("B.md", &["Čaj"], &[])]);
+        assert_eq!(idx.resolve("čaj").as_deref(), Some(decomposed));
+        assert_eq!(idx.resolve("Bilješke/Čaj").as_deref(), Some(decomposed));
+        assert_eq!(idx.resolve("Caj"), None);
+        assert_eq!(idx.backlinks(decomposed).len(), 1);
     }
 
     #[test]

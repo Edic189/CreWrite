@@ -1,0 +1,378 @@
+//! Blocks → Word (.docx), with real heading styles, numbered lists and links.
+
+use std::io::Cursor;
+
+use docx_rs::*;
+
+use super::blocks::{Block, Cell, Item, Row, Span};
+use crate::error::{AppError, AppResult};
+
+/// Left indent per level of list or quote, in twentieths of a point.
+const STEP: i32 = 425;
+/// Word has nine list levels.
+const LIST_LEVELS: usize = 9;
+const BULLETS: usize = 2; // 1 is docx-rs's own default numbering
+const NUMBERS: usize = 3;
+
+pub fn render(blocks: &[Block]) -> AppResult<Vec<u8>> {
+    let mut buf = Vec::new();
+    build(blocks)
+        .pack(Cursor::new(&mut buf))
+        .map_err(|e| AppError::Export(format!("DOCX build failed: {e}")))?;
+    Ok(buf)
+}
+
+fn build(blocks: &[Block]) -> XMLDocx {
+    let mut writer = Writer { out: Vec::new(), ordered_lists: Vec::new() };
+    writer.blocks(blocks, Place::default());
+
+    let mut docx = Docx::new()
+        .add_abstract_numbering(numbering(BULLETS, None))
+        .add_numbering(Numbering::new(BULLETS, BULLETS));
+    for style in styles() {
+        docx = docx.add_style(style);
+    }
+    for (i, &start) in writer.ordered_lists.iter().enumerate() {
+        // Each list counts on its own, from its own first number. (Overriding the
+        // start of a shared definition is shorter, but not every app reads that.)
+        docx = docx
+            .add_abstract_numbering(numbering(NUMBERS + i, Some(start)))
+            .add_numbering(Numbering::new(NUMBERS + i, NUMBERS + i));
+    }
+    for part in writer.out {
+        docx = match part {
+            Part::Paragraph(p) => docx.add_paragraph(*p),
+            Part::Table(t) => docx.add_table(*t),
+        };
+    }
+    docx.build()
+}
+
+/// Word's built-in heading and quote styles (it knows them by name, so they show
+/// up in its navigation and tables of contents), plus one for code.
+fn styles() -> Vec<Style> {
+    let mut styles: Vec<Style> = [36, 30, 26, 24, 22, 22] // half-points
+        .into_iter()
+        .enumerate()
+        .map(|(i, size)| {
+            let mut style = Style::new(format!("Heading{}", i + 1), StyleType::Paragraph)
+                .name(format!("heading {}", i + 1))
+                .based_on("Normal")
+                .next("Normal")
+                .bold()
+                .size(size)
+                .line_spacing(LineSpacing::new().before(240).after(120))
+                .outline_lvl(i);
+            style.paragraph_property = style.paragraph_property.keep_next(true);
+            style
+        })
+        .collect();
+    styles.push(Style::new("Quote", StyleType::Paragraph).name("Quote").based_on("Normal").italic());
+    styles.push(
+        Style::new("Code", StyleType::Paragraph).name("Code").based_on("Normal").fonts(code_font()),
+    );
+    styles
+}
+
+fn code_font() -> RunFonts {
+    // Word picks the font by script: "č" isn't in the `ascii` range.
+    RunFonts::new().ascii("Courier New").hi_ansi("Courier New").cs("Courier New")
+}
+
+/// The look of a list at each level. `start` is the first number of an ordered one.
+fn numbering(id: usize, start: Option<usize>) -> AbstractNumbering {
+    (0..LIST_LEVELS).fold(AbstractNumbering::new(id), |list, level| {
+        let (format, text) = match (start.is_some(), level % 3) {
+            (true, _) => ("decimal", format!("%{}.", level + 1)),
+            (false, 0) => ("bullet", "•".to_string()),
+            (false, 1) => ("bullet", "◦".to_string()),
+            (false, _) => ("bullet", "▪".to_string()),
+        };
+        list.add_level(
+            Level::new(
+                level,
+                Start::new(start.unwrap_or(1)),
+                NumberFormat::new(format),
+                LevelText::new(text),
+                LevelJc::new("left"),
+            )
+            .indent(
+                Some(STEP * (level as i32 + 1)),
+                Some(SpecialIndentType::Hanging(STEP)),
+                None,
+                None,
+            ),
+        )
+    })
+}
+
+/// Where a block sits: how far in, how many lists deep, and in a quote or not.
+#[derive(Clone, Copy, Default)]
+struct Place {
+    indent: i32,
+    lists: usize,
+    quote: bool,
+}
+
+enum Part {
+    Paragraph(Box<Paragraph>),
+    Table(Box<Table>),
+}
+
+struct Writer {
+    out: Vec<Part>,
+    /// First number of each ordered list so far.
+    ordered_lists: Vec<usize>,
+}
+
+impl Writer {
+    fn paragraph(&mut self, p: Paragraph) {
+        self.out.push(Part::Paragraph(Box::new(p)));
+    }
+
+    fn blocks(&mut self, blocks: &[Block], place: Place) {
+        for block in blocks {
+            match block {
+                Block::Heading(..) | Block::Para(_) => {
+                    let p = text_paragraph(block, place);
+                    self.paragraph(indented(p, place.indent));
+                }
+                Block::List { start, items } => self.list(*start, items, place),
+                Block::Quote(inner) => {
+                    self.blocks(inner, Place { indent: place.indent + STEP, quote: true, ..place });
+                }
+                Block::Code { text, .. } => {
+                    let last = text.lines().count().saturating_sub(1);
+                    for (i, line) in text.lines().enumerate() {
+                        let after = if i == last { 120 } else { 0 };
+                        let p = Paragraph::new()
+                            .style("Code")
+                            .line_spacing(LineSpacing::new().after(after));
+                        let p = add_text(p, line, &|run| run);
+                        self.paragraph(indented(p, place.indent));
+                    }
+                }
+                Block::Rule => {
+                    let mut p = Paragraph::new().line_spacing(LineSpacing::new().after(120));
+                    let line = ParagraphBorder::new(ParagraphBorderPosition::Bottom);
+                    p.property = p.property.set_borders(
+                        ParagraphBorders::with_empty().set(line.size(6).color("999999")),
+                    );
+                    self.paragraph(indented(p, place.indent));
+                }
+                Block::Table { header, rows } => self.table(header, rows, place),
+            }
+        }
+    }
+
+    fn list(&mut self, start: Option<u64>, items: &[Item], place: Place) {
+        let level = place.lists.min(LIST_LEVELS - 1);
+        let number_id = match start {
+            None => BULLETS,
+            Some(start) => {
+                self.ordered_lists.push(start as usize);
+                NUMBERS + self.ordered_lists.len() - 1
+            }
+        };
+        let inner = Place { indent: place.indent + STEP, lists: place.lists + 1, ..place };
+
+        for item in items {
+            // The bullet goes on the item's first paragraph, or on an empty one.
+            let (first, rest) = match item.blocks.split_first() {
+                Some((first @ (Block::Heading(..) | Block::Para(_)), rest)) => (Some(first), rest),
+                _ => (None, &item.blocks[..]),
+            };
+            let empty = Block::Para(Vec::new());
+            let mut p = Paragraph::new();
+            match item.task {
+                Some(done) => {
+                    let mark = if done { "☑" } else { "☐" };
+                    p = p
+                        .add_tab(Tab::new().val(TabValueType::Left).pos(inner.indent as usize))
+                        .add_run(Run::new().add_text(mark).add_tab());
+                }
+                None => p = p.numbering(NumberingId::new(number_id), IndentLevel::new(level)),
+            }
+            let p = fill_paragraph(p, first.unwrap_or(&empty), inner);
+            self.paragraph(p.indent(
+                Some(inner.indent),
+                Some(SpecialIndentType::Hanging(STEP)),
+                None,
+                None,
+            ));
+            self.blocks(rest, inner);
+        }
+    }
+
+    fn table(&mut self, header: &Row, rows: &[Row], place: Place) {
+        let cell = |spans: &Cell, bold: bool| {
+            let p = add_spans(Paragraph::new(), spans, &|run| if bold { run.bold() } else { run });
+            TableCell::new().add_paragraph(p)
+        };
+        let mut table_rows = Vec::new();
+        if !header.is_empty() {
+            table_rows.push(TableRow::new(header.iter().map(|c| cell(c, true)).collect()));
+        }
+        for row in rows {
+            table_rows.push(TableRow::new(row.iter().map(|c| cell(c, false)).collect()));
+        }
+        if !table_rows.is_empty() {
+            let table = Table::new(table_rows).indent(place.indent);
+            self.out.push(Part::Table(Box::new(table)));
+            // Word joins two tables that have no paragraph between them.
+            self.paragraph(Paragraph::new());
+        }
+    }
+}
+
+fn indented(p: Paragraph, indent: i32) -> Paragraph {
+    if indent == 0 {
+        p
+    } else {
+        p.indent(Some(indent), None, None, None)
+    }
+}
+
+fn text_paragraph(block: &Block, place: Place) -> Paragraph {
+    fill_paragraph(Paragraph::new(), block, place)
+}
+
+/// Put a heading's or paragraph's style and text into `p`.
+fn fill_paragraph(p: Paragraph, block: &Block, place: Place) -> Paragraph {
+    match block {
+        Block::Heading(level, spans) => {
+            add_spans(p.style(&format!("Heading{level}")), spans, &|run| run)
+        }
+        Block::Para(spans) => {
+            let after = if place.lists > 0 { 60 } else { 160 };
+            let mut p = p.line_spacing(LineSpacing::new().after(after));
+            if place.quote {
+                p = p.style("Quote");
+            }
+            add_spans(p, spans, &|run| run)
+        }
+        _ => p,
+    }
+}
+
+fn add_spans(mut p: Paragraph, spans: &[Span], style: &dyn Fn(Run) -> Run) -> Paragraph {
+    for span in spans {
+        let styled = |run: Run| {
+            let mut run = style(run);
+            if span.bold {
+                run = run.bold();
+            }
+            if span.italic {
+                run = run.italic();
+            }
+            if span.strike {
+                run = run.strike();
+            }
+            if span.code {
+                run = run.fonts(code_font());
+            }
+            run
+        };
+        p = match &span.link {
+            None => add_text(p, &span.text, &styled),
+            Some(url) => {
+                let run = text_run(&span.text).color("0563C1").underline("single");
+                p.add_hyperlink(Hyperlink::new(url, HyperlinkType::External).add_run(styled(run)))
+            }
+        };
+    }
+    p
+}
+
+fn add_text(p: Paragraph, text: &str, style: &dyn Fn(Run) -> Run) -> Paragraph {
+    p.add_run(style(text_run(text)))
+}
+
+/// A run with `text`, its tabs and line breaks as Word's own.
+fn text_run(text: &str) -> Run {
+    let mut run = Run::new();
+    for (i, line) in text.split('\n').enumerate() {
+        if i > 0 {
+            run = run.add_break(BreakType::TextWrapping);
+        }
+        for (j, part) in line.split('\t').enumerate() {
+            if j > 0 {
+                run = run.add_tab();
+            }
+            if !part.is_empty() {
+                run = run.add_text(part);
+            }
+        }
+    }
+    run
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::export::blocks::to_blocks;
+
+    /// `document.xml` and `numbering.xml` for a note.
+    fn xml(md: &str) -> (String, String) {
+        let docx = build(&to_blocks(md));
+        (String::from_utf8(docx.document).unwrap(), String::from_utf8(docx.numberings).unwrap())
+    }
+
+    /// Each paragraph with text, and the part of its XML that says how it looks.
+    fn paragraph<'a>(document: &'a str, text: &str) -> &'a str {
+        document
+            .split("<w:p ")
+            .find(|p| p.contains(&format!(">{text}</w:t>")))
+            .unwrap_or_else(|| panic!("no paragraph with {text}"))
+    }
+
+    #[test]
+    fn headings_use_word_styles() {
+        let (document, _) = xml("# One\n\n### Three\n\ntext");
+        assert!(paragraph(&document, "One").contains(r#"<w:pStyle w:val="Heading1" />"#));
+        assert!(paragraph(&document, "Three").contains(r#"<w:pStyle w:val="Heading3" />"#));
+        assert!(!paragraph(&document, "text").contains("Heading"));
+    }
+
+    #[test]
+    fn lists_use_word_numbering() {
+        let (document, numbering) = xml("- a\n\n  5. b\n  6. c\n- d\n\ntext\n\n1. e");
+        let list = |text: &str| -> (usize, usize) {
+            let p = paragraph(&document, text);
+            let value = |tag: &str| -> usize {
+                let from = p.find(tag).unwrap() + tag.len();
+                p[from..].split('"').next().unwrap().parse().unwrap()
+            };
+            (value("<w:numId w:val=\""), value("<w:ilvl w:val=\""))
+        };
+        assert_eq!(list("a"), (BULLETS, 0));
+        assert_eq!(list("d"), (BULLETS, 0));
+        assert_eq!(list("b"), (NUMBERS, 1));
+        assert_eq!(list("c"), (NUMBERS, 1));
+        assert_eq!(list("e"), (NUMBERS + 1, 0)); // counts on its own
+        assert!(!paragraph(&document, "text").contains("w:numId"));
+        let list = |id: usize| {
+            let from = numbering.find(&format!(r#"<w:abstractNum w:abstractNumId="{id}""#)).unwrap();
+            numbering[from..].split("</w:abstractNum>").next().unwrap()
+        };
+        assert!(list(NUMBERS).contains(r#"<w:start w:val="5" />"#));
+        assert!(list(NUMBERS + 1).contains(r#"<w:start w:val="1" />"#));
+    }
+
+    #[test]
+    fn a_rule_is_one_line_not_a_box() {
+        let (document, _) = xml("---");
+        assert!(document.contains("<w:bottom "));
+        assert!(!document.contains("<w:top ") && !document.contains("<w:left "));
+    }
+
+    #[test]
+    fn text_survives_as_valid_xml() {
+        let (document, _) = xml("a\u{1b}b & <https://x.hr/?a=1&b=2> \\<c>\n\n```\n\tč\u{0}\n```");
+        assert!(!document.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t')));
+        assert!(document.contains("ab &amp; "));
+        assert!(document.contains("&lt;c&gt;"));
+        assert!(document.contains("<w:hyperlink "));
+        assert!(paragraph(&document, "č").contains("<w:tab />"));
+    }
+}

@@ -71,6 +71,13 @@ pub fn to_relative(root: &Path, path: &Path) -> Option<String> {
     Some(s)
 }
 
+/// `name` in the form names are compared in: without case, and with accents
+/// written one way. macOS can store "č" as "c" plus an accent, which no typed
+/// link or search would match.
+pub fn name_key(name: &str) -> String {
+    icu_normalizer::ComposingNormalizerBorrowed::new_nfc().normalize(name).to_lowercase()
+}
+
 /// Whether a path points at a Markdown file (by extension, case-insensitive).
 pub fn is_markdown(path: &Path) -> bool {
     matches!(

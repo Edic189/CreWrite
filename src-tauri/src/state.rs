@@ -49,10 +49,11 @@ pub struct AppState {
 
 impl AppState {
     /// Run `f` with the current root, propagating `NoVaultOpen` if closed.
-    /// Keeps the read lock held only for the duration of `f`.
+    ///
+    /// The lock is let go before `f` runs. A long export or Git operation would
+    /// otherwise block the next index refresh, and that every command after it.
     pub fn with_root<T>(&self, f: impl FnOnce(&Path) -> AppResult<T>) -> AppResult<T> {
-        let guard = self.session.read()?;
-        let root = guard.root()?;
+        let root = self.session.read()?.root()?;
         f(&root)
     }
 

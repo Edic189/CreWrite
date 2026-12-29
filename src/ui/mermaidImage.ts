@@ -6,23 +6,21 @@
 // instead of <foreignObject> (HTML), which a canvas cannot rasterize. We also
 // force a light theme so diagrams read well on white export pages.
 
-let initialized = false;
 let seq = 0;
 
 /** Render `source` to a base64-encoded PNG (no `data:` prefix), or throw. */
 export async function mermaidToPngBase64(source: string): Promise<string> {
   const mermaid = (await import("mermaid")).default;
-  if (!initialized) {
-    mermaid.initialize({
-      startOnLoad: false,
-      securityLevel: "strict",
-      theme: "neutral", // light, prints well on white paper
-      flowchart: { htmlLabels: false },
-      // Some diagram types read the flag at the top level too.
-      htmlLabels: false,
-    } as Parameters<typeof mermaid.initialize>[0]);
-    initialized = true;
-  }
+  // Every time: the settings are global, and the preview sets its own (dark).
+  mermaid.initialize({
+    startOnLoad: false,
+    securityLevel: "strict",
+    theme: "neutral", // light, prints well on white paper
+    suppressErrorRendering: true, // or a failed diagram stays on the page
+    flowchart: { htmlLabels: false },
+    // Some diagram types read the flag at the top level too.
+    htmlLabels: false,
+  });
   const { svg } = await mermaid.render(`export-mmd-${seq++}`, source);
   return await svgToPngBase64(svg);
 }
