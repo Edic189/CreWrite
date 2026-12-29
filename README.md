@@ -39,7 +39,7 @@ What that means in practice:
 
 ## What it can do
 
-| | |
+| To… | there is… |
 |---|---|
 | **Write** | Markdown that looks finished while you type: headings, tables, images, callouts, tasks, properties. A `/` menu and a bar for selected text. |
 | **Read** | One switch between writing and reading, at the same place in the note. Mermaid diagrams. |
@@ -224,8 +224,8 @@ written in cell by cell.
 
 ![The / menu open in a note, under a table](screenshots/editor.png)
 
-**Reading** — the same note without the cursor, here with a Mermaid diagram and in the
-light theme. The notes that mention it are at the end.
+**Reading** — a finished note, here with a Mermaid diagram and in the light theme. The
+notes that mention it are listed at its end.
 
 ![A note with a diagram in reading mode, in the light theme](screenshots/mermaid.png)
 
@@ -305,6 +305,7 @@ CreWrite/
 │   ├── noteHistory.ts       # Back and forward through the notes
 │   ├── notesView.ts         # Which notes a folder, a tag or Today shows
 │   ├── types.ts             # TS mirrors of the Rust types
+│   ├── paths.ts             # Paths within the vault, and the file tree
 │   ├── styles.css           # Themes + layout
 │   └── ui/
 │       ├── editor.ts        # CodeMirror 6 editor
@@ -321,6 +322,7 @@ CreWrite/
 │       ├── lineNumbers.ts   # Line numbers in the margin
 │       ├── pasteImages.ts   # Images pasted or dropped into a note
 │       ├── headings.ts      # Which heading a link names
+│       ├── docSwap.ts       # Keeps the undo history of notes apart
 │       ├── lineMap.ts       # Source lines ⇄ places in the preview
 │       ├── quickOpen.ts     # ⌘O, with noteMatch.ts for finding the notes
 │       ├── preview.ts       # Sanitized HTML preview + Mermaid + tasks
@@ -337,14 +339,18 @@ CreWrite/
 │       ├── mermaidImage.ts  # Draws diagrams for export
 │       ├── vaultImage.ts    # Draws images from the vault for export
 │       ├── glyphImage.ts    # Draws emoji for PDF export
+│       ├── canvas.ts        # Turns those drawings into image data
 │       ├── modal.ts         # In-app prompt/confirm dialogs
 │       └── icons.ts         # Line icons (inlined SVG)
+├── tests/                   # Tests of the frontend (npm test)
 └── src-tauri/               # Backend (Rust)
     ├── Cargo.toml
     ├── tauri.conf.json
     └── src/
         ├── lib.rs           # Tauri builder + command registration
         ├── commands.rs      # The invoke() command layer
+        ├── state.rs         # The open vault and its index
+        ├── error.rs         # The one error type of all commands
         ├── vault/           # Path validation + filesystem ops
         ├── markdown.rs      # GFM render + sanitize + task toggle
         ├── highlight.rs     # ==highlighted text==
@@ -354,6 +360,7 @@ CreWrite/
         ├── search.rs        # Search in the text of all notes
         ├── export/          # Markdown → DOCX / PDF
         ├── compile.rs       # Concatenate a folder into one file
+        ├── git.rs           # Commits and discards, with the built-in libgit2
         ├── config.rs        # Settings + recent vaults (config.json)
         ├── quit.rs          # Saves the open note before macOS quits the app
         └── watcher.rs       # Filesystem change events
