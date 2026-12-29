@@ -100,11 +100,6 @@ export class ExportPanel {
           this.render();
         },
       ),
-      this.info(
-        s.format === "pdf"
-          ? "Mermaid diagrams are embedded as images."
-          : "Mermaid diagrams aren’t embedded in Word — they export as their source text. Choose PDF to embed them as images.",
-      ),
     ]);
 
     // Scope.
@@ -178,14 +173,6 @@ export class ExportPanel {
     section.appendChild(heading);
     for (const row of rows) section.appendChild(row);
     this.body.appendChild(section);
-  }
-
-  /** A small dim informational note (e.g. the Mermaid/PDF caveat). */
-  private info(text: string): HTMLElement {
-    const el = document.createElement("div");
-    el.className = "export-info";
-    el.textContent = `ⓘ  ${text}`;
-    return el;
   }
 
   private row(label: string, control: HTMLElement): HTMLElement {

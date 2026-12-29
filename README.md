@@ -126,9 +126,9 @@ takes the opposite stance:
   [`genpdf`] (only the fonts a note uses are embedded).
 - **Formatting carries over** — headings, bold/italic, nested lists, blockquotes, code
   blocks, real **tables** (bordered, with a bold header), **task-list checkboxes**
-  (☐ / ☑), and emoji. In Word, headings, lists and links are Word's own; in PDF, a
-  link's address is printed after it. **Mermaid diagrams** embed as images in PDF; in
-  Word they export as their source text.
+  (☐ / ☑), emoji, **images** from the vault and **Mermaid diagrams**. In Word,
+  headings, lists and links are Word's own; in PDF, a link's address is printed after
+  it. Images on the web export as their description.
 - Choose the **scope** (current note / a folder / the whole vault), **combine into one
   document or one file per note**, and optionally **strip frontmatter**.
 - **Compile a folder** into a single Markdown file (each note prefixed with an `# H1`,
@@ -240,8 +240,9 @@ CreWrite/
 │       ├── graphLayout.ts   # Its force-directed layout
 │       ├── settings.ts      # Tabbed settings panel
 │       ├── export.ts        # Export popup
-│       ├── mermaidImage.ts  # Diagrams → PNG for PDF export
-│       ├── glyphImage.ts    # Emoji → PNG for PDF export
+│       ├── mermaidImage.ts  # Draws diagrams for export
+│       ├── vaultImage.ts    # Draws images from the vault for export
+│       ├── glyphImage.ts    # Draws emoji for PDF export
 │       ├── modal.ts         # In-app prompt/confirm dialogs
 │       └── icons.ts         # Material Symbols (inlined SVG)
 └── src-tauri/               # Backend (Rust)

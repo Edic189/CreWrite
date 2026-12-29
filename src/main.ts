@@ -16,6 +16,7 @@ import {
   isAppError,
   type AppInfo,
   type ChangeEvent,
+  type Drawing,
   type ExportImages,
   type FileNode,
   type TextHit,
@@ -28,12 +29,13 @@ import { ExportPanel, type ExportOptions } from "./ui/export";
 import { GraphView } from "./ui/graph";
 import { iconSvg } from "./ui/icons";
 import { glyphToPngBase64 } from "./ui/glyphImage";
-import { mermaidToPngBase64 } from "./ui/mermaidImage";
+import { drawMermaid } from "./ui/mermaidImage";
 import { confirmDialog, promptText } from "./ui/modal";
 import { Preview } from "./ui/preview";
 import { GitPanel } from "./ui/git";
 import { SettingsPanel } from "./ui/settings";
 import { expandFolder, expandTo, renderTree } from "./ui/tree";
+import { drawVaultImage } from "./ui/vaultImage";
 
 /** Trailing-edge debounce. */
 function debounce<A extends unknown[]>(
@@ -461,40 +463,49 @@ const exportPanel = new ExportPanel(document.body, {
   onExport: (opts) => void runExport(opts),
 });
 
-/** Draw what the backend can't for a PDF: Mermaid diagrams (JS only) and emoji. If
- * one fails, the PDF gets the diagram's source, or an empty box for the emoji. */
-async function drawExportImages(opts: ExportOptions, images: ExportImages): Promise<void> {
-  try {
-    const needed = await api.exportImagesNeeded(
-      opts.scope,
-      opts.path,
-      opts.combine,
-      opts.stripFrontmatter,
-    );
-    for (const glyph of needed.glyphs) images.glyphs[glyph] = glyphToPngBase64(glyph);
+/** Draw what the export can't: diagrams, images, and characters that the PDF fonts
+ * lack. Where one fails, the file gets the diagram's source, the image's description
+ * or an empty box. Returns how many diagrams and images that is. */
+async function drawExportImages(opts: ExportOptions, images: ExportImages): Promise<number> {
+  const needed = await api.exportImagesNeeded(
+    opts.scope,
+    opts.path,
+    opts.combine,
+    opts.stripFrontmatter,
+    opts.format,
+  );
+  for (const glyph of needed.glyphs) images.glyphs[glyph] = glyphToPngBase64(glyph);
 
-    const total = needed.diagrams.length;
-    if (total) setSaveStatus(`Rendering ${total} diagram${total === 1 ? "" : "s"}…`);
-    for (const source of needed.diagrams) {
+  const total = needed.diagrams.length + needed.pictures.length;
+  let done = 0;
+  let failed = 0;
+  const drawAll = async (
+    keys: string[],
+    draw: (key: string) => Promise<Drawing>,
+    drawings: Record<string, Drawing>,
+  ) => {
+    for (const key of keys) {
+      setSaveStatus(`Preparing image ${++done} of ${total}…`);
       try {
-        images.diagrams[source] = await mermaidToPngBase64(source);
+        drawings[key] = await draw(key);
       } catch (e) {
-        console.warn("mermaid export render failed; keeping source as code", e);
+        failed++;
+        console.warn("drawing for export failed", key, e);
       }
     }
-    if (total) setSaveStatus("Exporting…");
-  } catch (e) {
-    console.warn("drawing images failed; exporting without them", e);
-  }
+  };
+  await drawAll(needed.diagrams, drawMermaid, images.diagrams);
+  await drawAll(needed.pictures, drawVaultImage, images.pictures);
+  if (total) setSaveStatus("Exporting…");
+  return failed;
 }
 
 /** Run a built-in export (DOCX/PDF generated in Rust, saved via a dialog). */
 async function runExport(opts: ExportOptions): Promise<void> {
   try {
     setSaveStatus("Exporting…");
-    // Word shows any character itself, and gets diagrams as their source text.
-    const images: ExportImages = { diagrams: {}, glyphs: {} };
-    if (opts.format === "pdf") await drawExportImages(opts, images);
+    const images: ExportImages = { diagrams: {}, pictures: {}, glyphs: {} };
+    const failed = await drawExportImages(opts, images);
     const count = await api.exportDocuments(
       opts.scope,
       opts.path,
@@ -503,7 +514,12 @@ async function runExport(opts: ExportOptions): Promise<void> {
       opts.format,
       images,
     );
-    setSaveStatus(count != null ? `Exported ${count} file${count === 1 ? "" : "s"}` : "Saved");
+    if (count == null) {
+      setSaveStatus("Saved");
+      return;
+    }
+    const missing = failed ? ` · ${failed} image${failed === 1 ? "" : "s"} could not be included` : "";
+    setSaveStatus(`Exported ${count} file${count === 1 ? "" : "s"}${missing}`);
   } catch (err) {
     reportError("export", err);
   }

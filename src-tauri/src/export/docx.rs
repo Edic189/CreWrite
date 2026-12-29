@@ -5,6 +5,7 @@ use std::io::Cursor;
 use docx_rs::*;
 
 use super::blocks::{Block, Cell, Item, Row, Span};
+use super::{fit, Drawing, Images};
 use crate::error::{AppError, AppResult};
 
 /// Left indent per level of list or quote, in twentieths of a point.
@@ -14,16 +15,25 @@ const LIST_LEVELS: usize = 9;
 const BULLETS: usize = 2; // 1 is docx-rs's own default numbering
 const NUMBERS: usize = 3;
 
-pub fn render(blocks: &[Block]) -> AppResult<Vec<u8>> {
+/// Room for text on a page, in twentieths of a point: A4 without docx-rs's margins.
+const PAGE_WIDTH: i32 = 11906 - 2 * 1701;
+const PAGE_HEIGHT: i32 = 16838 - 1985 - 1701;
+/// What Word leaves empty at the sides of a table cell.
+const CELL_MARGINS: i32 = 2 * 108;
+/// Twentieths of a point in a CSS pixel, and Word's unit for pictures.
+const PIXEL: f64 = 15.0;
+const EMU_PER_PIXEL: f64 = 9525.0;
+
+pub fn render(blocks: &[Block], images: &Images) -> AppResult<Vec<u8>> {
     let mut buf = Vec::new();
-    build(blocks)
+    build(blocks, images)
         .pack(Cursor::new(&mut buf))
         .map_err(|e| AppError::Export(format!("DOCX build failed: {e}")))?;
     Ok(buf)
 }
 
-fn build(blocks: &[Block]) -> XMLDocx {
-    let mut writer = Writer { out: Vec::new(), ordered_lists: Vec::new() };
+fn build(blocks: &[Block], images: &Images) -> XMLDocx {
+    let mut writer = Writer { images, out: Vec::new(), ordered_lists: Vec::new() };
     writer.blocks(blocks, Place::default());
 
     let mut docx = Docx::new()
@@ -45,7 +55,37 @@ fn build(blocks: &[Block]) -> XMLDocx {
             Part::Table(t) => docx.add_table(*t),
         };
     }
-    docx.build()
+    let mut file = docx.build();
+    correct_pictures(&mut file);
+    file
+}
+
+/// docx-rs gives every picture the same number, which some versions of Word take
+/// for damage, and names every file `.png`.
+fn correct_pictures(file: &mut XMLDocx) {
+    let is_jpeg = |data: &[u8]| matches!(image::guess_format(data), Ok(image::ImageFormat::Jpeg));
+    let types: String = file
+        .media
+        .iter()
+        .filter(|(_, data)| is_jpeg(data))
+        .map(|(id, _)| {
+            format!(r#"<Override PartName="/word/media/{id}.png" ContentType="image/jpeg" />"#)
+        })
+        .collect();
+    if let (false, Ok(xml)) = (types.is_empty(), std::str::from_utf8(&file.content_type)) {
+        file.content_type = xml.replace("</Types>", &format!("{types}</Types>")).into_bytes();
+    }
+
+    const NUMBER: &str = r#"<wp:docPr id=""#;
+    if let (false, Ok(xml)) = (file.media.is_empty(), std::str::from_utf8(&file.document)) {
+        let same = format!("{NUMBER}1\"");
+        let mut parts = xml.split(&same);
+        let mut out = parts.next().unwrap_or_default().to_string();
+        for (i, part) in parts.enumerate() {
+            out.push_str(&format!("{NUMBER}{}\"{part}", i + 1));
+        }
+        file.document = out.into_bytes();
+    }
 }
 
 /// Word's built-in heading and quote styles (it knows them by name, so they show
@@ -119,13 +159,21 @@ enum Part {
     Table(Box<Table>),
 }
 
-struct Writer {
+struct Writer<'a> {
+    images: &'a Images,
     out: Vec<Part>,
     /// First number of each ordered list so far.
     ordered_lists: Vec<usize>,
 }
 
-impl Writer {
+impl Writer<'_> {
+    /// The picture of a span, if it has one, at most `room` wide.
+    fn picture(&self, span: &Span, room: i32) -> Option<Run> {
+        let picture = span.picture.as_ref()?;
+        let drawing = self.images.pictures.get(&picture.path)?;
+        picture_run(drawing, drawing.size_for(picture), room)
+    }
+
     fn paragraph(&mut self, p: Paragraph) {
         self.out.push(Part::Paragraph(Box::new(p)));
     }
@@ -134,14 +182,23 @@ impl Writer {
         for block in blocks {
             match block {
                 Block::Heading(..) | Block::Para(_) => {
-                    let p = text_paragraph(block, place);
+                    let p = self.fill_paragraph(Paragraph::new(), block, place);
                     self.paragraph(indented(p, place.indent));
                 }
                 Block::List { start, items } => self.list(*start, items, place),
                 Block::Quote(inner) => {
                     self.blocks(inner, Place { indent: place.indent + STEP, quote: true, ..place });
                 }
-                Block::Code { text, .. } => {
+                Block::Code { text, mermaid } => {
+                    let diagram = self.images.diagrams.get(text.trim()).filter(|_| *mermaid);
+                    let picture = diagram.and_then(|diagram| {
+                        picture_run(diagram, (diagram.width, diagram.height), PAGE_WIDTH - place.indent)
+                    });
+                    if let Some(picture) = picture {
+                        let p = Paragraph::new().line_spacing(LineSpacing::new().after(160));
+                        self.paragraph(indented(p.add_run(picture), place.indent));
+                        continue;
+                    }
                     let last = text.lines().count().saturating_sub(1);
                     for (i, line) in text.lines().enumerate() {
                         let after = if i == last { 120 } else { 0 };
@@ -193,7 +250,7 @@ impl Writer {
                 }
                 None => p = p.numbering(NumberingId::new(number_id), IndentLevel::new(level)),
             }
-            let p = fill_paragraph(p, first.unwrap_or(&empty), inner);
+            let p = self.fill_paragraph(p, first.unwrap_or(&empty), inner);
             self.paragraph(p.indent(
                 Some(inner.indent),
                 Some(SpecialIndentType::Hanging(STEP)),
@@ -205,8 +262,11 @@ impl Writer {
     }
 
     fn table(&mut self, header: &Row, rows: &[Row], place: Place) {
+        let columns = rows.iter().chain([header]).map(Vec::len).max().unwrap_or(0).max(1) as i32;
+        let room = (PAGE_WIDTH - place.indent) / columns - CELL_MARGINS;
         let cell = |spans: &Cell, bold: bool| {
-            let p = add_spans(Paragraph::new(), spans, &|run| if bold { run.bold() } else { run });
+            let style = |run: Run| if bold { run.bold() } else { run };
+            let p = self.add_spans(Paragraph::new(), spans, room, &style);
             TableCell::new().add_paragraph(p)
         };
         let mut table_rows = Vec::new();
@@ -223,6 +283,83 @@ impl Writer {
             self.paragraph(Paragraph::new());
         }
     }
+
+    /// Put a heading's or paragraph's style and text into `p`.
+    fn fill_paragraph(&self, p: Paragraph, block: &Block, place: Place) -> Paragraph {
+        let room = PAGE_WIDTH - place.indent;
+        match block {
+            Block::Heading(level, spans) => {
+                self.add_spans(p.style(&format!("Heading{level}")), spans, room, &|run| run)
+            }
+            Block::Para(spans) => {
+                let after = if place.lists > 0 { 60 } else { 160 };
+                let mut p = p.line_spacing(LineSpacing::new().after(after));
+                if place.quote {
+                    p = p.style("Quote");
+                }
+                self.add_spans(p, spans, room, &|run| run)
+            }
+            _ => p,
+        }
+    }
+
+    fn add_spans(
+        &self,
+        mut p: Paragraph,
+        spans: &[Span],
+        room: i32,
+        style: &dyn Fn(Run) -> Run,
+    ) -> Paragraph {
+        for span in spans {
+            let styled = |run: Run| {
+                let mut run = style(run);
+                if span.bold {
+                    run = run.bold();
+                }
+                if span.italic {
+                    run = run.italic();
+                }
+                if span.strike {
+                    run = run.strike();
+                }
+                if span.code {
+                    run = run.fonts(code_font());
+                }
+                run
+            };
+            // A picture can't be a link here, so the address follows it.
+            let picture = self.picture(span, room);
+            let address = span.link.as_ref().map(|url| format!(" ({url})"));
+            let text = match &picture {
+                Some(_) => address.as_deref().unwrap_or_default(),
+                None => &span.text,
+            };
+            if let Some(picture) = picture {
+                p = p.add_run(picture);
+            }
+            p = match &span.link {
+                None if text.is_empty() => p,
+                None => add_text(p, text, &styled),
+                Some(url) => {
+                    let run = text_run(text).color("0563C1").underline("single");
+                    p.add_hyperlink(Hyperlink::new(url, HyperlinkType::External).add_run(styled(run)))
+                }
+            };
+        }
+        p
+    }
+}
+
+/// A picture of `size` (in CSS pixels), but at most `room` wide and a page high.
+fn picture_run(drawing: &Drawing, size: (f64, f64), room: i32) -> Option<Run> {
+    use image::ImageFormat::{Jpeg, Png};
+    image::guess_format(&drawing.data).ok().filter(|format| matches!(format, Png | Jpeg))?;
+    // A line of text must fit below it, or Word may cut it off.
+    let room = (f64::from(room.max(STEP)) / PIXEL, f64::from(PAGE_HEIGHT) / PIXEL - 40.0);
+    let (width, height) = fit(size, room);
+    let emu = |pixels: f64| (pixels * EMU_PER_PIXEL).round().max(1.0) as u32;
+    let pic = Pic::new_with_dimensions(drawing.data.clone(), 1, 1).size(emu(width), emu(height));
+    Some(Run::new().add_image(pic))
 }
 
 fn indented(p: Paragraph, indent: i32) -> Paragraph {
@@ -231,57 +368,6 @@ fn indented(p: Paragraph, indent: i32) -> Paragraph {
     } else {
         p.indent(Some(indent), None, None, None)
     }
-}
-
-fn text_paragraph(block: &Block, place: Place) -> Paragraph {
-    fill_paragraph(Paragraph::new(), block, place)
-}
-
-/// Put a heading's or paragraph's style and text into `p`.
-fn fill_paragraph(p: Paragraph, block: &Block, place: Place) -> Paragraph {
-    match block {
-        Block::Heading(level, spans) => {
-            add_spans(p.style(&format!("Heading{level}")), spans, &|run| run)
-        }
-        Block::Para(spans) => {
-            let after = if place.lists > 0 { 60 } else { 160 };
-            let mut p = p.line_spacing(LineSpacing::new().after(after));
-            if place.quote {
-                p = p.style("Quote");
-            }
-            add_spans(p, spans, &|run| run)
-        }
-        _ => p,
-    }
-}
-
-fn add_spans(mut p: Paragraph, spans: &[Span], style: &dyn Fn(Run) -> Run) -> Paragraph {
-    for span in spans {
-        let styled = |run: Run| {
-            let mut run = style(run);
-            if span.bold {
-                run = run.bold();
-            }
-            if span.italic {
-                run = run.italic();
-            }
-            if span.strike {
-                run = run.strike();
-            }
-            if span.code {
-                run = run.fonts(code_font());
-            }
-            run
-        };
-        p = match &span.link {
-            None => add_text(p, &span.text, &styled),
-            Some(url) => {
-                let run = text_run(&span.text).color("0563C1").underline("single");
-                p.add_hyperlink(Hyperlink::new(url, HyperlinkType::External).add_run(styled(run)))
-            }
-        };
-    }
-    p
 }
 
 fn add_text(p: Paragraph, text: &str, style: &dyn Fn(Run) -> Run) -> Paragraph {
@@ -314,7 +400,7 @@ mod tests {
 
     /// `document.xml` and `numbering.xml` for a note.
     fn xml(md: &str) -> (String, String) {
-        let docx = build(&to_blocks(md));
+        let docx = build(&to_blocks(md, &|_| None), &Images::default());
         (String::from_utf8(docx.document).unwrap(), String::from_utf8(docx.numberings).unwrap())
     }
 
@@ -324,6 +410,46 @@ mod tests {
             .split("<w:p ")
             .find(|p| p.contains(&format!(">{text}</w:t>")))
             .unwrap_or_else(|| panic!("no paragraph with {text}"))
+    }
+
+    #[test]
+    fn pictures_keep_their_type_size_and_place() {
+        let encoded = |format| {
+            let mut data = Vec::new();
+            let image = image::DynamicImage::new_rgb8(8, 6);
+            image.write_to(&mut Cursor::new(&mut data), format).unwrap();
+            Drawing { data, width: 800.0, height: 600.0 }
+        };
+        let mut images = Images::default();
+        images.pictures.insert("a.jpg".into(), encoded(image::ImageOutputFormat::Jpeg(80)));
+        images.pictures.insert("b.png".into(), encoded(image::ImageOutputFormat::Png));
+        images.pictures.insert("bad.png".into(), Drawing { data: vec![1, 2], width: 1.0, height: 1.0 });
+        images.diagrams.insert("graph TD;".into(), encoded(image::ImageOutputFormat::Png));
+        let md = "one ![](a.jpg) two\n\n![[b.png|80]]\n\n![broken](bad.png)\n\n\
+            - ![](a.jpg)\n\n| ![](a.jpg) | x |\n|---|---|\n\n[![](b.png)](https://x.hr)\n\n\
+            ```mermaid\ngraph TD;\n```\n";
+        let file = build(&to_blocks(md, &|src| Some(src.to_string())), &images);
+        let document = String::from_utf8(file.document).unwrap();
+
+        let after = |start: &str| -> Vec<String> {
+            document.split(start).skip(1).map(|rest| rest.split('"').next().unwrap().to_string()).collect()
+        };
+        assert_eq!(after("<wp:docPr id=\""), ["1", "2", "3", "4", "5", "6"]);
+        // In pixels: as wide as the page, 80 as the note says, then what the list and
+        // the table cell leave.
+        let widths: Vec<i32> =
+            after("<wp:extent cx=\"").iter().map(|emu| emu.parse::<i32>().unwrap() / 9525).collect();
+        assert_eq!(widths, [566, 80, 538, 269, 566, 566]);
+        assert!(document.contains(">broken</w:t>") && document.contains("> (https://x.hr)</w:t>"));
+        assert!(!document.contains("graph TD"));
+
+        // The same picture is in the file once, with its true type.
+        assert_eq!(file.media.len(), 2);
+        let types = String::from_utf8(file.content_type).unwrap();
+        let jpeg = &file.media[0].0;
+        assert_eq!(types.matches("<Override PartName=\"/word/media/").count(), 1);
+        assert!(types.contains(&format!("/word/media/{jpeg}.png\" ContentType=\"image/jpeg\"")));
+        assert!(types.ends_with("</Types>"));
     }
 
     #[test]

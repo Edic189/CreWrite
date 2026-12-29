@@ -32,6 +32,22 @@ pub fn media_type(path: &Path) -> Option<&'static str> {
 /// The vault path of the image that the note at `note` shows with `src`, which may
 /// be percent-encoded. `known` is where images were when the vault was last read.
 pub fn find(root: &Path, known: &Resolver, note: &str, src: &str) -> Option<String> {
+    // It may have been added since.
+    find_known(root, known, note, src)
+        .or_else(|| find_known(root, &read_all(root)?, note, src))
+}
+
+/// Where the images in the vault are now.
+pub fn read_all(root: &Path) -> Option<Resolver> {
+    let paths = tree::collect_images(root).ok()?;
+    Some(Resolver::new(paths.iter().map(String::as_str)))
+}
+
+/// As [`find`], but by name it finds only images in `known`.
+pub fn find_known(root: &Path, known: &Resolver, note: &str, src: &str) -> Option<String> {
+    if is_web_address(src) {
+        return None;
+    }
     let decoded = percent_decode_str(src).decode_utf8().unwrap_or_default();
     let folder = note.rsplit_once('/').map_or("", |(folder, _)| folder);
 
@@ -48,12 +64,17 @@ pub fn find(root: &Path, known: &Resolver, note: &str, src: &str) -> Option<Stri
             return Some(path.to_string());
         }
     }
+    None
+}
 
-    // It may have been added since.
-    let paths = tree::collect_images(root).ok()?;
-    let now = Resolver::new(paths.iter().map(String::as_str));
-    let name = decoded.rsplit(['/', '\\']).next()?;
-    now.resolve(name).map(str::to_string)
+/// Whether `src` starts like `https:` or `//`. A single letter is a Windows drive.
+fn is_web_address(src: &str) -> bool {
+    let is_scheme = |scheme: &str| {
+        scheme.len() > 1
+            && scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+            && scheme.bytes().all(|b| b.is_ascii_alphanumeric() || b"+.-".contains(&b))
+    };
+    src.starts_with("//") || src.split_once(':').is_some_and(|(scheme, _)| is_scheme(scheme))
 }
 
 /// Whether `path` is an image in the vault (and not a link to one outside it).
@@ -109,7 +130,9 @@ mod tests {
             assert_eq!(find("b.png").as_deref(), Some("prilozi/b.png"));
             assert_eq!(find("100%.png").as_deref(), Some("prilozi/100%.png"));
             // Not there, not an image, or not in the vault.
-            for src in ["c.png", "", "/", "..", "x.txt", "../x.txt", "../../secret.png", "link.png"] {
+            for src in ["c.png", "", "/", "..", "x.txt", "../x.txt", "../../secret.png", "link.png",
+                "https://x.hr/a.png", "//x.hr/a.png", "data:a.png"]
+            {
                 assert_eq!(find(src), None, "{src}");
             }
         }

@@ -30,8 +30,8 @@ trash = "5"
 docx-rs = "0.4"
 genpdf = { version = "0.2", features = ["images"] }
 printpdf = "0.3" # the version genpdf uses
-# Embed rasterized Mermaid diagrams (PNGs produced in the webview) into exports.
-# Pinned to genpdf's `image` version so `Image::from_dynamic_image` types match.
+lopdf = { version = "0.26", default-features = false, features = ["pom_parser"] } # and printpdf
+# Images in exports, as drawn by the webview. The version genpdf uses.
 image = "0.23"
 base64 = "0.22"
 # Phase 2: Markdown rendering pipeline.

@@ -85,7 +85,7 @@ export function gitDiscard(): Promise<GitStatus> {
 }
 
 /** Export notes to "docx"/"pdf" (built-in); resolves to #files written, or null if cancelled.
- * `images` are the PNGs (base64) of what `exportImagesNeeded` asked for. */
+ * `images` is what `exportImagesNeeded` asked for, drawn. */
 export function exportDocuments(
   scope: string,
   path: string,
@@ -100,19 +100,25 @@ export function exportDocuments(
     combine,
     stripFrontmatter,
     format,
-    diagrams: images.diagrams,
-    glyphs: images.glyphs,
+    ...images,
   });
 }
 
-/** What a PDF of the export set needs drawn here, in the webview. */
+/** What the export set needs drawn here, in the webview. */
 export function exportImagesNeeded(
   scope: string,
   path: string,
   combine: boolean,
   stripFrontmatter: boolean,
+  format: string,
 ): Promise<ExportImagesNeeded> {
-  return invoke<ExportImagesNeeded>("export_images_needed", { scope, path, combine, stripFrontmatter });
+  return invoke<ExportImagesNeeded>("export_images_needed", {
+    scope,
+    path,
+    combine,
+    stripFrontmatter,
+    format,
+  });
 }
 
 /** Re-read the current vault's file tree. */

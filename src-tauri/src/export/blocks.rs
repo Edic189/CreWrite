@@ -2,6 +2,7 @@
 
 use std::sync::LazyLock;
 
+use percent_encoding::percent_decode_str;
 use pulldown_cmark::{CodeBlockKind, Event, LinkType, Options, Parser, Tag, TagEnd};
 use regex::Regex;
 
@@ -20,11 +21,23 @@ pub struct Span {
     pub strike: bool,
     /// Address of the web/mail link this text belongs to.
     pub link: Option<String>,
+    /// A picture to show instead of the text, unless it can't be drawn.
+    pub picture: Option<Picture>,
+}
+
+/// An image file, and its size in the note (in CSS pixels) if one is given there.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Picture {
+    /// Its path in the vault.
+    pub path: String,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
 }
 
 impl Span {
     fn same_style(&self, other: &Span) -> bool {
-        (self.bold, self.italic, self.code, self.strike, &self.link)
+        self.picture.is_none() && other.picture.is_none()
+            && (self.bold, self.italic, self.code, self.strike, &self.link)
             == (other.bold, other.italic, other.code, other.strike, &other.link)
     }
 }
@@ -67,8 +80,11 @@ enum Kind {
     Flat,
 }
 
-#[derive(Default)]
-struct Builder {
+/// Tells which file in the vault a note means by the address of an image.
+pub type FindPicture<'a> = &'a dyn Fn(&str) -> Option<String>;
+
+struct Builder<'a> {
+    find_picture: FindPicture<'a>,
     open: Vec<Open>,
     done: Vec<Block>,
     /// Inline text not yet part of a block.
@@ -80,7 +96,20 @@ struct Builder {
     link: Option<String>,
 }
 
-impl Builder {
+impl<'a> Builder<'a> {
+    fn new(find_picture: FindPicture<'a>) -> Self {
+        Self {
+            find_picture,
+            open: Vec::new(),
+            done: Vec::new(),
+            cur: Vec::new(),
+            bold: 0,
+            italic: 0,
+            strike: 0,
+            link: None,
+        }
+    }
+
     fn add(&mut self, block: Block) {
         match self.open.last_mut() {
             Some(open) => open.blocks.push(block),
@@ -98,8 +127,69 @@ impl Builder {
     }
 
     fn text(&mut self, text: &str, code: bool) {
+        self.span(text, code, None);
+    }
+
+    /// Without a file in the vault to show, there is the description of the image,
+    /// or else its address.
+    fn image(&mut self, src: &str, alt: &str, width: Option<u32>, height: Option<u32>) {
+        let picture =
+            (self.find_picture)(src).map(|path| Picture { path, width, height });
+        let address = percent_decode_str(src).decode_utf8().unwrap_or(src.into());
+        self.span(if alt.trim().is_empty() { &address } else { alt }, false, picture);
+    }
+
+    /// The text of a piece of HTML, and its images.
+    fn html(&mut self, html: &str) {
+        // The images are marked in the text, with characters that have no meaning.
+        const MARK: char = '\u{e000}';
+        const MARK_END: char = '\u{e001}';
+        let mut images = Vec::new();
+        let marked = IMG_RE.replace_all(html, |tag: &regex::Captures| {
+            images.push(tag[0].to_string());
+            format!("{MARK}{}{MARK_END}", images.len() - 1)
+        });
+
+        let text = markdown::html_text(&BR_RE.replace_all(&marked, "\n"));
+        let lines: Vec<&str> =
+            text.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
+        for (i, part) in lines.join("\n").split(MARK).enumerate() {
+            let marked = part.split_once(MARK_END).filter(|_| i > 0);
+            let image = marked.and_then(|(n, rest)| Some((images.get(n.parse::<usize>().ok()?)?, rest)));
+            match image {
+                Some((tag, rest)) => {
+                    self.html_image(tag);
+                    self.text(rest, false);
+                }
+                None => self.text(part, false),
+            }
+        }
+    }
+
+    fn html_image(&mut self, tag: &str) {
+        static ATTRIBUTE_RE: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r#"(?i)\s(src|alt|width|height)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))"#)
+                .expect("valid attribute regex")
+        });
+        let (mut src, mut alt, mut width, mut height) = (String::new(), String::new(), None, None);
+        for attribute in ATTRIBUTE_RE.captures_iter(tag) {
+            let value = (2..=4).find_map(|group| attribute.get(group)).map_or("", |value| value.as_str());
+            let size = || value.trim().trim_end_matches("px").parse().ok().filter(|&size| size > 0);
+            match attribute[1].to_ascii_lowercase().as_str() {
+                "src" => src = markdown::html_text(value),
+                "alt" => alt = markdown::html_text(value),
+                "width" => width = size(),
+                _ => height = size(),
+            }
+        }
+        if !src.is_empty() || !alt.is_empty() {
+            self.image(&src, &alt, width, height);
+        }
+    }
+
+    fn span(&mut self, text: &str, code: bool, picture: Option<Picture>) {
         let text = printable(text);
-        if text.is_empty() {
+        if text.is_empty() && picture.is_none() {
             return;
         }
         let span = Span {
@@ -109,6 +199,7 @@ impl Builder {
             strike: self.strike > 0,
             code,
             link: self.link.clone(),
+            picture,
         };
         match self.cur.last_mut() {
             Some(last) if last.same_style(&span) => last.text.push_str(&span.text),
@@ -167,11 +258,14 @@ pub fn code_block(text: &str, mermaid: bool) -> Block {
     Block::Code { text: printable(text.trim_end().trim_start_matches(['\r', '\n'])), mermaid }
 }
 
-/// Parse Markdown into blocks.
-pub fn to_blocks(md: &str) -> Vec<Block> {
-    static BR_RE: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?i)<br\s*/?>").expect("valid br regex"));
+static BR_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)<br\s*/?>").expect("valid br regex"));
+static IMG_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?i)<img\s(?:[^>"']|"[^"]*"|'[^']*')*>"#).expect("valid img regex")
+});
 
+/// Parse Markdown into blocks.
+pub fn to_blocks(md: &str, find_picture: FindPicture) -> Vec<Block> {
     let mut opts = Options::empty();
     opts.insert(Options::ENABLE_TABLES);
     opts.insert(Options::ENABLE_STRIKETHROUGH);
@@ -179,10 +273,10 @@ pub fn to_blocks(md: &str) -> Vec<Block> {
     opts.insert(Options::ENABLE_FOOTNOTES);
 
     let md = markdown::label_wikilinks(md);
-    let mut b = Builder::default();
+    let mut b = Builder::new(find_picture);
     let mut code: Option<(String, bool)> = None; // text, is mermaid
     let mut html: Option<String> = None;
-    let mut image: Option<(String, usize)> = None; // address, text length before it
+    let mut images: Vec<(String, String)> = Vec::new(); // address and description
     let (mut header, mut rows, mut row) = (Row::new(), Vec::<Row>::new(), Row::new());
 
     for event in Parser::new_ext(&md, opts) {
@@ -208,16 +302,23 @@ pub fn to_blocks(md: &str) -> Vec<Block> {
             }
             Event::End(TagEnd::Link) => b.link = None,
 
-            // Pictures aren't exported; their description is, or else their name.
             Event::Start(Tag::Image { dest_url, .. }) => {
-                image = Some((dest_url.to_string(), text_len(&b.cur)));
+                images.push((dest_url.to_string(), String::new()));
             }
             Event::End(TagEnd::Image) => {
-                if let Some((url, before)) = image.take() {
-                    if text_len(&b.cur) == before {
-                        b.text(&url, false);
+                if let Some((src, alt)) = images.pop() {
+                    match images.last_mut() {
+                        // An image can only be text within the description of another.
+                        Some((_, outer)) => outer.push_str(&alt),
+                        None => b.image(&src, &alt, None, None),
                     }
                 }
+            }
+            Event::Text(t) | Event::Code(t) if !images.is_empty() => {
+                images.last_mut().expect("not empty").1.push_str(&t);
+            }
+            Event::SoftBreak | Event::HardBreak if !images.is_empty() => {
+                images.last_mut().expect("not empty").1.push(' ');
             }
 
             Event::Start(Tag::BlockQuote(_)) => b.start(Kind::Quote),
@@ -261,11 +362,7 @@ pub fn to_blocks(md: &str) -> Vec<Block> {
                 html = Some(String::new());
             }
             Event::End(TagEnd::HtmlBlock) => {
-                let raw = html.take().unwrap_or_default();
-                let text = markdown::html_text(&BR_RE.replace_all(&raw, "\n"));
-                let lines: Vec<&str> =
-                    text.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
-                b.text(&lines.join("\n"), false);
+                b.html(&html.take().unwrap_or_default());
                 b.flush();
             }
             Event::Html(t) => {
@@ -276,6 +373,8 @@ pub fn to_blocks(md: &str) -> Vec<Block> {
             Event::InlineHtml(t) => {
                 if BR_RE.is_match(&t) {
                     b.text("\n", false);
+                } else if images.is_empty() && IMG_RE.find(&t).is_some_and(|tag| tag.start() == 0) {
+                    b.html_image(&t);
                 }
             }
 
@@ -309,27 +408,34 @@ pub fn to_blocks(md: &str) -> Vec<Block> {
     b.done
 }
 
-fn text_len(spans: &[Span]) -> usize {
-    spans.iter().map(|span| span.text.len()).sum()
+/// Something that is shown in a file.
+pub enum Shown<'a> {
+    Text(&'a str),
+    /// The source of a Mermaid diagram.
+    Diagram(&'a str),
+    Picture(&'a Picture),
 }
 
-/// Call `on_text` with every piece of text in `blocks`, and `on_mermaid` with the
-/// source of every diagram.
-pub fn visit(blocks: &[Block], on_text: &mut dyn FnMut(&str), on_mermaid: &mut dyn FnMut(&str)) {
+/// Call `on_shown` with everything there is to show in `blocks`.
+pub fn visit<'a>(blocks: &'a [Block], on_shown: &mut dyn FnMut(Shown<'a>)) {
+    fn visit_spans<'a>(spans: &'a [Span], on_shown: &mut dyn FnMut(Shown<'a>)) {
+        for span in spans {
+            on_shown(Shown::Text(&span.text)); // needed if the picture can't be drawn
+            if let Some(picture) = &span.picture {
+                on_shown(Shown::Picture(picture));
+            }
+        }
+    }
     for block in blocks {
         match block {
-            Block::Heading(_, spans) | Block::Para(spans) => {
-                spans.iter().for_each(|span| on_text(&span.text));
-            }
-            Block::List { items, .. } => {
-                items.iter().for_each(|item| visit(&item.blocks, on_text, on_mermaid));
-            }
-            Block::Quote(blocks) => visit(blocks, on_text, on_mermaid),
-            Block::Code { text, mermaid: true } => on_mermaid(text),
-            Block::Code { text, .. } => on_text(text),
+            Block::Heading(_, spans) | Block::Para(spans) => visit_spans(spans, on_shown),
+            Block::List { items, .. } => items.iter().for_each(|item| visit(&item.blocks, on_shown)),
+            Block::Quote(blocks) => visit(blocks, on_shown),
+            Block::Code { text, mermaid: true } => on_shown(Shown::Diagram(text)),
+            Block::Code { text, .. } => on_shown(Shown::Text(text)),
             Block::Rule => {}
             Block::Table { header, rows } => {
-                header.iter().chain(rows.iter().flatten()).flatten().for_each(|span| on_text(&span.text));
+                header.iter().chain(rows.iter().flatten()).for_each(|cell| visit_spans(cell, on_shown));
             }
         }
     }
@@ -338,6 +444,11 @@ pub fn visit(blocks: &[Block], on_text: &mut dyn FnMut(&str), on_mermaid: &mut d
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Blocks of a note in a vault with no images.
+    fn to_blocks(md: &str) -> Vec<Block> {
+        super::to_blocks(md, &|_| None)
+    }
 
     /// Blocks as an indented outline: easier to compare than the tree itself.
     fn outline(blocks: &[Block]) -> String {
@@ -419,6 +530,40 @@ mod tests {
             outline(&to_blocks(md)),
             "p a⏎b⏎c alias pics/x.png alt note[1]\np Sum⏎Inside & out\np [1] The footnote.\n"
         );
+    }
+
+    #[test]
+    fn finds_images_however_they_are_written() {
+        let show = |md: &str| -> Vec<String> {
+            let blocks = super::to_blocks(md, &|src| src.ends_with("png").then(|| format!("v/{src}")));
+            let mut out = Vec::new();
+            for block in &blocks {
+                let Block::Para(spans) = block else { panic!("only paragraphs") };
+                for Span { text, picture, .. } in spans {
+                    out.push(match picture {
+                        Some(Picture { path, width, height }) => {
+                            let size = |size: &Option<u32>| size.map_or("-".into(), |size| size.to_string());
+                            format!("<{path} {}x{} {text}>", size(width), size(height))
+                        }
+                        None => text.clone(),
+                    });
+                }
+            }
+            out
+        };
+        assert_eq!(show("a ![b *c*](x.png) d"), ["a ", "<v/x.png -x- b c>", " d"]);
+        assert_eq!(show("![](x%20y.png)![[a/z.png]]"), ["<v/x%20y.png -x- x y.png>", "<v/a/z.png -x- a/z.png>"]);
+        assert_eq!(show("![[a.png|300]] ![[a.png|30x20]]"), ["<v/a.png 300x- a.png>", " ", "<v/a.png 30x20 a.png>"]);
+        assert_eq!(show("x <img alt='o &amp; p' data-src=no.png src=\"a.png\" width=50px>"), ["x ", "<v/a.png 50x- o & p>"]);
+        assert_eq!(
+            show("<p align=center>\n<img src='a.png' height=\"9\" width=\"50%\">\ntext <b>b</b> <img src=b.png>\n</p>"),
+            ["<v/a.png -x9 a.png>", "\ntext b ", "<v/b.png -x- b.png>"]
+        );
+        // Not there, or not shown.
+        assert_eq!(show("![](a%C4%8D.gif) ![x](https://a.hr/b.gif) ![[c.gif]]"), ["ač.gif x c.gif"]);
+        assert_eq!(show("<!-- <img src=a.png> -->"), [""; 0]);
+        assert_eq!(show("<div>\n<!-- <img src=a.png> -->x\u{e000}7\u{e001}\n</div>"), ["x7\u{e001}"]);
+        assert_eq!(show("`![[a.png]]` ![a ![b](b.png) c](a.png)"), ["![[a.png]]", " ", "<v/a.png -x- a b c>"]);
     }
 
     #[test]

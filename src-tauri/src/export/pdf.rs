@@ -4,27 +4,31 @@
 //! line (a long URL), and can't mix pictures into text. So text is laid out here
 //! by [`Text`]; `genpdf` does pages and tables.
 
-use std::cell::{OnceCell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use genpdf::elements::{FrameCellDecorator, LinearLayout, TableLayout};
 use genpdf::fonts::{Font, FontCache, FontData, FontFamily};
 use genpdf::render::Area;
 use genpdf::style::{Color, Style};
-use genpdf::{Context, Element, Margins, Position, RenderResult, Scale, Size};
-use image::{DynamicImage, GenericImageView};
+use genpdf::{Context, Element, Margins, Position, RenderResult, Size};
 use printpdf::BuiltinFont;
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::blocks::{Block, Row, Span};
-use super::Images;
+use super::raster::{Raster, Rasters};
+use super::{fit, Images};
 use crate::error::{AppError, AppResult};
 
 const BODY_SIZE: u8 = 12; // points
 const CODE_SIZE: u8 = 10;
 const LINE_SPACING: f64 = 1.25;
 const MM_PER_POINT: f64 = 25.4 / 72.0;
+const MM_PER_PIXEL: f64 = 25.4 / 96.0;
+/// The highest a picture can be, in mm. It must fit on an empty page, with the
+/// space above a heading; the layout fails otherwise.
+const MAX_PICTURE_HEIGHT: f64 = 240.0;
 
 /// The webview draws each character the fonts lack into a picture this many
 /// times the font size high, with the baseline one font size from the top.
@@ -33,8 +37,8 @@ const GLYPH_HEIGHT: f64 = 1.25;
 const GLYPH_BELOW_BASELINE: f64 = 0.25;
 
 pub fn render(blocks: &[Block], images: &Images) -> AppResult<Vec<u8>> {
-    let writer = Writer::new(decode_all(&images.glyphs), decode_all(&images.diagrams))?;
-    let layout = writer.layout(blocks, false, false)?;
+    let writer = Writer::new(images)?;
+    let layout = writer.layout(blocks, false, false, &Drop::default())?;
 
     let used = writer.used.borrow();
     let mut doc = genpdf::Document::new(font_family(|face| used.contains(&face))?);
@@ -50,7 +54,7 @@ pub fn render(blocks: &[Block], images: &Images) -> AppResult<Vec<u8>> {
     let mut buf = Vec::new();
     doc.render(&mut buf)
         .map_err(|e| AppError::Export(format!("PDF render failed: {e}")))?;
-    Ok(buf)
+    writer.rasters.take().embed(buf)
 }
 
 /// One of the embedded fonts.
@@ -97,21 +101,6 @@ fn code_font_family(embed: bool) -> AppResult<FontFamily<FontData>> {
         italic: unused.clone(),
         bold_italic: unused,
     })
-}
-
-type Pictures = HashMap<String, Rc<DynamicImage>>;
-
-/// Decode PNGs, skipping any that can't be: the text they stand for is exported
-/// instead. Without the alpha channel, which a PDF can't have here (the webview
-/// draws on white).
-fn decode_all(pngs: &HashMap<String, Vec<u8>>) -> Pictures {
-    pngs.iter()
-        .filter_map(|(key, png)| {
-            let rgb = image::load_from_memory(png).ok()?.to_rgb8();
-            (rgb.width() > 0 && rgb.height() > 0)
-                .then(|| (key.clone(), Rc::new(DynamicImage::ImageRgb8(rgb))))
-        })
-        .collect()
 }
 
 // --- Characters ------------------------------------------------------------
@@ -209,7 +198,8 @@ const LINK_BLUE: (u8, u8, u8) = (5, 99, 193);
 
 enum Piece {
     Text(String, Look),
-    Picture(Rc<DynamicImage>),
+    /// Its size, and how far it goes below the baseline, in mm.
+    Picture { raster: Raster, width: f64, height: f64, below: f64 },
 }
 
 /// Pieces that stay together on a line, with the spaces that follow them.
@@ -220,20 +210,34 @@ struct Word {
     breaks: bool,
 }
 
-/// A piece and its distance from the start of the line, in mm.
+/// Pieces and their distance from the start of the line, in mm.
 type Line = Vec<(f64, Piece)>;
+
+/// How high above the baseline `line` goes, in mm, if text goes `text_height`.
+fn ascent(line: &Line, text_height: f64) -> f64 {
+    line.iter().fold(text_height, |highest, (_, piece)| match piece {
+        Piece::Text(..) => highest,
+        Piece::Picture { height, below, .. } => highest.max(height - below),
+    })
+}
 
 /// A paragraph: words wrapped into lines, which can go over several pages.
 struct Text {
     words: Vec<Word>,
     lines: Option<std::vec::IntoIter<Line>>,
     next: Option<Line>,
+    started: bool,
     size: u8,
     code_font: CodeFont,
     /// Space before and after, in mm.
     above: f64,
     below: f64,
+    drop: Drop,
 }
+
+/// How much lower the text in the first line of a paragraph is than usual, in mm,
+/// because of a picture next to it. A list mark goes down as much.
+type Drop = Rc<Cell<f64>>;
 
 impl Element for Text {
     fn render(
@@ -257,10 +261,14 @@ impl Element for Text {
 
         let mut used = 0.0;
         while let Some(line) = self.next.take() {
-            let y = used + self.above;
+            // Text starts below the top of a picture that is higher.
+            let y = used + self.above + ascent(&line, glyph_height) - glyph_height;
             if y + glyph_height > height {
                 self.next = Some(line);
                 break;
+            }
+            if !std::mem::replace(&mut self.started, true) {
+                self.drop.set(ascent(&line, glyph_height) - glyph_height);
             }
             self.above = 0.0;
             draw_line(fonts, &area, line, y, glyph_height, self.size)?;
@@ -313,10 +321,8 @@ fn draw_line(
                     area.draw_line(vec![Position::new(x, middle), Position::new(end, middle)], style);
                 }
             }
-            Piece::Picture(picture) => {
-                let bottom = baseline + GLYPH_BELOW_BASELINE * em;
-                let dpi = f64::from(picture.height()) * 25.4 / (GLYPH_HEIGHT * em);
-                area.add_image(&picture, Position::new(x, bottom), Scale::default(), 0.0.into(), Some(dpi));
+            Piece::Picture { raster, width, height, below } => {
+                raster.draw(area, x, baseline + below, width, height);
             }
         }
     }
@@ -324,15 +330,17 @@ fn draw_line(
 }
 
 /// Break `words` into lines at most `width` mm wide. A word that doesn't fit on a
-/// line of its own is broken wherever the line ends. There is always a line, so
-/// an empty paragraph takes up space.
-fn wrap(fonts: &Fonts<'_>, words: Vec<Word>, size: u8, width: f64) -> Vec<Line> {
+/// line of its own is broken wherever the line ends, and a picture is made smaller.
+/// There is always a line, so an empty paragraph takes up space.
+fn wrap(fonts: &Fonts<'_>, mut words: Vec<Word>, size: u8, width: f64) -> Vec<Line> {
+    for piece in words.iter_mut().flat_map(|word| &mut word.pieces) {
+        if let Piece::Picture { width: own, height, .. } = piece {
+            (*own, *height) = fit((*own, *height), (width, MAX_PICTURE_HEIGHT));
+        }
+    }
     let piece_width = |piece: &Piece| match piece {
         Piece::Text(text, look) => fonts.width(text, *look, size),
-        Piece::Picture(picture) => {
-            GLYPH_HEIGHT * f64::from(size) * MM_PER_POINT * f64::from(picture.width())
-                / f64::from(picture.height())
-        }
+        Piece::Picture { width, .. } => *width,
     };
 
     let mut lines: Vec<Line> = Vec::new();
@@ -392,8 +400,10 @@ fn wrap(fonts: &Fonts<'_>, words: Vec<Word>, size: u8, width: f64) -> Vec<Line> 
 
 /// Collects styled text into [`Word`]s.
 struct WordBuilder<'a> {
-    writer: &'a Writer,
+    writer: &'a Writer<'a>,
     words: Vec<Word>,
+    /// Font size.
+    size: u8,
     /// The last word has its trailing space: what follows starts a new one.
     ended: bool,
 }
@@ -419,6 +429,12 @@ impl WordBuilder<'_> {
         }
     }
 
+    /// Lines may break before and after a picture.
+    fn push_picture(&mut self, raster: Raster, width: f64, height: f64, below: f64) {
+        self.word().pieces.push(Piece::Picture { raster, width, height, below });
+        self.ended = true;
+    }
+
     fn push(&mut self, text: &str, look: Look) {
         for grapheme in text.graphemes(true) {
             match grapheme {
@@ -433,11 +449,12 @@ impl WordBuilder<'_> {
                     self.ended = true;
                 }
                 _ => {
-                    if let Some(picture) = self.writer.glyphs.get(grapheme) {
-                        // Lines may break around pictures: Chinese has no spaces.
-                        let picture = picture.clone();
-                        self.word().pieces.push(Piece::Picture(picture));
-                        self.ended = true;
+                    let glyph = self.writer.images.glyphs.get(grapheme);
+                    if let Some(raster) = glyph.and_then(|png| self.writer.raster(png)) {
+                        let em = f64::from(self.size) * MM_PER_POINT;
+                        let height = GLYPH_HEIGHT * em;
+                        let width = height * raster.width / raster.height;
+                        self.push_picture(raster, width, height, GLYPH_BELOW_BASELINE * em);
                         continue;
                     }
                     let shown: String = grapheme.chars().filter(|&c| !is_invisible(c)).collect();
@@ -452,9 +469,10 @@ impl WordBuilder<'_> {
 
 // --- Blocks ----------------------------------------------------------------
 
-struct Writer {
-    glyphs: Pictures,
-    diagrams: Pictures,
+struct Writer<'a> {
+    images: &'a Images,
+    /// The images that are shown so far.
+    rasters: RefCell<Rasters>,
     /// The fonts that the text so far needs.
     used: RefCell<HashSet<Face>>,
     code_font: CodeFont,
@@ -462,15 +480,20 @@ struct Writer {
     code_glyphs: FontCache,
 }
 
-impl Writer {
-    fn new(glyphs: Pictures, diagrams: Pictures) -> AppResult<Self> {
+impl<'a> Writer<'a> {
+    fn new(images: &'a Images) -> AppResult<Self> {
         Ok(Self {
-            glyphs,
-            diagrams,
+            images,
+            rasters: RefCell::default(),
             used: RefCell::default(),
             code_font: CodeFont::default(),
             code_glyphs: FontCache::new(code_font_family(false)?),
         })
+    }
+
+    /// None if the image can't be read: the text it stands for is shown instead.
+    fn raster(&self, data: &'a [u8]) -> Option<Raster> {
+        self.rasters.borrow_mut().add(data)
     }
 
     fn can_show_as_code(&self, text: &str) -> bool {
@@ -480,7 +503,7 @@ impl Writer {
 
     fn text(&self, spans: &[Span], size: u8, heading: bool, quote: bool) -> Text {
         let mut words =
-            WordBuilder { writer: self, words: Vec::new(), ended: false };
+            WordBuilder { writer: self, words: Vec::new(), size, ended: false };
         for (i, span) in spans.iter().enumerate() {
             let look = Look {
                 face: match (span.bold || heading, span.italic || quote) {
@@ -497,7 +520,17 @@ impl Writer {
                     (None, false) => None,
                 },
             };
-            words.push(&span.text, look);
+            let picture = span.picture.as_ref().and_then(|picture| {
+                let drawing = self.images.pictures.get(&picture.path)?;
+                Some((self.raster(&drawing.data)?, drawing.size_for(picture)))
+            });
+            match picture {
+                Some((raster, (width, height))) => {
+                    words.ended = true;
+                    words.push_picture(raster, width * MM_PER_PIXEL, height * MM_PER_PIXEL, 0.0);
+                }
+                None => words.push(&span.text, look),
+            }
 
             // The address of a link, once its whole text is written: this PDF
             // library can't make text clickable.
@@ -517,18 +550,22 @@ impl Writer {
             words: words.words,
             lines: None,
             next: None,
+            started: false,
             size,
             code_font: self.code_font.clone(),
             above: 0.0,
             below: 0.0,
+            drop: Drop::default(),
         }
     }
 
-    /// `inner` is for blocks within a list or quote, which are set closer.
-    fn layout(&self, blocks: &[Block], inner: bool, quote: bool) -> AppResult<LinearLayout> {
+    /// `inner` is for blocks within a list or quote, which are set closer. `drop` is
+    /// for the first line, if it is text.
+    fn layout(&self, blocks: &[Block], inner: bool, quote: bool, drop: &Drop) -> AppResult<LinearLayout> {
         let mut out = LinearLayout::vertical();
         let gap = if inner { 1.5 } else { 4.0 };
         for (i, block) in blocks.iter().enumerate() {
+            let drop = if i == 0 { drop.clone() } else { Drop::default() };
             match block {
                 Block::Heading(level, spans) => {
                     let size = match level {
@@ -546,10 +583,10 @@ impl Writer {
                         (false, _) => 7.0,
                     };
                     let below = if inner { gap } else { 5.0 };
-                    out.push(Text { above, below, ..self.text(spans, size, true, quote) });
+                    out.push(Text { above, below, drop, ..self.text(spans, size, true, quote) });
                 }
                 Block::Para(spans) => {
-                    out.push(Text { below: gap, ..self.text(spans, BODY_SIZE, false, quote) });
+                    out.push(Text { below: gap, drop, ..self.text(spans, BODY_SIZE, false, quote) });
                 }
                 Block::List { start, items } => {
                     let last = start.unwrap_or(1).saturating_add(items.len() as u64);
@@ -568,9 +605,11 @@ impl Writer {
                         let mark = Span { text: mark, ..Span::default() };
                         let empty = [Block::Para(Vec::new())];
                         let content = if item.blocks.is_empty() { &empty } else { &item.blocks[..] };
+                        let drop = Drop::default();
                         out.push(Indented {
-                            inner: self.layout(content, true, quote)?,
+                            inner: self.layout(content, true, quote, &drop)?,
                             left,
+                            drop,
                             bar: false,
                             mark: Some(self.text(&[mark], BODY_SIZE, false, false)),
                         });
@@ -581,16 +620,21 @@ impl Writer {
                 }
                 Block::Quote(blocks) => {
                     out.push(Indented {
-                        inner: self.layout(blocks, true, true)?,
+                        inner: self.layout(blocks, true, true, &Drop::default())?,
                         left: 5.0,
+                        drop: Drop::default(),
                         bar: true,
                         mark: None,
                     });
                     out.push(Space(gap));
                 }
                 Block::Code { text, mermaid } => {
-                    if let Some(picture) = self.diagrams.get(text.trim()).filter(|_| *mermaid) {
-                        out.push(Picture { picture: picture.clone(), done: false });
+                    let diagram = self.images.diagrams.get(text.trim()).filter(|_| *mermaid);
+                    let raster = diagram.and_then(|diagram| self.raster(&diagram.data));
+                    if let (Some(diagram), Some(raster)) = (diagram, raster) {
+                        let width = diagram.width * MM_PER_PIXEL;
+                        let height = diagram.height * MM_PER_PIXEL;
+                        out.push(Diagram { raster, width, height, done: false });
                         out.push(Space(gap));
                         continue;
                     }
@@ -599,7 +643,7 @@ impl Writer {
                         let span = Span { text: line.to_string(), code: true, ..Span::default() };
                         lines.push(self.text(&[span], CODE_SIZE, false, false));
                     }
-                    out.push(Indented { inner: lines, left: 4.0, bar: false, mark: None });
+                    out.push(Indented { inner: lines, left: 4.0, drop: Drop::default(), bar: false, mark: None });
                     out.push(Space(gap));
                 }
                 Block::Rule => {
@@ -679,6 +723,8 @@ impl Element for Rule {
 struct Indented {
     inner: LinearLayout,
     left: f64,
+    /// How far down the mark goes.
+    drop: Drop,
     bar: bool,
     mark: Option<Text>,
 }
@@ -699,7 +745,9 @@ impl Element for Indented {
             // Only once there is something next to it: at the end of a page, the
             // first line may have moved to the next one.
             if let Some(mut mark) = self.mark.take() {
-                if mark.render(context, area.clone(), style)?.has_more {
+                let mut beside = area.clone();
+                beside.add_margins(Margins::trbl(self.drop.get(), 0, 0, 0));
+                if mark.render(context, beside, style)?.has_more {
                     self.mark = Some(mark);
                 }
             }
@@ -714,12 +762,15 @@ impl Element for Indented {
 
 /// A diagram. Moves to the next page when it doesn't fit in what is left of this
 /// one, instead of being cut off.
-struct Picture {
-    picture: Rc<DynamicImage>,
+struct Diagram {
+    raster: Raster,
+    /// Its size where there is room for it, in mm.
+    width: f64,
+    height: f64,
     done: bool,
 }
 
-impl Element for Picture {
+impl Element for Diagram {
     fn render(
         &mut self,
         _context: &Context,
@@ -729,22 +780,12 @@ impl Element for Picture {
         if self.done {
             return Ok(RenderResult { size: Size::new(0, 0), has_more: false });
         }
-        // The webview draws at twice the size, at 96 dpi. Never taller than what
-        // fits on an empty page.
-        let (px_width, px_height) = (f64::from(self.picture.width()), f64::from(self.picture.height()));
         let room = f64::from(area.size().width);
-        let mut width = (px_width / 2.0 / 96.0 * 25.4).min(room).max(1.0);
-        let mut height = width * px_height / px_width;
-        if height > 250.0 {
-            height = 250.0;
-            width = height * px_width / px_height;
-        }
+        let (width, height) = fit((self.width, self.height), (room, MAX_PICTURE_HEIGHT));
         if f64::from(area.size().height) + 0.5 < height {
             return Ok(RenderResult { size: Size::new(0, area.size().height), has_more: true });
         }
-        let position = Position::new((room - width) / 2.0, height);
-        let dpi = px_width * 25.4 / width;
-        area.add_image(&self.picture, position, Scale::default(), 0.0.into(), Some(dpi));
+        self.raster.draw(&area, (room - width) / 2.0, height, width, height);
         self.done = true;
         Ok(RenderResult { size: Size::new(width, height), has_more: false })
     }
@@ -753,12 +794,36 @@ impl Element for Picture {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::export::blocks::Picture;
+    use crate::export::Drawing;
+
+    fn encoded(width: u32, height: u32, format: image::ImageOutputFormat) -> Vec<u8> {
+        let mut data = Vec::new();
+        let image = image::DynamicImage::new_rgb8(width, height);
+        image.write_to(&mut std::io::Cursor::new(&mut data), format).unwrap();
+        data
+    }
+
+    /// An emoji, a photo of 400 × 300 pixels on the screen, and an icon of 16.
+    fn images() -> Images {
+        use image::ImageOutputFormat::{Jpeg, Png};
+        let mut images = Images::default();
+        images.glyphs.insert("🎉".into(), encoded(10, 10, Png));
+        let drawing = |data, width, height| Drawing { data, width, height };
+        images.pictures.insert("photo.jpg".into(), drawing(encoded(80, 60, Jpeg(80)), 400.0, 300.0));
+        images.pictures.insert("icon.png".into(), drawing(encoded(32, 32, Png), 16.0, 16.0));
+        images
+    }
+
+    fn picture(path: &str, alt: &str) -> Span {
+        let picture = Picture { path: path.into(), width: None, height: None };
+        Span { picture: Some(picture), ..span(alt) }
+    }
 
     /// Lines of text as laid out `width` mm wide; pictures show as "@".
     fn lines(spans: &[Span], width: f64) -> Vec<String> {
-        let glyph = DynamicImage::new_rgb8(10, 10);
-        let glyphs = [("🎉".to_string(), Rc::new(glyph))].into();
-        let writer = Writer::new(glyphs, Pictures::new()).unwrap();
+        let images = images();
+        let writer = Writer::new(&images).unwrap();
         let words = writer.text(spans, BODY_SIZE, false, false).words;
         let mut cache = FontCache::new(font_family(|_| false).unwrap());
         let code = cache.add_font_family(code_font_family(false).unwrap());
@@ -776,7 +841,7 @@ mod tests {
                 line.iter()
                     .map(|(_, piece)| match piece {
                         Piece::Text(text, _) => text.as_str(),
-                        Piece::Picture(_) => "@",
+                        Piece::Picture { .. } => "@",
                     })
                     .collect()
             })
@@ -813,6 +878,97 @@ mod tests {
     }
 
     #[test]
+    fn pictures_are_part_of_the_text() {
+        let icon = || picture("icon.png", "icon");
+        assert_eq!(lines(&[span("a "), icon(), span(" b")], 100.0), ["a @ b"]);
+        // 400 pixels are 106 mm.
+        let photo = || picture("photo.jpg", "photo");
+        assert_eq!(lines(&[span("a "), photo(), span(" "), photo(), span("b")], 170.0), ["a @ ", "@b"]);
+        assert_eq!(lines(&[span("a"), photo(), span("b")], 50.0), ["a", "@", "b"]);
+        // One that couldn't be drawn.
+        assert_eq!(lines(&[span("a "), picture("x.png", "opis slike")], 100.0), ["a opis slike"]);
+
+        let images = images();
+        let writer = Writer::new(&images).unwrap();
+        let cache = FontCache::new(font_family(|_| false).unwrap());
+        let fonts = Fonts { cache: &cache, code: None };
+        let sizes = |span: Span, width: f64| -> Vec<(f64, f64, f64)> {
+            let words = writer.text(&[span], BODY_SIZE, false, false).words;
+            let lines = wrap(&fonts, words, BODY_SIZE, width);
+            let size = |(_, piece): &(f64, Piece)| match piece {
+                Piece::Picture { width, height, .. } => Some((width.round(), height.round())),
+                Piece::Text(..) => None,
+            };
+            let sizes = |line: &Line| {
+                line.iter().filter_map(size).map(|(w, h)| (w, h, ascent(line, 5.0).round())).collect::<Vec<_>>()
+            };
+            lines.iter().flat_map(sizes).collect()
+        };
+        assert_eq!(sizes(photo(), 170.0), [(106.0, 79.0, 79.0)]);
+        assert_eq!(sizes(photo(), 40.0), [(40.0, 30.0, 30.0)]);
+        assert_eq!(sizes(icon(), 170.0), [(4.0, 4.0, 5.0)]);
+        let tall = Picture { path: "photo.jpg".into(), width: Some(100), height: Some(5000) };
+        assert_eq!(sizes(Span { picture: Some(tall), ..span("") }, 170.0), [(5.0, 240.0, 240.0)]);
+    }
+
+    #[test]
+    fn a_list_mark_is_next_to_the_text_of_its_line() {
+        let images = images();
+        let writer = Writer::new(&images).unwrap();
+        let cache = FontCache::new(font_family(|_| false).unwrap());
+        let text_height = f64::from(cache.default_font_family().regular.glyph_height(BODY_SIZE));
+        let drop_for = |spans: Vec<Span>| {
+            let drop = Drop::default();
+            let mut doc = genpdf::Document::new(font_family(|_| false).unwrap());
+            doc.push(writer.layout(&[Block::Para(spans)], true, false, &drop).unwrap());
+            doc.render(&mut Vec::new()).unwrap();
+            drop.get()
+        };
+        assert_eq!(drop_for(vec![span("a")]), 0.0);
+        assert_eq!(drop_for(vec![span("a "), picture("icon.png", "")]), 0.0);
+        let photo = 300.0 * MM_PER_PIXEL;
+        let drop = drop_for(vec![span("a "), picture("photo.jpg", "")]);
+        assert!((drop - (photo - text_height)).abs() < 0.001, "{drop}");
+        // Only the first line counts.
+        assert_eq!(drop_for(vec![span("a\n"), picture("photo.jpg", "")]), 0.0);
+    }
+
+    #[test]
+    fn each_image_is_in_the_file_once() {
+        use lopdf::Object;
+        let images = images();
+        let (photo, icon) = (|| picture("photo.jpg", ""), || picture("icon.png", ""));
+        // Enough for several pages, and in all kinds of places.
+        let mut blocks: Vec<Block> = (0..6).map(|_| Block::Para(vec![photo(), icon(), span("🎉🎉")])).collect();
+        blocks.push(Block::Heading(1, vec![photo()]));
+        blocks.push(Block::Table { header: vec![vec![icon()]], rows: vec![vec![vec![photo()]]; 5] });
+        blocks.push(Block::Quote(vec![Block::Para(vec![photo()])]));
+        let pdf = render(&blocks, &images).unwrap();
+
+        let doc = lopdf::Document::load_mem(&pdf).unwrap();
+        assert!(doc.get_pages().len() > 3);
+        let mut found: Vec<(i64, i64, Vec<u8>)> = doc
+            .objects
+            .values()
+            .filter_map(|object| object.as_stream().ok())
+            .filter(|stream| stream.dict.get(b"Subtype").and_then(Object::as_name_str).is_ok_and(|name| name == "Image"))
+            .map(|stream| {
+                let size = |key: &[u8]| stream.dict.get(key).unwrap().as_i64().unwrap();
+                (size(b"Width"), size(b"Height"), stream.content.clone())
+            })
+            .collect();
+        found.sort();
+        assert_eq!(found.iter().map(|&(w, h, _)| (w, h)).collect::<Vec<_>>(), [(10, 10), (32, 32), (80, 60)]);
+        assert_eq!(found[2].2, images.pictures["photo.jpg"].data); // the JPEG as it was
+
+        // Everything a page refers to is there.
+        let mut doc = doc;
+        for id in doc.traverse_objects(|_| {}) {
+            assert!(doc.objects.contains_key(&id), "{id:?}");
+        }
+    }
+
+    #[test]
     fn a_list_mark_moves_to_the_next_page_with_its_text() {
         /// Offers its item 3 mm, as at the end of a page, and then a whole page.
         struct PageEnd(Indented);
@@ -832,19 +988,20 @@ mod tests {
                 Ok(result)
             }
         }
-        let writer = Writer::new(Pictures::new(), Pictures::new()).unwrap();
+        let images = Images::default();
+        let writer = Writer::new(&images).unwrap();
         let mut inner = LinearLayout::vertical();
         inner.push(Text { below: 1.5, ..writer.text(&[span("item")], BODY_SIZE, false, false) });
         let mark = Some(writer.text(&[span("•")], BODY_SIZE, false, false));
         let mut doc = genpdf::Document::new(font_family(|_| true).unwrap());
-        doc.push(PageEnd(Indented { inner, left: 6.0, bar: false, mark }));
+        doc.push(PageEnd(Indented { inner, left: 6.0, drop: Drop::default(), bar: false, mark }));
         doc.render(&mut Vec::new()).unwrap();
     }
 
     #[test]
     fn only_the_fonts_in_use_are_in_the_file() {
         let fonts_in = |md: &str| {
-            let blocks = crate::export::blocks::to_blocks(md);
+            let blocks = crate::export::blocks::to_blocks(md, &|_| None);
             let pdf = render(&blocks, &Images::default()).unwrap();
             // Fonts are named in the file even when they aren't in it.
             pdf.windows(9).filter(|w| w == b"FontFile2").count()
@@ -857,7 +1014,8 @@ mod tests {
 
     #[test]
     fn code_lines_up_in_columns() {
-        let writer = Writer::new(Pictures::new(), Pictures::new()).unwrap();
+        let images = Images::default();
+        let writer = Writer::new(&images).unwrap();
         let code = |text: &str| Span { code: true, ..span(text) };
         let mut cache = FontCache::new(font_family(|_| false).unwrap());
         let family = cache.add_font_family(code_font_family(false).unwrap());
@@ -867,7 +1025,7 @@ mod tests {
             let pieces = words.iter().flat_map(|word| &word.pieces);
             pieces.map(|piece| match piece {
                 Piece::Text(text, look) => fonts.width(text, *look, CODE_SIZE),
-                Piece::Picture(_) => 0.0,
+                Piece::Picture { .. } => 0.0,
             }).sum::<f64>()
         };
         assert!((width("iiii  |") - width("WWčž  |")).abs() < 0.001);
@@ -879,7 +1037,7 @@ mod tests {
             .flat_map(|word| &word.pieces)
             .filter_map(|piece| match piece {
                 Piece::Text(_, look) => Some(look.face),
-                Piece::Picture(_) => None,
+                Piece::Picture { .. } => None,
             })
             .collect();
         assert_eq!(faces, [Face::Code, Face::Regular]);

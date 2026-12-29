@@ -219,6 +219,9 @@ pub fn vault_image(state: &AppState, uri: &Uri) -> Response<Vec<u8>> {
             headers.insert(header::CONTENT_TYPE, header::HeaderValue::from_static(media_type));
             // The file may change at any time.
             headers.insert(header::CACHE_CONTROL, header::HeaderValue::from_static("no-cache"));
+            // Without this, what the export draws of it on a canvas can't be read back.
+            // Only the app's own page can ask here.
+            headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, header::HeaderValue::from_static("*"));
             *response.body_mut() = bytes;
         }
         Err(_) => *response.status_mut() = StatusCode::NOT_FOUND,
@@ -320,8 +323,8 @@ pub async fn app_info(app: AppHandle) -> AppResult<AppInfo> {
 /// Export notes to `format` ("docx" | "pdf"), converted in-process (no external
 /// tools). Opens a native Save dialog (single/combined) or a folder picker
 /// (one-per-note), and asks before replacing files in that folder. Returns the
-/// number of files written, or `None` if cancelled. `diagrams` and `glyphs` are the
-/// PNGs (base64) of what [`export_images_needed`] asked for.
+/// number of files written, or `None` if cancelled. `diagrams`, `pictures` and
+/// `glyphs` are the drawings of what [`export_images_needed`] asked for.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn export_documents(
@@ -332,12 +335,17 @@ pub async fn export_documents(
     combine: bool,
     strip_frontmatter: bool,
     format: String,
-    diagrams: HashMap<String, String>,
+    diagrams: HashMap<String, Base64Drawing>,
+    pictures: HashMap<String, Base64Drawing>,
     glyphs: HashMap<String, String>,
 ) -> AppResult<Option<u32>> {
     let docs = state
         .with_root(|root| export::gather(root, &scope, &path, combine, strip_frontmatter))?;
-    let images = export::Images { diagrams: decode_pngs(diagrams), glyphs: decode_pngs(glyphs) };
+    let images = export::Images {
+        diagrams: decode_all(diagrams, Base64Drawing::decode),
+        pictures: decode_all(pictures, Base64Drawing::decode),
+        glyphs: decode_all(glyphs, |png| decode_base64(&png)),
+    };
     let ext = if format == "pdf" { "pdf" } else { "docx" };
     let filter = if ext == "pdf" { "PDF" } else { "Word document" };
 
@@ -435,8 +443,8 @@ pub async fn git_discard(state: State<'_, AppState>) -> AppResult<git::GitStatus
     })
 }
 
-/// What a PDF of the export set needs drawn as pictures (Mermaid diagrams, emoji).
-/// The frontend draws them in the webview and passes them to `export_documents`.
+/// What the export set needs drawn (Mermaid diagrams, images, emoji). The frontend
+/// draws it in the webview and passes it to `export_documents`.
 #[tauri::command]
 pub async fn export_images_needed(
     state: State<'_, AppState>,
@@ -444,21 +452,38 @@ pub async fn export_images_needed(
     path: String,
     combine: bool,
     strip_frontmatter: bool,
+    format: String,
 ) -> AppResult<export::ImagesNeeded> {
     let docs = state
         .with_root(|root| export::gather(root, &scope, &path, combine, strip_frontmatter))?;
-    export::images_needed(&docs)
+    export::images_needed(&docs, &format)
 }
 
-/// Decode the values of `pngs` from base64, leaving out any that aren't.
-fn decode_pngs(pngs: HashMap<String, String>) -> HashMap<String, Vec<u8>> {
+/// A drawing as the frontend sends it; see [`export::Drawing`].
+#[derive(serde::Deserialize)]
+pub struct Base64Drawing {
+    data: String,
+    width: f64,
+    height: f64,
+}
+
+impl Base64Drawing {
+    fn decode(self) -> Option<export::Drawing> {
+        let Self { width, height, .. } = self;
+        let has_size = width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0;
+        let data = decode_base64(&self.data).filter(|_| has_size)?;
+        Some(export::Drawing { data, width, height })
+    }
+}
+
+fn decode_base64(text: &str) -> Option<Vec<u8>> {
     use base64::Engine as _;
-    pngs.into_iter()
-        .filter_map(|(key, png)| {
-            let bytes = base64::engine::general_purpose::STANDARD.decode(png).ok()?;
-            Some((key, bytes))
-        })
-        .collect()
+    base64::engine::general_purpose::STANDARD.decode(text).ok()
+}
+
+/// Decode each value, without those that can't be: the export has text instead.
+fn decode_all<T, U>(values: HashMap<String, T>, decode: impl Fn(T) -> Option<U>) -> HashMap<String, U> {
+    values.into_iter().filter_map(|(key, value)| Some((key, decode(value)?))).collect()
 }
 
 /// Compile every note under `dir` (recursive) into a single Markdown file at

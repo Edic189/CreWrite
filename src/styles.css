@@ -1558,12 +1558,4 @@ select.setting-control {
   color: var(--text-dim);
 }
 
-/* Export popup info note (e.g. the Mermaid/PDF caveat). */
-.export-info {
-  font-size: 11px;
-  line-height: 1.45;
-  color: var(--text-dim);
-  padding: 8px 2px 2px;
-}
-
 /* Export popup hint line. */

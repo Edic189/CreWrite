@@ -141,12 +141,25 @@ export const DEFAULT_SETTINGS: Settings = {
  * characters its fonts lack. */
 export interface ExportImagesNeeded {
   diagrams: string[];
+  /** Paths of images in the vault. */
+  pictures: string[];
   glyphs: string[];
 }
 
-/** PNGs (base64) of what `ExportImagesNeeded` lists, by the same strings. */
+/** An image drawn for export. */
+export interface Drawing {
+  /** PNG or JPEG in base64, without a data-URL prefix. */
+  data: string;
+  /** Size on the screen, in CSS pixels. */
+  width: number;
+  height: number;
+}
+
+/** What `ExportImagesNeeded` lists, drawn, by the same strings. */
 export interface ExportImages {
-  diagrams: Record<string, string>;
+  diagrams: Record<string, Drawing>;
+  pictures: Record<string, Drawing>;
+  /** PNGs in base64. */
   glyphs: Record<string, string>;
 }
 

@@ -194,7 +194,7 @@ pub fn toggle_task(content: &str, index: usize) -> Option<String> {
 }
 
 /// Replace each `[[wikilink]]` in `body` with the text it is shown as, for
-/// output that has nowhere to link to.
+/// output that has nowhere to link to, and `![[picture.png]]` with an `<img>`.
 pub fn label_wikilinks(body: &str) -> String {
     scan_text(body, |chunk| {
         let mut out = String::with_capacity(chunk.len());
@@ -203,9 +203,9 @@ pub fn label_wikilinks(body: &str) -> String {
             let whole = caps.get(0).expect("group 0");
             out.push_str(&chunk[last..whole.start()]);
             last = whole.end();
-            if let Some((target, _)) = image_embed(chunk, &caps) {
+            if let Some((target, label)) = image_embed(chunk, &caps) {
                 out.pop(); // the "!"
-                out.push_str(&escape_text(&target));
+                out.push_str(&image_html(&target, &label));
             } else {
                 out.push_str(&escape_text(&clean_wikilink(&caps[1]).1));
             }
@@ -789,7 +789,10 @@ mod tests {
     fn labels_wikilinks_for_export() {
         assert_eq!(label_wikilinks("See [[a/Note|the note]], [[Other]]."), "See the note, Other.");
         assert_eq!(label_wikilinks("`[[code]]`"), "`[[code]]`");
-        assert_eq!(label_wikilinks("![[x/a.png|300]] ![[Note]]"), "x/a.png !Note");
+        assert_eq!(
+            label_wikilinks("![[x/a.png|300]] ![[Note]]"),
+            "<span><img src=\"x/a.png\" width=\"300\"></span> !Note"
+        );
     }
 
     #[test]
