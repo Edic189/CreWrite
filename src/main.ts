@@ -31,6 +31,7 @@ import { iconSvg } from "./ui/icons";
 import { glyphToPngBase64 } from "./ui/glyphImage";
 import { drawMermaid } from "./ui/mermaidImage";
 import { confirmDialog, promptText } from "./ui/modal";
+import { imageName, readBase64 } from "./ui/pasteImages";
 import { Preview } from "./ui/preview";
 import { GitPanel } from "./ui/git";
 import { SettingsPanel } from "./ui/settings";
@@ -186,6 +187,7 @@ const editor = new Editor(el.editorMount, {
   },
   getLinkTargets: noteNames,
   getTags: () => cachedTags,
+  onImages: (images) => void insertImages(images),
 });
 
 // Owns saving the open note: autosave, leaving a note, and outside changes.
@@ -462,6 +464,31 @@ function mixHex(
 const exportPanel = new ExportPanel(document.body, {
   onExport: (opts) => void runExport(opts),
 });
+
+/** Save pasted or dropped images to the vault, and show them at the cursor. */
+async function insertImages(images: File[]): Promise<void> {
+  const note = getState().activePath;
+  if (note === null) return;
+  setSaveStatus(images.length === 1 ? "Saving image…" : `Saving ${images.length} images…`);
+  const embeds: string[] = [];
+  let error: unknown = null;
+  for (const image of images) {
+    try {
+      const name = await api.saveImage(imageName(image, new Date()), image.type, await readBase64(image));
+      embeds.push(`![[${name}]]`);
+    } catch (err) {
+      error = err;
+    }
+  }
+  if (embeds.length > 0 && getState().activePath === note) {
+    editor.insert(embeds.join("\n"));
+    await session.save();
+  } else if (embeds.length > 0) {
+    // Another note was opened meanwhile, and the image isn't for that one.
+    setSaveStatus(`Not shown in a note, but saved: ${embeds.join(" ")}`);
+  }
+  if (error !== null) reportError("save image", error);
+}
 
 /** Draw what the export can't: diagrams, images, and characters that the PDF fonts
  * lack. Where one fails, the file gets the diagram's source, the image's description
@@ -1611,6 +1638,13 @@ document.addEventListener("visibilitychange", () => {
   if (document.hidden) void session.save();
 });
 window.addEventListener("beforeunload", () => void session.save());
+
+// A file dropped where nothing takes it would open in place of the app.
+for (const type of ["dragover", "drop"] as const) {
+  window.addEventListener(type, (e) => {
+    if (e.dataTransfer?.types.includes("Files")) e.preventDefault();
+  });
+}
 
 // The reliable quit path (⌘Q, the Dock, logging out, the close button): Rust
 // defers the close and emits this; we save, then close for real via destroy().

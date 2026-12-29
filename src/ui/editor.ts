@@ -27,6 +27,7 @@ import { highlightSelectionMatches, searchKeymap } from "@codemirror/search";
 import { Compartment, EditorSelection, EditorState } from "@codemirror/state";
 import {
   drawSelection,
+  dropCursor,
   EditorView,
   highlightActiveLine,
   keymap,
@@ -37,6 +38,7 @@ import {
 import { tags as t } from "@lezer/highlight";
 
 import { openDoc, replaceDoc, resettableHistory, usesCrlf } from "./docSwap";
+import { imagesIn } from "./pasteImages";
 import { toggleWrap } from "./toggleWrap";
 
 export interface EditorCallbacks {
@@ -50,6 +52,8 @@ export interface EditorCallbacks {
   getLinkTargets: () => string[];
   /** Tags to suggest after `#`. */
   getTags: () => string[];
+  /** Images were pasted, or dropped where the cursor now is. */
+  onImages: (images: File[]) => void;
 }
 
 // Theme matching the app's dark palette (CSS variables resolve at render time).
@@ -244,6 +248,14 @@ export class Editor {
       extensions: [
         resettableHistory(),
         drawSelection(),
+        dropCursor(),
+        EditorView.domEventHandlers({
+          paste: (event) => this.takeImages(event.clipboardData),
+          drop: (event, view) => {
+            const at = view.posAtCoords({ x: event.clientX, y: event.clientY }, false);
+            return this.takeImages(event.dataTransfer, at);
+          },
+        }),
         this.activeLine.of(highlightActiveLine()),
         bracketMatching(),
         highlightSelectionMatches(),
@@ -370,8 +382,28 @@ export class Editor {
     this.view.focus();
   }
 
+  /** Put `text` in place of the selection, as if it was pasted. */
+  insert(text: string): void {
+    this.view.dispatch(this.view.state.replaceSelection(text), {
+      userEvent: "input.paste",
+      scrollIntoView: true,
+    });
+  }
+
   focus(): void {
     this.view.focus();
+  }
+
+  /** Hand over the images in `data`, if it has any. `at` is where to put them. */
+  private takeImages(data: DataTransfer | null, at?: number): boolean {
+    const images = data && this.view.state.facet(EditorView.editable) ? imagesIn(data) : [];
+    if (images.length === 0) return false;
+    if (at !== undefined) {
+      this.view.dispatch({ selection: { anchor: at } });
+      this.view.focus();
+    }
+    this.cb.onImages(images);
+    return true;
   }
 
   private scheduleChange(): void {

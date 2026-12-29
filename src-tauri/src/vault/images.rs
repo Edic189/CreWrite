@@ -1,14 +1,21 @@
-//! Finding the image files that notes show.
+//! The image files that notes show: finding them, and adding new ones.
 //!
 //! Notes refer to an image by its path from the note's folder or from the vault,
 //! or (as Obsidian writes it) by its name alone, wherever in the vault it is.
 
+use std::io::Write;
 use std::path::Path;
 
 use percent_encoding::percent_decode_str;
 
-use super::{resolve_in_vault, tree};
+use super::{compose, resolve_in_vault, tree};
+use crate::error::{AppError, AppResult};
 use crate::index::Resolver;
+
+/// Where images added to notes are saved.
+const FOLDER: &str = "attachments";
+/// File systems allow names of 255 bytes, which is 63 characters at worst.
+const MAX_NAME: usize = 60;
 
 /// The images a webview can show, with their media types.
 const TYPES: [(&str, &str); 9] = [
@@ -67,6 +74,67 @@ pub fn find_known(root: &Path, known: &Resolver, note: &str, src: &str) -> Optio
     None
 }
 
+/// Save a new image of the given media type to the vault, as `name` or similar.
+/// Returns its file name, which no other image in the vault has: notes can show it
+/// by the name alone. An image that is already there isn't saved again.
+pub fn save(root: &Path, name: &str, kind: &str, data: &[u8]) -> AppResult<String> {
+    let of_type = TYPES.iter().find(|(_, known)| *known == kind).map(|(extension, _)| *extension);
+    let (stem, extension) = match name.rsplit_once('.') {
+        Some((stem, extension)) if media_type(Path::new(name)).is_some() => (stem, extension),
+        _ => match of_type {
+            Some(extension) => (name, extension),
+            None => return Err(AppError::InvalidPath(format!("'{name}' is not an image that notes can show"))),
+        },
+    };
+    let stem = file_stem(stem);
+
+    let folder = resolve_in_vault(root, FOLDER)?;
+    std::fs::create_dir_all(&folder).map_err(|e| AppError::io(&folder, e))?;
+    let known = read_all(root).unwrap_or_default();
+    let mut n = 0;
+    loop {
+        let name = match n {
+            0 => format!("{stem}.{extension}"),
+            n => format!("{stem} {n}.{extension}"),
+        };
+        n += 1;
+        if let Some(path) = known.resolve(&name) {
+            if std::fs::read(root.join(path)).is_ok_and(|there| there == data) {
+                return Ok(path.rsplit('/').next().unwrap_or(path).to_string());
+            }
+            continue;
+        }
+        let path = folder.join(&name);
+        match std::fs::File::create_new(&path) {
+            Ok(mut file) => {
+                return match file.write_all(data) {
+                    Ok(()) => Ok(name),
+                    Err(e) => {
+                        let _ = std::fs::remove_file(&path); // half an image
+                        Err(AppError::io(&path, e))
+                    }
+                };
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(AppError::io(&path, e)),
+        }
+    }
+}
+
+/// `name` without what a file name or a link can't have.
+fn file_stem(name: &str) -> String {
+    let name: String = compose(name)
+        .chars()
+        .map(|c| if c.is_control() || r#"/\:*?"<>|#^[]"#.contains(c) { '-' } else { c })
+        .take(MAX_NAME)
+        .collect();
+    // A file with a dot in front is hidden.
+    match name.trim_matches(|c: char| c == '.' || c.is_whitespace()) {
+        "" => "image".to_string(),
+        name => name.to_string(),
+    }
+}
+
 /// Whether `src` starts like `https:` or `//`. A single letter is a Windows drive.
 fn is_web_address(src: &str) -> bool {
     let is_scheme = |scheme: &str| {
@@ -99,6 +167,44 @@ fn join(folder: &str, path: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saves_images_under_names_that_lead_to_them() {
+        let root = std::env::temp_dir().join(format!("crewrite-save-image-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("a/b")).unwrap();
+        std::fs::write(root.join("a/b/mačka.jpg"), "old").unwrap();
+        std::fs::write(root.join("attachments.md"), "").unwrap();
+        let save = |name: &str, data: &str| save(&root, name, "image/png", data.as_bytes()).unwrap();
+
+        for (name, saved) in [
+            ("shot", "shot.png"),
+            ("shot.JPG", "shot.JPG"),
+            ("mac\u{30c}ka.jpg", "mačka 1.jpg"), // the name is in use, in another folder
+            ("MAČKA.jpg", "MAČKA 2.jpg"),
+            ("../C#: [a]|^.png", "-C-- -a---.png"),
+            (".skriveno.png", "skriveno.png"),
+            ("v1.2", "v1.2.png"),
+            ("...", "image.png"),
+            ("", "image 1.png"),
+            ("100%.png", "100%.png"),
+        ] {
+            assert_eq!(save(name, name), saved);
+            assert_eq!(std::fs::read_to_string(root.join("attachments").join(saved)).unwrap(), name);
+            let path = find(&root, &Resolver::default(), "a/b/note.md", &saved.replace('%', "%25"));
+            assert_eq!(path, Some(format!("attachments/{saved}")));
+        }
+        // The same image again.
+        assert_eq!(save("shot.png", "shot"), "shot.png");
+        assert_eq!(save("mačka.jpg", "old"), "mačka.jpg");
+        assert_eq!(std::fs::read_dir(root.join("attachments")).unwrap().count(), 10);
+
+        let long = save(&"š".repeat(300), "x");
+        assert!(root.join("attachments").join(&long).is_file() && long.len() < 255);
+        assert!(super::save(&root, "a.pdf", "application/pdf", b"x").is_err());
+        assert_eq!(super::save(&root, "a", "image/jpeg", b"x").unwrap(), "a.jpg");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn finds_images_the_ways_notes_name_them() {

@@ -166,6 +166,12 @@ export function renameEntry(
   return invoke<Renamed>("rename_entry", { from, to, open });
 }
 
+/** Save an image (`data` in base64) to the vault. Returns the name to show it by in a
+ * note, which can differ from `name`. */
+export function saveImage(name: string, mediaType: string, data: string): Promise<string> {
+  return invoke<string>("save_image", { name, mediaType, data });
+}
+
 /** Notes with `query` in their text, best first. */
 export function searchNotes(query: string): Promise<TextHit[]> {
   return invoke<TextHit[]>("search_notes", { query });

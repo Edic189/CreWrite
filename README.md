@@ -100,7 +100,8 @@ takes the opposite stance:
   change is written back to the source `.md`.
 - **YAML frontmatter** is parsed and shown as a tidy "properties" panel.
 - **Images** from the vault: `![](path.png)` and `![[name.png]]`, also with a size
-  (`![[name.png|300]]`).
+  (`![[name.png|300]]`). Paste or drop an image into a note and it is saved to the
+  vault's `attachments` folder.
 - **Mermaid diagrams** — ` ```mermaid ` fenced blocks render to SVG (lazily loaded).
 - **External links** open in your system browser (never inside the app webview).
 
@@ -233,6 +234,7 @@ CreWrite/
 │   ├── styles.css           # Themes + layout
 │   └── ui/
 │       ├── editor.ts        # CodeMirror 6 editor
+│       ├── pasteImages.ts   # Images pasted or dropped into a note
 │       ├── preview.ts       # Sanitized HTML preview + Mermaid + tasks
 │       ├── tree.ts          # File tree (icons, selection, drag & drop)
 │       ├── toggleWrap.ts    # ⌘B / ⌘I

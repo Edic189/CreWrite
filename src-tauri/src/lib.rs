@@ -61,6 +61,7 @@ pub fn run() {
             commands::toggle_task,
             commands::refresh_index,
             commands::search_notes,
+            commands::save_image,
             commands::get_graph,
             commands::get_backlinks,
             commands::get_tags,

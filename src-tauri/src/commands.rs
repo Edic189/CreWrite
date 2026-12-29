@@ -243,6 +243,21 @@ pub async fn refresh_index(state: State<'_, AppState>) -> AppResult<()> {
     state.refresh_index()
 }
 
+/// Save an image (base64) that was pasted or dropped into a note. Returns the name
+/// to show it by.
+#[tauri::command]
+pub async fn save_image(
+    state: State<'_, AppState>,
+    name: String,
+    media_type: String,
+    data: String,
+) -> AppResult<String> {
+    let data = decode_base64(&data)
+        .filter(|data| !data.is_empty())
+        .ok_or_else(|| AppError::InvalidPath(format!("'{name}' could not be read")))?;
+    state.with_root(|root| images::save(root, &name, &media_type, &data))
+}
+
 /// Notes with `query` in their text, best first.
 #[tauri::command]
 pub async fn search_notes(state: State<'_, AppState>, query: String) -> AppResult<Vec<TextHit>> {

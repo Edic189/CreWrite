@@ -76,7 +76,12 @@ pub fn to_relative(root: &Path, path: &Path) -> Option<String> {
 /// written one way. macOS can store "č" as "c" plus an accent, which no typed
 /// link or search would match.
 pub fn name_key(name: &str) -> String {
-    icu_normalizer::ComposingNormalizerBorrowed::new_nfc().normalize(name).to_lowercase()
+    compose(name).to_lowercase()
+}
+
+/// `text` with each accented letter as one character, the way it is typed.
+pub fn compose(text: &str) -> String {
+    icu_normalizer::ComposingNormalizerBorrowed::new_nfc().normalize(text).into_owned()
 }
 
 /// Whether a path points at a Markdown file (by extension, case-insensitive).
