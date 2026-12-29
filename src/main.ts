@@ -3,6 +3,7 @@
 // Vanilla TS — DOM is constructed imperatively, state lives in store.
 
 import "./styles.css";
+import "./ui/fontFiles";
 
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -48,6 +49,7 @@ import { KINDS } from "./ui/diagramKinds";
 import type { DiagramPlace } from "./ui/diagramPlace";
 import { GraphView } from "./ui/graph";
 import { newNames, renamedHeadings, type Renaming } from "./ui/headingNames";
+import { fontVariables } from "./ui/fonts";
 import { iconSvg } from "./ui/icons";
 import { glyphToPngBase64 } from "./ui/glyphImage";
 import { Mentions } from "./ui/mentions";
@@ -64,7 +66,6 @@ import { askCommit } from "./ui/commitDialog";
 import { changedLines, GitLine } from "./ui/git";
 import { HistoryView } from "./ui/history";
 import { SettingsPanel } from "./ui/settings";
-import { TYPEFACES } from "./ui/settingsList";
 import { expandTo, makeDropTarget, renderFolders, sideRow } from "./ui/tree";
 import { drawVaultImage } from "./ui/vaultImage";
 
@@ -306,6 +307,7 @@ const settingsPanel = new SettingsPanel({
     applySettings(next);
     persistSettings(next);
   },
+  onFonts: () => api.installedFonts().catch(() => []),
 });
 
 // --- Git (in-app vault versioning) -----------------------------------------
@@ -540,7 +542,7 @@ function applySettings(s: Settings): void {
   root.setAttribute("data-theme", s.theme);
   applyAccent(s.accentColor);
   root.style.setProperty("--note-font-size", `${s.editorFontSize}px`);
-  root.style.setProperty("--note-font", (TYPEFACES.find((face) => face.value === s.editorFontFamily) ?? TYPEFACES[0]).stack);
+  for (const [name, value] of Object.entries(fontVariables(s))) root.style.setProperty(name, value);
   root.style.setProperty("--note-line-height", String(s.editorLineHeight));
   root.style.setProperty("--content-width", `${s.contentWidth}px`);
   root.classList.toggle("readable-width", s.readableLineWidth);
@@ -2055,6 +2057,11 @@ el.inlineTitle.addEventListener("keydown", (e) => {
 });
 el.inlineTitle.addEventListener("blur", () => void renameActiveNote(el.inlineTitle.value));
 new ResizeObserver(fitTitle).observe(el.noteScroll);
+// Until a font is read from its file, the text is in another one, with other widths.
+document.fonts.addEventListener("loadingdone", () => {
+  fitTitle();
+  editor.remeasure();
+});
 el.btnPreview.addEventListener("click", togglePreview);
 
 // Below a short text there is still room to click and write.

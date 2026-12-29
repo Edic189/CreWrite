@@ -11,13 +11,25 @@ const smallestFonts: Plugin = {
   },
 };
 
+/** The fonts for notes come with every script they have. Letters of European languages stay,
+ * and the others are left to the system's fonts. */
+const latinFonts: Plugin = {
+  name: "latin-fonts",
+  enforce: "pre",
+  transform(code, id) {
+    if (!/@fontsource-variable\/[^/]+\/[^/]*\.css/.test(id)) return null;
+    const faces = code.match(/@font-face\s*{[^}]*}/g) ?? [];
+    return { code: faces.filter((face) => /-latin(-ext)?-wght-/.test(face)).join("\n"), map: null };
+  },
+};
+
 // Vite config tuned for Tauri:
 // - fixed port 1420 (matches `tauri.conf.json` -> build.devUrl)
 // - strictPort so a port clash fails loudly instead of silently shifting
 // - don't watch the Rust side (cargo/tauri handles that)
 export default defineConfig({
   clearScreen: false,
-  plugins: [smallestFonts],
+  plugins: [smallestFonts, latinFonts],
   server: {
     port: 1420,
     strictPort: true,

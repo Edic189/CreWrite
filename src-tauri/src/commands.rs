@@ -364,6 +364,25 @@ pub async fn get_settings(app: AppHandle) -> AppResult<config::Settings> {
     Ok(config::settings(&app))
 }
 
+/// The names of the fonts on this computer. Empty where the app can't ask for them.
+#[tauri::command]
+pub async fn installed_fonts(app: AppHandle) -> AppResult<Vec<String>> {
+    #[cfg(target_os = "macos")]
+    {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        // macOS tells it only there.
+        let _ = app.run_on_main_thread(move || {
+            let _ = sender.send(objc2::MainThreadMarker::new().map(crate::fonts::families));
+        });
+        Ok(receiver.recv().ok().flatten().unwrap_or_default())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = app;
+        Ok(Vec::new())
+    }
+}
+
 /// Persist updated user settings.
 #[tauri::command]
 pub async fn set_settings(app: AppHandle, settings: config::Settings) -> AppResult<()> {

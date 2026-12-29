@@ -52,6 +52,11 @@ export function getSettings(): Promise<Settings> {
   return invoke<Settings>("get_settings");
 }
 
+/** The names of the fonts on this computer, or none where the system doesn't tell. */
+export function installedFonts(): Promise<string[]> {
+  return invoke<string[]>("installed_fonts");
+}
+
 /** Persist updated user settings. */
 export function setSettings(settings: Settings): Promise<void> {
   return invoke<void>("set_settings", { settings });

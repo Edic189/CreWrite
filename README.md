@@ -242,14 +242,18 @@ takes the opposite stance:
 
 ### Appearance & settings
 - **Settings on a page of their own**, with a field to find one. Every theme is drawn in its
-  own colors, and a piece of a note shows what the typeface, size and widths do. What you
+  own colors, and a piece of a note shows what the fonts, size and widths do. What you
   changed can be reset one by one.
 - **14 built-in themes** — the staples (Dark, Light, Grey, Forest, Winter, Sea, Retro,
   Summer) plus a fun set (Dracula, Nord, Gruvbox, Mocha, Neon, Rosé) — picked from
   visual color **swatches**.
 - **Custom accent color** that overrides the theme's accent.
-- Tunable **typeface of notes** (serif/sans/mono), **font size**, **line height**, and a
-  **readable line width** that centers text in a comfortable column.
+- **39 fonts that come with the app**, from Literata and EB Garamond to Inter and JetBrains
+  Mono, and those that are on the computer (listed on macOS, elsewhere by their name). The
+  text, headings and code can each have their own, and a piece of a note shows a font before
+  you choose it.
+- Tunable **font size**, **line height**, and a **readable line width** that centers text in a
+  comfortable column.
 
 ---
 
@@ -308,6 +312,7 @@ set it up.
 | Markdown        | [`pulldown-cmark`] (GFM) + [`ammonia`] (sanitizer) |
 | Diagrams        | [Mermaid](https://mermaid.js.org) (lazy-loaded), and [Visimer](https://github.com/inkeep/visimer) to change the code of flowcharts and sequence diagrams |
 | Formulas        | [KaTeX](https://katex.org) (lazy-loaded) |
+| Fonts           | 39 free ones from [Fontsource](https://fontsource.org), read from the app itself |
 | Export          | [`docx-rs`] (DOCX) + [`genpdf`] (PDF) |
 | Versioning      | [`git2`] (vendored libgit2 — no system git) |
 | Delete safety   | [`trash`] crate (OS Trash) |
@@ -418,6 +423,8 @@ CreWrite/
 │       ├── view.ts          # A page in place of the notes (settings, graph, …)
 │       ├── settings.ts      # Settings, with settingsList.ts for what can be set
 │       ├── controls.ts      # Switches, sliders and choices
+│       ├── fonts.ts         # The fonts to choose from, with fontFiles.ts for their files
+│       ├── fontPicker.ts    # The list of them
 │       ├── export.ts        # Export dialog
 │       ├── mermaidImage.ts  # Draws diagrams for export, or to copy
 │       ├── formulaImage.ts  # Draws formulas for export
@@ -448,6 +455,7 @@ CreWrite/
         ├── git.rs           # Commits and discards, with the built-in libgit2
         ├── git/history.rs   # Versions, and going back to them
         ├── config.rs        # Settings + recent vaults (config.json)
+        ├── fonts.rs         # The names of the fonts on this computer (macOS)
         ├── paste.rs         # Pastes from a menu on macOS, as ⌘V does
         ├── quit.rs          # Saves the open note before macOS quits the app
         └── watcher.rs       # Filesystem change events
@@ -580,7 +588,8 @@ cargo check                # fast Rust compile check (run inside src-tauri/)
 |------|---------|-------------|
 | Appearance | Theme | One of 14. Dark at first. |
 | Appearance | Accent color | Your own instead of the theme's. |
-| Text | Typeface / Size / Line spacing | How notes look, while writing and reading (serif / sans-serif / monospace). |
+| Text | Font / Font of headings / Font of code | How notes look, while writing and reading. One of the app's fonts or of the computer's. |
+| Text | Size / Line spacing | Of the text. Headings and code go with it. |
 | Text | Keep lines short / Column width | Keeps the text in a column in the middle of a wide window. |
 | Writing | Always show Markdown symbols | Everywhere, not only where the cursor is. |
 | Writing | Close brackets and quotes | Type one, and the other is added. |
@@ -644,7 +653,8 @@ commercial service. See the [`LICENSE`](LICENSE) for the binding terms.
 Built on the shoulders of excellent open-source projects: [Tauri](https://tauri.app),
 [CodeMirror](https://codemirror.net), [pulldown-cmark][`pulldown-cmark`],
 [ammonia][`ammonia`], [Mermaid](https://mermaid.js.org), [Visimer](https://github.com/inkeep/visimer),
-[KaTeX](https://katex.org), [docx-rs][`docx-rs`], [genpdf][`genpdf`], and the broader Rust and TypeScript communities.
+[KaTeX](https://katex.org), the fonts from [Fontsource](https://fontsource.org) (SIL Open Font
+License, with their authors in *Settings → About*), [docx-rs][`docx-rs`], [genpdf][`genpdf`], and the broader Rust and TypeScript communities.
 
 ---
 

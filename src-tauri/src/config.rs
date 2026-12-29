@@ -30,8 +30,12 @@ pub struct Settings {
     pub accent_color: Option<String>,
     /// Font size of notes in px.
     pub editor_font_size: u8,
-    /// Font of notes: "serif" | "sans" | "mono".
+    /// Font of notes: "serif" | "sans" | "mono" for what the system has, or a name.
     pub editor_font_family: String,
+    /// The same for headings. Empty is the font of the text.
+    pub heading_font_family: String,
+    /// The same for code.
+    pub code_font_family: String,
     /// Line height of notes (unitless multiplier, e.g. 1.6).
     pub editor_line_height: f32,
     /// Cap the editor/preview content to a readable column width.
@@ -90,6 +94,8 @@ impl Default for Settings {
             accent_color: None,
             editor_font_size: 18,
             editor_font_family: "serif".into(),
+            heading_font_family: String::new(),
+            code_font_family: "mono".into(),
             editor_line_height: 1.6,
             readable_line_width: true,
             content_width: 720,

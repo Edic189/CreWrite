@@ -36,6 +36,8 @@
   --font-mono: "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
   /* The text of notes, written or read. Set from the settings. */
   --note-font: ui-serif, Georgia, Cambria, "Times New Roman", serif;
+  --heading-font: var(--note-font);
+  --code-font: var(--font-mono);
   --note-font-size: 18px;
   --note-line-height: 1.6;
   /* Readable-line-width column (toggled by the .readable-width root class). */
@@ -770,7 +772,7 @@ button {
   overflow: hidden;
   background: none;
   color: var(--text);
-  font: 600 40px/1.15 var(--note-font);
+  font: 600 40px/1.15 var(--heading-font);
   letter-spacing: -0.015em;
 }
 .note-title::placeholder {
@@ -881,7 +883,7 @@ button {
   display: none;
 }
 .welcome h1 {
-  font: 600 32px/1.2 var(--note-font);
+  font: 600 32px/1.2 var(--heading-font);
   letter-spacing: -0.015em;
 }
 .welcome p {
@@ -1110,6 +1112,7 @@ button {
 .md-body h6 {
   line-height: 1.3;
   margin: 1.4em 0 0.4em;
+  font-family: var(--heading-font);
   font-weight: 600;
 }
 
@@ -1154,7 +1157,7 @@ button {
 }
 
 .md-body code {
-  font-family: var(--font-mono);
+  font-family: var(--code-font);
   font-size: 0.88em;
   background: var(--code-bg);
   padding: 0.15em 0.4em;
@@ -1412,6 +1415,7 @@ summary.callout-title {
 }
 .cm-editor .cm-heading {
   padding-top: 0.35em;
+  font-family: var(--heading-font);
   font-weight: 600;
   line-height: 1.3;
 }
@@ -1477,11 +1481,11 @@ summary.callout-title {
   padding: 0.15em 0.4em;
   border-radius: 4px;
   background: var(--code-bg);
-  font-family: var(--font-mono);
+  font-family: var(--code-font);
   font-size: 0.88em;
 }
 .cm-code-block {
-  font-family: var(--font-mono);
+  font-family: var(--code-font);
   font-size: 0.85em;
 }
 .cm-content .cm-code-block {
@@ -1507,7 +1511,7 @@ summary.callout-title {
 
 .cm-table,
 .cm-html {
-  font-family: var(--font-mono);
+  font-family: var(--code-font);
   font-size: 0.82em;
 }
 .cm-raw,
@@ -1693,7 +1697,7 @@ summary.callout-title {
   color: var(--text-dim);
 }
 .cm-formula-source {
-  font-family: var(--font-mono);
+  font-family: var(--code-font);
   font-size: 0.88em;
 }
 .formula-error {
@@ -1934,7 +1938,7 @@ summary.callout-title {
 }
 .settings-title {
   margin-bottom: 22px;
-  font: 600 34px/1.15 var(--note-font);
+  font: 600 34px/1.15 var(--heading-font);
   letter-spacing: -0.015em;
 }
 .settings-group + .settings-group {
@@ -1986,10 +1990,6 @@ summary.callout-title {
   }
   .setting-row:not(:has(> .switch)) .setting-text {
     flex-basis: 100%;
-  }
-  .typeface {
-    flex-direction: column;
-    gap: 8px;
   }
 }
 /* A setting that has no effect while another one is as it is. */
@@ -2214,33 +2214,71 @@ summary.callout-title {
   box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--accent);
 }
 
-.typefaces {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 12px;
-}
-.typeface {
+/* Shows the font that is set, and opens the list of them. */
+.font-button {
   display: flex;
   align-items: center;
-  gap: 14px;
-  padding: 12px 16px;
-  border-radius: 9px;
+  gap: 10px;
+  flex: none;
+  min-width: 210px;
+  max-width: 300px;
+  height: 36px;
+  padding: 0 10px 0 13px;
+  border-radius: 8px;
   background: var(--bg-field);
-  font-size: 13px;
+  cursor: pointer;
+}
+.font-button:hover {
+  background: var(--bg-hover);
+}
+.font-name {
+  flex: 1;
+  overflow: hidden;
+  font-size: 16px;
+  line-height: 1.5;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.font-button .icon {
+  flex: none;
+  width: 15px;
+  height: 15px;
   color: var(--text-dim);
 }
-.typeface-letters {
-  font-size: 30px;
-  line-height: 1;
-  color: var(--text);
+.menu.font-picker {
+  display: flex;
+  flex-direction: column;
+  width: 300px;
+  padding: 0;
+  overflow: hidden;
 }
-.typefaces :checked + .typeface {
-  box-shadow: inset 0 0 0 2px var(--accent);
-  color: var(--text);
-  font-weight: 600;
+.font-picker .search-field {
+  flex: none;
+  width: auto;
+  margin: 10px 10px 8px;
 }
-.typefaces :checked + .typeface .typeface-letters {
-  font-weight: 400;
+.font-list {
+  flex: 1;
+  min-height: 0;
+  padding: 0 6px 6px;
+  overflow-y: auto;
+}
+.font-list .menu-item {
+  display: block;
+  height: 34px;
+  overflow: hidden;
+  font-size: 17px;
+  line-height: 34px;
+  padding-block: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.font-list [aria-selected="true"] {
+  color: var(--accent-text);
+}
+.font-group + .font-group {
+  margin-top: 8px;
 }
 
 .accent-well {
@@ -2290,6 +2328,26 @@ summary.callout-title {
 .about-text {
   margin: -12px 0 26px;
   color: var(--text-dim);
+}
+.licenses {
+  margin-top: 28px;
+  font-size: 14px;
+}
+.licenses summary {
+  width: fit-content;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+.licenses summary:hover {
+  color: var(--text);
+}
+.license-text {
+  margin-top: 12px;
+  font: 12px/1.55 var(--font-ui);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--text-dim);
+  user-select: text;
 }
 .about-list {
   display: grid;

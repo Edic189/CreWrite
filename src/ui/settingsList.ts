@@ -2,6 +2,7 @@
 // list, and searches in it.
 
 import type { Settings, Theme } from "../types";
+import { FONT_GROUPS, type FontKey } from "./fonts.ts";
 import type { IconName } from "./icons.ts";
 
 /** The settings whose value is a `T`. */
@@ -25,7 +26,7 @@ export type Setting = {
       show: (value: number) => string;
     }
   | { kind: "theme"; key: "theme" }
-  | { kind: "typeface"; key: "editorFontFamily" }
+  | { kind: "font"; key: FontKey }
   | { kind: "accent"; key: "accentColor" }
 );
 
@@ -52,12 +53,6 @@ export const THEMES: { value: Theme; label: string; light?: boolean }[] = [
   { value: "mocha", label: "Mocha" },
   { value: "neon", label: "Neon" },
   { value: "rose", label: "Rosé" },
-];
-
-export const TYPEFACES: { value: Settings["editorFontFamily"]; label: string; stack: string }[] = [
-  { value: "serif", label: "Serif", stack: 'ui-serif, Georgia, Cambria, "Times New Roman", serif' },
-  { value: "sans", label: "Sans-serif", stack: "var(--font-ui)" },
-  { value: "mono", label: "Monospace", stack: "var(--font-mono)" },
 ];
 
 const usesGit = (settings: Settings) => settings.gitEnabled;
@@ -87,7 +82,9 @@ export const SETTINGS_PAGES: SettingsPage[] = [
     groups: [
       {
         settings: [
-          { kind: "typeface", key: "editorFontFamily", label: "Typeface" },
+          { kind: "font", key: "editorFontFamily", label: "Font" },
+          { kind: "font", key: "headingFontFamily", label: "Font of headings" },
+          { kind: "font", key: "codeFontFamily", label: "Font of code" },
           { kind: "slider", key: "editorFontSize", label: "Size", min: 10, max: 28, step: 1, show: (v) => `${v} px` },
           {
             kind: "slider", key: "editorLineHeight", label: "Line spacing",
@@ -248,8 +245,11 @@ export const SETTINGS_PAGES: SettingsPage[] = [
 export function findSettings(query: string): { page: SettingsPage; settings: Setting[] }[] {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
   const matches = (page: SettingsPage, setting: Setting) => {
-    const options = setting.kind === "theme" ? THEMES : setting.kind === "typeface" ? TYPEFACES : [];
-    const text = [page.name, setting.label, setting.help, ...options.map((option) => option.label)]
+    const options =
+      setting.kind === "theme" ? THEMES.map((theme) => theme.label)
+      : setting.kind === "font" ? FONT_GROUPS.flatMap(({ name, fonts }) => ["Typeface", name, ...fonts])
+      : [];
+    const text = [page.name, setting.label, setting.help, ...options]
       .join(" ")
       .toLowerCase();
     return words.every((word) => text.includes(word));

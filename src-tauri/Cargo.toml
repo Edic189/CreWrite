@@ -50,10 +50,10 @@ percent-encoding = "2"
 # needed); local-only, so ssh/https/openssl features are disabled.
 git2 = { version = "0.19", default-features = false, features = ["vendored-libgit2"] }
 
-# Saving before macOS quits the app (all of these are already part of Tauri).
+# Saving before macOS quits the app, and the names of its fonts (all of these are already part of Tauri).
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSFont", "NSFontManager", "NSResponder"] }
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFRunLoop", "block2"] }
 block2 = "0.6"
 

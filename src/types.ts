@@ -98,7 +98,6 @@ export interface RenderedNote {
 export type Theme =
   | "dark" | "light" | "grey" | "forest" | "winter" | "sea" | "retro" | "summer"
   | "dracula" | "nord" | "gruvbox" | "mocha" | "neon" | "rose";
-export type FontFamily = "mono" | "sans" | "serif";
 
 export interface Settings {
   /** Which look these are for (see `renewed` in Rust). */
@@ -107,7 +106,10 @@ export interface Settings {
   /** Hex accent override, or null to use the theme's accent. */
   accentColor: string | null;
   editorFontSize: number;
-  editorFontFamily: FontFamily;
+  /** The font of the text, of headings and of code: see `ui/fonts.ts`. */
+  editorFontFamily: string;
+  headingFontFamily: string;
+  codeFontFamily: string;
   editorLineHeight: number;
   readableLineWidth: boolean;
   contentWidth: number;
@@ -143,6 +145,8 @@ export const DEFAULT_SETTINGS: Settings = {
   accentColor: null,
   editorFontSize: 18,
   editorFontFamily: "serif",
+  headingFontFamily: "",
+  codeFontFamily: "mono",
   editorLineHeight: 1.6,
   readableLineWidth: true,
   contentWidth: 720,

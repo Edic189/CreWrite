@@ -3,14 +3,18 @@
 
 import { DEFAULT_SETTINGS, type Settings } from "../types";
 import { type Control, list, make, radios, segments, settingRow, slider, switchControl } from "./controls.ts";
+import { fontButton } from "./fontPicker.ts";
+import { type FontKey, fontVariables } from "./fonts.ts";
 import { iconSvg } from "./icons.ts";
 import { confirmDialog } from "./modal.ts";
-import { findSettings, type Setting, SETTINGS_PAGES, type SettingsPage, THEMES, TYPEFACES } from "./settingsList.ts";
+import { findSettings, type Setting, SETTINGS_PAGES, type SettingsPage, THEMES } from "./settingsList.ts";
 import { View } from "./view.ts";
 
 export interface SettingsCallbacks {
   /** Fired on every change with the full updated settings (apply + persist). */
   onChange: (settings: Settings) => void;
+  /** The names of the fonts on this computer. */
+  onFonts: () => Promise<string[]>;
 }
 
 /** Version and paths, for the last page. */
@@ -25,7 +29,7 @@ const SAMPLE = `
   <p>This is how your notes look, both while you write and while you read them. Here is a
   <a>link to another note</a>, some <strong>bold</strong> and <em>italic</em> text, and
   <code>code</code>.</p>
-  <ul><li>Three of the settings below change the letters.</li><li>The other two change how
+  <ul><li>The first settings below change the letters.</li><li>The last two change how
   long the lines get.</li></ul>`;
 
 export class SettingsPanel {
@@ -37,6 +41,7 @@ export class SettingsPanel {
   private shown: SettingsPage | "about" = SETTINGS_PAGES[0];
   /** Bring what is on the page in line with the settings. */
   private syncs: (() => void)[] = [];
+  private fonts: Promise<string[]> | null = null;
 
   constructor(private cb: SettingsCallbacks) {
     this.search.type = "search";
@@ -57,6 +62,7 @@ export class SettingsPanel {
   open(settings: Settings, about: AboutInfo): void {
     this.settings = settings;
     this.about = about;
+    this.fonts = null; // some may have been installed since
     this.search.value = "";
     this.render();
     this.view.open();
@@ -133,7 +139,19 @@ export class SettingsPanel {
       make("h1", "settings-title", "CreWrite"),
       make("p", "about-text", "Notes in plain Markdown files, in a folder that is yours."),
       facts,
+      this.fontMakers(),
     );
+  }
+
+  /** Who made the fonts, with their license. It is long, so only when it is asked for. */
+  private fontMakers(): HTMLElement {
+    const text = make("pre", "license-text");
+    const makers = make("details", "licenses", make("summary", "", "The fonts, their authors and license"), text);
+    makers.addEventListener("toggle", async () => {
+      if (!makers.open || text.textContent) return;
+      text.textContent = (await import("./fontLicenses.ts")).fontLicenses();
+    });
+    return makers;
   }
 
   private group(settings: Setting[], title?: string): HTMLElement {
@@ -147,7 +165,7 @@ export class SettingsPanel {
   private setting(setting: Setting): HTMLElement {
     const { key, label, help, works } = setting;
     const control = this.control(setting) as Control<unknown>;
-    const isWide = setting.kind === "theme" || setting.kind === "typeface";
+    const isWide = setting.kind === "theme";
     const row = isWide
       ? make("div", "setting-wide", make("h2", "settings-group-title", label), control.el)
       : settingRow(label, control as Control<never>, help);
@@ -159,7 +177,7 @@ export class SettingsPanel {
     reset.addEventListener("click", (e) => {
       e.preventDefault(); // the row is a label: the click isn't for its switch
       this.update({ [key]: DEFAULT_SETTINGS[key] });
-      row.querySelector<HTMLElement>("input, select")?.focus();
+      row.querySelector<HTMLElement>("input, select, .font-button")?.focus();
     });
     if (!isWide) control.el.before(reset);
 
@@ -186,15 +204,27 @@ export class SettingsPanel {
         return slider(setting, (value) => onChange(Math.round(value * 10) / 10));
       case "theme":
         return themeTiles(onChange) as Control<never>;
-      case "typeface":
-        return radios("typefaces", TYPEFACES.map((face) => face.value), drawTypeface, onChange) as Control<never>;
+      case "font": {
+        const { key, label } = setting;
+        const installed = () => (this.fonts ??= this.cb.onFonts());
+        return fontButton({ key, label, installed, onTry: (font) => this.tryFont(key, font) }, onChange) as Control<never>;
+      }
       case "accent":
         return accentWell(onChange) as Control<never>;
     }
   }
 
+  /** Show the piece of a note with another font, or with null as it is. */
+  private tryFont(key: FontKey, font: string | null): void {
+    const sample = this.view.main.querySelector<HTMLElement>(".sample-text");
+    if (!sample) return;
+    const settings = font === null ? this.settings : { ...this.settings, [key]: font };
+    for (const [name, value] of Object.entries(fontVariables(settings))) sample.style.setProperty(name, value);
+  }
+
   private update(change: Partial<Settings>): void {
     this.settings = { ...this.settings, ...change };
+    this.view.main.querySelector(".sample-text")?.removeAttribute("style"); // as set from here on
     this.cb.onChange(this.settings);
     this.sync();
   }
@@ -228,13 +258,6 @@ function themeTiles(onChange: (theme: Settings["theme"]) => void): Control<Setti
     onChange,
   );
   return tiles;
-}
-
-function drawTypeface(value: Settings["editorFontFamily"]): HTMLElement {
-  const { label, stack } = TYPEFACES.find((face) => face.value === value)!;
-  const letters = make("span", "typeface-letters", "Ag");
-  letters.style.fontFamily = stack;
-  return make("span", "typeface", letters, label);
 }
 
 /** Opens the system's colour picker. Without a colour of its own it has the theme's. */

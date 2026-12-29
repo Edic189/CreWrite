@@ -210,7 +210,7 @@ interface Popped {
 
 /** Have `box` there until something else is clicked. Null if the one at `anchor` was open,
  * which is closed now. */
-function pop(anchor: Anchor, box: HTMLElement, onKey: (e: KeyboardEvent) => void, onClose = () => {}): Popped | null {
+export function pop(anchor: Anchor, box: HTMLElement, onKey: (e: KeyboardEvent) => void, onClose = () => {}): Popped | null {
   const wasOpenHere = closeOpenMenu !== null && openAnchor === anchor;
   closeOpenMenu?.();
   if (wasOpenHere) return null;

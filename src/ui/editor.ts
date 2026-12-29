@@ -543,6 +543,11 @@ export class Editor {
     });
   }
 
+  /** The letters have another size now. */
+  remeasure(): void {
+    this.view.requestMeasure();
+  }
+
   /** Set indent width and whether Tab inserts a real tab or `size` spaces. */
   setIndent(n: number, useTabs: boolean): void {
     const size = Math.max(1, Math.min(8, Math.round(n)));

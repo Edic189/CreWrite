@@ -9,6 +9,8 @@ mod compile;
 mod config;
 mod error;
 mod export;
+#[cfg(target_os = "macos")]
+mod fonts;
 mod git;
 mod highlight;
 mod index;
@@ -80,6 +82,7 @@ pub fn run() {
             commands::get_recent_vaults,
             commands::get_settings,
             commands::set_settings,
+            commands::installed_fonts,
             commands::app_info,
             commands::export_documents,
             commands::export_images_needed,
