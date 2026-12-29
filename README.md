@@ -46,9 +46,9 @@ What that means in practice:
 | **Connect** | `[[links]]` between notes, `#tags`, a list of the notes that mention this one, and a graph of them all. |
 | **Find** | Any note by a few letters of its name, or by what is written in it. |
 | **Keep safe** | Saves by itself, never leaves half a file, asks when another program changed the same note, deletes to the Trash. |
-| **Track** | Git is built in: commit or discard from the app, or commit on a timer. |
+| **Go back** | Git is built in. Commit with a title and a description, see what changed word by word, and bring back any earlier version of a note, or of all of them. |
 | **Export** | PDF and Word, for one note, a folder or everything. Nothing else to install. |
-| **Make it yours** | 14 themes, your own accent colour, the typeface, size and width of the text. |
+| **Make it yours** | 14 themes, your own accent color, the typeface, size and width of the text. |
 
 The details are under [Features](#features).
 
@@ -160,7 +160,7 @@ takes the opposite stance:
   change is written back to the source `.md`.
 - **YAML frontmatter** is parsed and shown as a tidy "properties" panel.
 - **Callouts** — a quote that starts with `[!note] Title` is a box with that title, in
-  the colour of its kind (`tip`, `warning`, `danger`…). With `[!note]-` it is folded.
+  the color of its kind (`tip`, `warning`, `danger`…). With `[!note]-` it is folded.
 - **Images** from the vault: `![](path.png)` and `![[name.png]]`, also with a size
   (`![[name.png|300]]`). Paste or drop an image into a note and it is saved to the
   vault's `attachments` folder.
@@ -180,12 +180,17 @@ takes the opposite stance:
 
 ### Version control (built-in Git)
 - **Git in one line** below the folders — it says how many files changed, and clicking it
-  turns Git on for the vault, commits, or discards. Uses a **compiled-in libgit2**, so
-  there's **no system `git` install required**.
-- **Commit** all changes or **discard** them (restore to the last commit), and see the
-  **+added / −removed** line counts. Files created since the last commit go to the Trash
-  rather than being deleted.
-- Optional **auto-commit** on a timer for hands-off backups, and a master on/off toggle.
+  turns Git on for the vault, commits, discards, or shows the history. Uses a
+  **compiled-in libgit2**, so there's **no system `git` install required**.
+- **Commit** everything with a title and, if you want, a description (a setting asks for it
+  every time). Optional **auto-commit** on a timer for hands-off backups.
+- **History** of a note, also from before it was renamed, or of the whole vault: what
+  changed in each version, word by word, or the note as it was.
+- **Go back** to any version, with one note or with everything. What you have now is
+  committed first, so going back can be undone the same way. Deleted files can be brought
+  back too.
+- **Discard** what changed since the last commit, in one file or in all. Files created
+  since then go to the Trash.
 - It's a normal Git repo on disk — clone it, push it elsewhere, or open it in any other
   Git tool.
 
@@ -199,13 +204,14 @@ takes the opposite stance:
   headings, lists and links are Word's own; in PDF, a link's address is printed after
   it. Images on the web export as their description.
 - Choose the **scope** (current note / a folder / the whole vault), **combine into one
-  document or one file per note**, and optionally **strip frontmatter**.
+  document or one file per note**, and optionally **leave out the properties**.
 - **Join a folder** into a single Markdown file (each note prefixed with an `# H1`,
   frontmatter stripped) — great for assembling a long document from many notes.
 
 ### Appearance & settings
-- **Tabbed settings panel** (Appearance / Editor / Behavior / Git / Export / About) with inline
-  help text and a one-click **Reset to defaults**.
+- **Settings on a page of their own**, with a field to find one. Every theme is drawn in its
+  own colors, and a piece of a note shows what the typeface, size and widths do. What you
+  changed can be reset one by one.
 - **14 built-in themes** — the staples (Dark, Light, Grey, Forest, Winter, Sea, Retro,
   Summer) plus a fun set (Dracula, Nord, Gruvbox, Mocha, Neon, Rosé) — picked from
   visual color **swatches**.
@@ -233,13 +239,21 @@ notes that mention it are listed at its end.
 
 ![The graph of notes and the links between them](screenshots/graph.png)
 
-**Git** — one line below the folders says what changed, and commits it.
+**History** — the versions of a note, and what changed in each. Any of them can be brought
+back.
 
-![The Git menu with the number of changed lines](screenshots/git.png)
+![The history of a note, with the words that changed marked](screenshots/history.png)
 
-**Themes** — 14 of them, and an accent colour of your own.
+**Commit** — with a title and, if you want, a description.
+
+![The dialog for a commit, with a title and a description](screenshots/commit.png)
+
+**Settings** — 14 themes and an accent color of your own, and a sample of the text while you
+set it up.
 
 ![The settings with the 14 themes](screenshots/themes.png)
+
+![The settings of the text, with a sample above them](screenshots/text.png)
 
 **Export** — to PDF or Word, from the app itself.
 
@@ -331,11 +345,16 @@ CreWrite/
 │       ├── mentions.ts      # Backlinks at the end of the note
 │       ├── menu.ts          # Menus of notes, folders and the vault
 │       ├── git.ts           # The Git line and its menu
+│       ├── commitDialog.ts  # Title and description of a commit
+│       ├── history.ts       # Versions of a note or of the vault
+│       ├── wordDiff.ts      # Which words differ between two versions
 │       ├── toggleWrap.ts    # Puts `**`, `*`… around text, or takes them away
 │       ├── graph.ts         # Graph view
 │       ├── graphLayout.ts   # Its force-directed layout
-│       ├── settings.ts      # Tabbed settings panel
-│       ├── export.ts        # Export popup
+│       ├── view.ts          # A page in place of the notes (settings, history)
+│       ├── settings.ts      # Settings, with settingsList.ts for what can be set
+│       ├── controls.ts      # Switches, sliders and choices
+│       ├── export.ts        # Export dialog
 │       ├── mermaidImage.ts  # Draws diagrams for export
 │       ├── vaultImage.ts    # Draws images from the vault for export
 │       ├── glyphImage.ts    # Draws emoji for PDF export
@@ -361,6 +380,7 @@ CreWrite/
         ├── export/          # Markdown → DOCX / PDF
         ├── compile.rs       # Concatenate a folder into one file
         ├── git.rs           # Commits and discards, with the built-in libgit2
+        ├── git/history.rs   # Versions, and going back to them
         ├── config.rs        # Settings + recent vaults (config.json)
         ├── quit.rs          # Saves the open note before macOS quits the app
         └── watcher.rs       # Filesystem change events
@@ -436,7 +456,7 @@ cargo check                # fast Rust compile check (run inside src-tauri/)
 5. **Navigate your knowledge.** Click wikilinks and tags, see at the end of a note where
    it is mentioned, or open the **graph view** to see how notes connect.
 6. **Export** from the menu of a note, a folder or the vault — pick DOCX or PDF, a scope,
-   and whether to combine notes or strip frontmatter. Or **join** a folder into a single
+   and whether to combine notes or leave out their properties. Or **join** a folder into a single
    Markdown file.
 7. **Tune it** in Settings (lower left): theme, accent, typography and behavior.
 
@@ -489,32 +509,32 @@ cargo check                # fast Rust compile check (run inside src-tauri/)
 
 ## Settings reference
 
-| Tab | Setting | Description |
-|-----|---------|-------------|
-| Appearance | Theme | One of 14 built-in palettes (visual swatches). Dark at first. |
-| Appearance | Custom accent | Override the theme's accent color; clear to revert. |
-| Editor | Font size / family / line height | Typography of notes, while writing and reading (serif / sans / mono). |
-| Editor | Readable line width | Keep notes in a centered column of a comfortable width. |
-| Editor | Wrap long lines | Soft-wrap lines past the editor width. |
-| Editor | Show line numbers | Toggle the line-number gutter. |
-| Editor | Always show Markdown symbols | Show them everywhere, not only where the cursor is. |
-| Editor | Auto-pair brackets | Auto-close brackets and quotes. |
-| Editor | Highlight active line | Shade the line the cursor is on. |
-| Editor | Spellcheck | Underline misspellings via the system dictionary. |
-| Editor | Indent with tabs / Tab size | Tab vs. spaces, and indent width. |
-| Behavior | Open notes in | Default to edit or preview mode. |
-| Behavior | New notes go to | Current folder or vault root. |
-| Behavior | Autosave delay | Debounce before edits are written. |
-| Behavior | Confirm before delete | Ask before moving to the Trash. |
-| Behavior | Reopen last vault | Auto-open the last vault on launch. |
-| Behavior | Show file extensions | Show `.md` in the list of notes. |
-| Git | Enable Git | Show Git below the folders and turn on versioning. |
-| Git | Auto-commit | Commit changes automatically every N minutes (0 = off). |
-| Git | Confirm before discard | Ask before discarding all changes. |
-| Export | File type | What the export dialog starts with: PDF or Word. |
-| Export | Combine into one file | Merge the notes of a folder or the vault into one document. |
-| Export | Strip frontmatter | Leave the properties out of the exported file. |
-| About | — | App version, open vault, and config file location. |
+| Page | Setting | Description |
+|------|---------|-------------|
+| Appearance | Theme | One of 14. Dark at first. |
+| Appearance | Accent color | Your own instead of the theme's. |
+| Text | Typeface / Size / Line spacing | How notes look, while writing and reading (serif / sans-serif / monospace). |
+| Text | Keep lines short / Column width | Keeps the text in a column in the middle of a wide window. |
+| Writing | Always show Markdown symbols | Everywhere, not only where the cursor is. |
+| Writing | Close brackets and quotes | Type one, and the other is added. |
+| Writing | Check spelling | Underlines words that the system's dictionary doesn't know. |
+| Writing | Wrap long lines | Otherwise a long paragraph goes on past the edge. |
+| Writing | Shade the line with the cursor / Line numbers | Off at first. |
+| Writing | Insert a real tab / Width of a tab | Tabs or spaces, and how wide. |
+| Notes | Start with the last vault | Otherwise CreWrite asks which one to open. |
+| Notes | Start in | Writing or reading. |
+| Notes | New notes go to | The shown folder, or the vault itself. |
+| Notes | Show .md after names | In the list of notes. |
+| Notes | Ask before deleting | Deleted notes go to the Trash either way. |
+| Notes | Save after a pause of | How long after the last key press a note is saved. |
+| Git | Use Git | Shows Git below the folders. |
+| Git | Commit by itself | Every 5 minutes to every 4 hours, or never. |
+| Git | Ask for a description | Otherwise only for a title; a description can still be added. |
+| Git | Ask before discarding changes | Discarded edits can't be brought back. |
+| Export | File type | PDF or Word. |
+| Export | Several notes in one file | Otherwise a folder gives one file for each note. |
+| Export | Leave out properties | The part between the `---` lines at the top of a note. |
+| About | — | Version, open vault, and where the settings are kept. |
 
 ---
 
