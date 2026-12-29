@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
-import { ensureSyntaxTree } from "@codemirror/language";
 import { EditorState } from "@codemirror/state";
 
 import { noteSyntax } from "../src/ui/noteSyntax.ts";
@@ -18,10 +17,10 @@ import {
   removeRow,
   tableAt,
 } from "../src/ui/tableText.ts";
+import { parsed } from "./parsed.ts";
 
 function stateOf(doc: string): EditorState {
-  const state = EditorState.create({ doc, extensions: markdown({ base: markdownLanguage, extensions: noteSyntax }) });
-  ensureSyntaxTree(state, state.doc.length, 5000);
+  const state = parsed(EditorState.create({ doc, extensions: markdown({ base: markdownLanguage, extensions: noteSyntax }) }));
   return state;
 }
 

@@ -2,12 +2,12 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
-import { ensureSyntaxTree } from "@codemirror/language";
 import { EditorState, type TransactionSpec } from "@codemirror/state";
 import { type EditorView, type KeyBinding, keymap } from "@codemirror/view";
 
 import { noteSyntax } from "../src/ui/noteSyntax.ts";
 import { tableActions, tableCells } from "../src/ui/tables.ts";
+import { parsed } from "./parsed.ts";
 
 const extensions = [markdown({ base: markdownLanguage, extensions: noteSyntax }), tableCells];
 
@@ -18,9 +18,7 @@ function editor(text: string) {
   const head = text.includes("»") ? text.indexOf("»") - 1 : anchor;
   let state = EditorState.create({ doc, selection: { anchor, head }, extensions });
   const dispatch = (spec: TransactionSpec) => {
-    ensureSyntaxTree(state, state.doc.length, 5000);
-    state = state.update(spec).state;
-    ensureSyntaxTree(state, state.doc.length, 5000);
+    state = parsed(parsed(state).update(spec).state);
   };
   dispatch({});
   const view = {

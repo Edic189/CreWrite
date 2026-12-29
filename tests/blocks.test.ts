@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
-import { ensureSyntaxTree } from "@codemirror/language";
 import { EditorState, type TransactionSpec } from "@codemirror/state";
 
 import {
@@ -18,6 +17,7 @@ import {
   TABLE,
 } from "../src/ui/blocks.ts";
 import { noteSyntax } from "../src/ui/noteSyntax.ts";
+import { parsed } from "./parsed.ts";
 
 const parser = markdown({ base: markdownLanguage, extensions: noteSyntax });
 
@@ -26,8 +26,7 @@ function after(text: string, command: (state: EditorState) => TransactionSpec | 
   const doc = text.replace(/[«»¦]/g, "");
   const anchor = Math.max(text.indexOf("¦"), text.indexOf("«"));
   const head = text.includes("»") ? text.indexOf("»") - 1 : anchor;
-  const state = EditorState.create({ doc, selection: { anchor, head }, extensions: parser });
-  ensureSyntaxTree(state, doc.length, 5000);
+  const state = parsed(EditorState.create({ doc, selection: { anchor, head }, extensions: parser }));
   const spec = command(state);
   if (!spec) return null;
   const changed = state.update(spec).state;

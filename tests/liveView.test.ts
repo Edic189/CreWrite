@@ -2,12 +2,12 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
-import { ensureSyntaxTree } from "@codemirror/language";
 import { EditorState } from "@codemirror/state";
 
 import { sizeClass } from "../src/ui/lineNumbers.ts";
 import { drawNote } from "../src/ui/liveView.ts";
 import { noteSyntax, textStart } from "../src/ui/noteSyntax.ts";
+import { parsed } from "./parsed.ts";
 
 const parser = markdown({ base: markdownLanguage, extensions: noteSyntax });
 
@@ -21,8 +21,7 @@ function drawnAs({ isDone, image, name, open }: Record<string, any>): string {
  * Boxes of tasks are ☐ and ☑, images are their address. `classes` are those of the parts whose text is `part`. */
 function draw(text: string, showMarkup = false) {
   const cursor = text.indexOf("¦");
-  const state = EditorState.create({ doc: text.replace("¦", ""), extensions: parser });
-  ensureSyntaxTree(state, state.doc.length, 5000);
+  const state = parsed(EditorState.create({ doc: text.replace("¦", ""), extensions: parser }));
   const isMissing = (target: string) => target === "Nema";
   const whole = [{ from: 0, to: state.doc.length }];
   const drawn = drawNote(state, whole, cursor < 0 ? [] : [cursor], {
@@ -86,8 +85,7 @@ test("line numbers have the size of the text beside them", () => {
   const texts = ["# One\n\n## Two ##\ntext\n\nThree\nand\n===\n\n#tag\n", "One\n---\n> # Two\n> > ### Three\n> text\n\n```\n# no\n```\n\n| a |\n|---|\n| b |\n", "---\na: 1\n---\n# One\n"];
   for (const text of texts) {
     const { lines } = draw(text);
-    const state = EditorState.create({ doc: text, extensions: parser });
-    ensureSyntaxTree(state, state.doc.length, 5000);
+    const state = parsed(EditorState.create({ doc: text, extensions: parser }));
     for (let n = 1; n <= state.doc.lines; n++) {
       assert.deepEqual(sizes(sizeClass(state, state.doc.line(n), textStart(state.doc))), sizes(lines[n]), `line ${n} of ${text}`);
     }
