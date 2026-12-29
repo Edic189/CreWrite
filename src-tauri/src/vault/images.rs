@@ -10,7 +10,7 @@ use percent_encoding::percent_decode_str;
 
 use super::{compose, is_web_address, join, parent, resolve_in_vault, tree};
 use crate::error::{AppError, AppResult};
-use crate::index::Resolver;
+use crate::index::{Found, Resolver};
 
 /// Where images added to notes are saved.
 const FOLDER: &str = "attachments";
@@ -72,6 +72,16 @@ pub fn find_known(root: &Path, known: &Resolver, note: &str, src: &str) -> Optio
         }
     }
     None
+}
+
+/// The image among `known` that `src` (decoded) in the note at `note` is about, and how
+/// it was found. It finds what [`find_known`] does, without looking at the disk.
+pub fn follow<'a>(known: &'a Resolver, note: &str, src: &str) -> Option<(&'a str, Found)> {
+    media_type(Path::new(src))?;
+    known.follow(note, src).or_else(|| {
+        let name = src.rsplit(['/', '\\']).next()?;
+        Some((known.resolve(name)?, Found::ByName))
+    })
 }
 
 /// Save a new image of the given media type to the vault, as `name` or similar.

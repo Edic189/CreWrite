@@ -1,8 +1,8 @@
 //! Folder "compile": concatenate all notes under a folder into one document.
 //!
 //! Walks every `.md` under `dir` (recursive, tree order), strips each note's
-//! YAML frontmatter, and prefixes it with an `# H1` of its filename. Markdown links
-//! to notes are changed to lead there from the result. The result
+//! YAML frontmatter, and prefixes it with an `# H1` of its filename. Links and images
+//! are changed to lead to the same files from the result. The result
 //! typically goes to a file *outside* the folder. The `output` path is excluded
 //! so re-compiling never ingests its own result.
 //!
@@ -11,9 +11,8 @@
 use std::path::Path;
 
 use crate::error::{AppError, AppResult};
-use crate::index::Resolver;
-use crate::markdown::{self, Target};
-use crate::relink;
+use crate::markdown;
+use crate::relink::{self, Files};
 use crate::vault::{fs_ops, note_name, resolve_in_vault, tree};
 
 /// Compile `dir` into the note `output`. If that note exists, `overwrite` must be
@@ -37,7 +36,7 @@ fn compile_folder(root: &Path, dir: &str, output: &str) -> AppResult<String> {
         format!("{dir}/")
     };
 
-    let resolver = Resolver::new(files.iter().map(String::as_str));
+    let known = Files::new(&files, &tree::collect_images(root).unwrap_or_default());
     let mut sections: Vec<String> = Vec::new();
     for rel in &files {
         if rel == output {
@@ -49,9 +48,8 @@ fn compile_folder(root: &Path, dir: &str, output: &str) -> AppResult<String> {
 
         let abs = root.join(rel);
         let content = std::fs::read_to_string(&abs).map_err(|e| AppError::io(&abs, e))?;
-        let relinked = markdown::retarget_links(&content, |target| match target {
-            Target::Name(_) => None, // leads to the same note from anywhere
-            Target::File(file) => relink::file_from(file, rel, output, &resolver),
+        let relinked = markdown::retarget_links(&content, |target| {
+            relink::retarget(target, (rel, &known), (output, &known), str::to_string).unwrap_or(None)
         });
         let content = relinked.unwrap_or(content);
         let body = markdown::body_without_frontmatter(&content).trim();
@@ -105,6 +103,11 @@ mod tests {
         let out = compile_folder(&root, "k", "k.md").unwrap();
         assert!(out.contains("[b](k/x/b.md) [[b]] [Dom](Dom.md) [web](https://x.hr/b.md)"), "{out}");
         assert!(out.contains("[a](k/a.md#h) [b](k/x/b.md)") && !out.contains("t: 1"), "{out}");
+
+        write(&root, "k/x/s.png", "");
+        write(&root, "k/x/b.md", "![s](s.png) ![[s.png]]");
+        let out = compile_folder(&root, "k", "k.md").unwrap();
+        assert!(out.contains("![s](k/x/s.png) ![[s.png]]"), "{out}");
         std::fs::remove_dir_all(&root).unwrap();
     }
 

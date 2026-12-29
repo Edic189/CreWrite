@@ -3,8 +3,9 @@
 //! A link names a note by its name or its path, so both renaming and moving can
 //! leave it leading nowhere, or to another note of the same name. The path in a
 //! Markdown link starts at the note with the link, so it matters where that one is
-//! too. After the change, every link that no longer leads where it did gets a new
-//! target. All other links, and everything around them, stay as they were written.
+//! too, and the same goes for images. After the change, every link that no longer
+//! leads where it did gets a new target. All other links, and everything around them,
+//! stay as they were written.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -14,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::AppResult;
 use crate::index::{Found, Resolver};
 use crate::markdown::{self, Target};
-use crate::vault::{fs_ops, note_name, parent, resolve_in_vault, strip_md_ext, to_relative, tree};
+use crate::vault::{fs_ops, images, note_name, parent, resolve_in_vault, strip_md_ext, to_relative, tree};
 
 /// The note open in the editor, which may have text that isn't saved yet.
 #[derive(Debug, Deserialize)]
@@ -73,12 +74,16 @@ pub fn rename(root: &Path, from: &str, to: &str, open: Option<&OpenNote>) -> App
     let (from, to) = (clean(from)?, clean(to)?);
 
     let old_paths = tree::collect_readable_files(root)?;
+    let images = tree::collect_images(root).unwrap_or_default();
     fs_ops::rename_entry(root, &from, &to)?;
-    let mut paths: Vec<String> = old_paths.iter().map(|path| moved(path, &from, &to)).collect();
-    paths.sort();
+    let all_moved = |paths: &[String]| {
+        let mut paths: Vec<String> = paths.iter().map(|path| moved(path, &from, &to)).collect();
+        paths.sort();
+        paths
+    };
 
-    let before = Resolver::new(old_paths.iter().map(String::as_str));
-    let after = Resolver::new(paths.iter().map(String::as_str));
+    let before = Files::new(&old_paths, &images);
+    let after = Files::new(&all_moved(&old_paths), &all_moved(&images));
     let mut out = Relinked::default();
 
     for old_path in &old_paths {
@@ -98,28 +103,13 @@ pub fn rename(root: &Path, from: &str, to: &str, open: Option<&OpenNote>) -> App
 
         let mut links = LinkChanges::default();
         let updated = markdown::retarget_links(&content, |target| {
-            let new = match target {
-                Target::Name(name) => {
-                    let note = moved(before.resolve(name)?, &from, &to);
-                    if after.resolve(name) == Some(&note) {
-                        return None; // still leads there
-                    }
-                    name_for(&note, name, &after)
-                }
-                Target::File(file) => {
-                    let (note, found) = before.follow(old_path, file)?;
-                    let note = moved(note, &from, &to);
-                    // Other apps may not look for it as widely, so it must not
-                    // become harder to find either.
-                    if after.follow(path, file).is_some_and(|(there, now)| there == note && now <= found) {
-                        return None;
-                    }
-                    file_for(&note, file, found, path, &after)
-                }
-            };
-            match &new {
-                Some(new) => links.add(target, new.clone()),
-                None => out.unlinkable = true,
+            let new = retarget(target, (old_path, &before), (path, &after), |there| moved(there, &from, &to));
+            let new = new.unwrap_or_else(|Unlinkable| {
+                out.unlinkable = true;
+                None
+            });
+            if let Some(new) = &new {
+                links.add(target, new.clone());
             }
             new
         });
@@ -144,28 +134,89 @@ fn moved(path: &str, from: &str, to: &str) -> String {
     }
 }
 
-/// A wikilink target that leads to `note`, written the way `old` was: a bare name if
-/// that is enough, and with the extension if it had one. None if there is none.
-fn name_for(note: &str, old: &str, resolver: &Resolver) -> Option<String> {
-    let path = strip_md_ext(note);
-    let name = note_name(note);
-    let extension = &old[strip_md_ext(old).len()..];
-    let candidates = if old.contains('/') { [path, name] } else { [name, path] };
-    candidates
-        .into_iter()
-        .map(|target| format!("{target}{extension}"))
-        .find(|target| {
-            target.trim() == target
-                && !target.contains(['[', ']', '|', '#', '^', '\\', '\n'])
-                && resolver.resolve(target) == Some(note)
-        })
+/// What links can lead to: the notes and the images in the vault.
+pub struct Files {
+    notes: Resolver,
+    images: Resolver,
 }
 
-/// A Markdown link target that leads from the note at `from` to `note`, written the
+impl Files {
+    /// From their paths, sorted.
+    pub fn new(notes: &[String], images: &[String]) -> Self {
+        let resolver = |paths: &[String]| Resolver::new(paths.iter().map(String::as_str));
+        Self { notes: resolver(notes), images: resolver(images) }
+    }
+}
+
+/// There is no way to write a link that leads to the file.
+#[derive(Debug)]
+pub struct Unlinkable;
+
+/// What `target`, in a note at the path and among the files in `from`, has to become
+/// for the ones in `to`, where each file is now where `moved` says. None if it still
+/// leads to the same file, or never led to any.
+pub fn retarget(
+    target: Target,
+    from: (&str, &Files),
+    to: (&str, &Files),
+    moved: impl Fn(&str) -> String,
+) -> Result<Option<String>, Unlinkable> {
+    let ((old_path, before), (path, after)) = (from, to);
+    let new = match target {
+        Target::Name(name) => {
+            let note = before.notes.resolve(name).map(&moved);
+            let image = || images::follow(&before.images, old_path, name).map(|(image, _)| moved(image));
+            let is_note = note.is_some();
+            let Some(file) = note.or_else(image) else { return Ok(None) };
+            let leads_there = |target: &str| match is_note {
+                true => after.notes.resolve(target) == Some(&file),
+                false => images::follow(&after.images, path, target).is_some_and(|(there, _)| there == file),
+            };
+            if leads_there(name) {
+                return Ok(None);
+            }
+            name_for(&file, name, leads_there)
+        }
+        Target::File(file) => {
+            let note = before.notes.follow(old_path, file).map(|found| (found, &after.notes));
+            let is_note = note.is_some();
+            let image = || images::follow(&before.images, old_path, file).map(|found| (found, &after.images));
+            let Some(((there, found), known)) = note.or_else(image) else { return Ok(None) };
+            let there = moved(there);
+            let follow = if is_note { Resolver::follow } else { images::follow };
+            // Other apps may not look for it as widely, so it must not become harder to
+            // find either.
+            if follow(known, path, file).is_some_and(|(now, by)| now == there && by <= found) {
+                return Ok(None);
+            }
+            file_for(&there, file, found, path, known)
+        }
+    };
+    new.map(Some).ok_or(Unlinkable)
+}
+
+/// A wikilink target for which `leads_there` (to `file`) is true, written the way `old`
+/// was: a bare name if that is enough, and with the extension if it had one. None if
+/// there is none.
+fn name_for(file: &str, old: &str, leads_there: impl Fn(&str) -> bool) -> Option<String> {
+    let path = strip_md_ext(file);
+    let name = note_name(file);
+    let extension = &old[strip_md_ext(old).len()..];
+    let [first, second] = if old.contains('/') { [path, name] } else { [name, path] };
+    // The last one is for an image that has a namesake next to the note.
+    let candidates = [first.to_string(), second.to_string(), format!("/{path}")];
+    candidates.into_iter().map(|target| target + extension).find(|target| {
+        target.trim() == target
+            && !target.contains(['[', ']', '|', '#', '^', '\\', '\n'])
+            && leads_there(target)
+    })
+}
+
+/// A Markdown link target that leads from the note at `from` to `file`, written the
 /// way `old` was, which was `found` so. None if there is none.
-fn file_for(note: &str, old: &str, found: Found, from: &str, resolver: &Resolver) -> Option<String> {
+fn file_for(file: &str, old: &str, found: Found, from: &str, resolver: &Resolver) -> Option<String> {
     let has_extension = strip_md_ext(old) != old;
-    let path = if has_extension { note } else { strip_md_ext(note) };
+    let path = if has_extension { file } else { strip_md_ext(file) };
     let as_before = match found {
         Found::FromNote => None,
         Found::InVault if old.starts_with('/') => Some(format!("/{path}")),
@@ -175,15 +226,7 @@ fn file_for(note: &str, old: &str, found: Found, from: &str, resolver: &Resolver
     as_before
         .into_iter()
         .chain([path_from(parent(from), path)])
-        .find(|target| resolver.follow(from, target).is_some_and(|(there, _)| there == note))
-}
-
-/// The target that a Markdown link to `file`, in the note at `from`, needs in the one
-/// at `to` to lead to the same note. None if it does, or doesn't lead to any.
-pub fn file_from(file: &str, from: &str, to: &str, resolver: &Resolver) -> Option<String> {
-    let (note, found) = resolver.follow(from, file)?;
-    let same = resolver.follow(to, file).is_some_and(|(there, now)| there == note && now <= found);
-    if same { None } else { file_for(note, file, found, to, resolver) }
+        .find(|target| resolver.follow(from, target).is_some_and(|(there, _)| there == file))
 }
 
 /// The path that leads from `folder` to `path`, both in the vault.
@@ -213,6 +256,15 @@ mod tests {
                 fs_ops::write_note(&root, path, content).unwrap();
             }
             Self(root)
+        }
+
+        fn with_images(self, paths: &[&str]) -> Self {
+            for path in paths {
+                let path = self.0.join(path);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, "x").unwrap();
+            }
+            self
         }
 
         fn rename(&self, from: &str, to: &str) -> Relinked {
@@ -282,6 +334,37 @@ mod tests {
         // A name that a wikilink can't have is fine here.
         assert!(!vault.rename("Dom.md", "C# [dom].md").unlinkable);
         assert!(vault.read("z/Novi plan (1).md").starts_with("[dom](../C%23%20[dom].md) [dom](/C%23%20[dom].md)"));
+    }
+
+    #[test]
+    fn images_stay_in_notes_that_move() {
+        let vault = Vault::new(&[
+            ("x/a.md", "![s](slike/š%201.png \"t\") ![[slike/š 1.png|300]] ![[š 1.png]] ![](/x/slike/š%201.png) ![](nema.png) ![](https://x.hr/a.png)"),
+            ("b.md", "[![s](x/slike/š%201.png)](x/a.md) `![](x/slike/š%201.png)` ![s][r]\n\n[r]: <x/slike/š 1.png>"),
+        ])
+        .with_images(&["x/slike/š 1.png"]);
+        // The note moves away from them.
+        assert_eq!(vault.rename("x/a.md", "y/z/a.md").updated, 2);
+        assert_eq!(
+            vault.read("y/z/a.md"),
+            "![s](../../x/slike/š%201.png \"t\") ![[slike/š 1.png|300]] ![[š 1.png]] ![](/x/slike/š%201.png) ![](nema.png) ![](https://x.hr/a.png)"
+        );
+        // Their folder moves.
+        assert_eq!(vault.rename("x/slike", "Sve slike").updated, 2);
+        assert_eq!(
+            vault.read("y/z/a.md"),
+            "![s](../../Sve%20slike/š%201.png \"t\") ![[slike/š 1.png|300]] ![[š 1.png]] ![](/Sve%20slike/š%201.png) ![](nema.png) ![](https://x.hr/a.png)"
+        );
+        assert_eq!(
+            vault.read("b.md"),
+            "[![s](Sve%20slike/š%201.png)](y/z/a.md) `![](x/slike/š%201.png)` ![s][r]\n\n[r]: <Sve slike/š 1.png>"
+        );
+        // A note and its images move together: nothing in it has to change.
+        assert_eq!(vault.rename("Sve slike", "y/z/slike").updated, 2);
+        let before = vault.read("y/z/a.md");
+        assert!(before.starts_with("![s](slike/š%201.png \"t\")"), "{before}");
+        assert_eq!(vault.rename("y/z", "w").updated, 2);
+        assert_eq!(vault.read("w/a.md"), before.replace("/y/z/", "/w/"));
     }
 
     #[test]
@@ -382,6 +465,11 @@ mod tests {
                             let start = ["", "", "../", "/"][random(4)];
                             format!("[x](<{start}{}{}.md>)", dirs[random(4) * random(2)], names[random(4)])
                         }));
+                        links.extend((0..4).map(|_| {
+                            let start = ["", "", "../", "/"][random(4)];
+                            let image = format!("{}{}.png", dirs[random(4) * random(2)], names[random(4)]);
+                            if random(2) > 0 { format!("![[{image}]]") } else { format!("![](<{start}{image}>)") }
+                        }));
                         notes.push((format!("{dir}{name}.md"), links.join("\n")));
                     }
                 }
@@ -390,11 +478,25 @@ mod tests {
                 continue;
             }
             let refs: Vec<(&str, &str)> = notes.iter().map(|(p, c)| (p.as_str(), c.as_str())).collect();
-            let vault = Vault::new(&refs);
+            let mut images: Vec<String> = Vec::new();
+            for dir in dirs {
+                images.extend(names.iter().filter(|_| random(3) > 1).map(|name| format!("{dir}{name}.png")));
+            }
+            let images: Vec<&str> = images.iter().map(String::as_str).collect();
+            let vault = Vault::new(&refs).with_images(&images);
             let leads_to = |vault: &Vault| -> Vec<(String, Vec<Option<String>>)> {
                 let index = crate::index::build(&vault.0).unwrap();
                 let files = tree::collect_files(&vault.0).unwrap();
+                let image = |path: &str, src: &str| {
+                    let src = src.replace('%', "%25");
+                    images::find(&vault.0, index.images(), path, &src).map(|path| path.replace(".png", ".image"))
+                };
                 let lead = |path: &str, link: &str| match link.strip_prefix("[x](<") {
+                    None if link.starts_with("![[") => image(path, link.trim_matches(['!', '[', ']'])),
+                    None if link.starts_with("![") => {
+                        let src = link.trim_start_matches("![](").trim_end_matches(')').trim_matches(['<', '>']);
+                        image(path, &percent_encoding::percent_decode_str(src).decode_utf8().unwrap())
+                    }
                     Some(file) => index.follow(path, file.strip_suffix(">)").unwrap())?.path,
                     None => index.resolve(link.trim_matches(['[', ']'])),
                 };

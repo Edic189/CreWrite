@@ -405,7 +405,7 @@ pub fn label_wikilinks(body: &str) -> String {
 pub enum Target<'a> {
     /// Of a `[[wikilink]]`.
     Name(&'a str),
-    /// Of a Markdown link to a file, decoded.
+    /// Of a Markdown link to a file, or of an image, decoded.
     File(&'a str),
 }
 
@@ -467,8 +467,8 @@ pub fn retarget_links(
     changed.then(|| frontmatter + &body)
 }
 
-/// Where in `body` the targets of Markdown links to files are written (without the
-/// heading), and what they are.
+/// Where in `body` the targets of Markdown links to files, and of images, are written
+/// (without the heading), and what they are.
 fn file_link_places(body: &str) -> Vec<(Range<usize>, String)> {
     let mut places = Vec::new();
     let mut add = |start: usize, dest_url: &str| {
@@ -495,7 +495,8 @@ fn file_link_places(body: &str) -> Vec<(Range<usize>, String)> {
         }
     };
 
-    for link in find_parts(body).file_links {
+    let parts = find_parts(body);
+    for link in parts.file_links.iter().chain(&parts.images) {
         if let Some(text_end) = link.text_end {
             if let Some(at) = body[text_end..link.range.end].find("](") {
                 add(text_end + at + 2, &link.dest_url);
@@ -612,6 +613,8 @@ struct Parts {
     literal: Vec<Range<usize>>,
     /// The Markdown links to files.
     file_links: Vec<FileLink>,
+    /// The images from files (`![x](y.png)`).
+    images: Vec<FileLink>,
 }
 
 struct FileLink {
@@ -628,12 +631,29 @@ fn find_parts(body: &str) -> Parts {
     let mut ranges: Vec<Range<usize>> =
         events.reference_definitions().iter().map(|(_, def)| def.span.clone()).collect();
     let mut file_links: Vec<FileLink> = Vec::new();
+    let mut images: Vec<FileLink> = Vec::new();
 
     for (event, range) in events {
-        // What is within the last link moves the end of its text.
-        if let Some(FileLink { range: link, text_end: Some(end), .. }) = file_links.last_mut() {
-            if range.start > link.start && range.end < link.end {
-                *end = range.end.max(*end);
+        // What is within the last link or image moves the end of its text.
+        for last in [file_links.last_mut(), images.last_mut()].into_iter().flatten() {
+            if let FileLink { range: link, text_end: Some(end), .. } = last {
+                if range.start > link.start && range.end < link.end {
+                    *end = range.end.max(*end);
+                }
+            }
+        }
+        if let Event::Start(Tag::Image { link_type: LinkType::Inline, dest_url, .. }) = &event {
+            if let Some(outer) = images.last_mut().filter(|outer| range.end < outer.range.end) {
+                outer.text_end = None; // an image in the text of an image: too much to follow
+            }
+            let is_embed = WIKILINK_RE.find(&body[range.clone()]).is_some_and(|m| m.start() == 1);
+            if let Some(target) = file_target(LinkType::Inline, dest_url).filter(|_| !is_embed) {
+                images.push(FileLink {
+                    target,
+                    dest_url: dest_url.to_string(),
+                    text_end: Some(range.start + 2),
+                    range: range.clone(),
+                });
             }
         }
         if let Event::Start(Tag::Link { link_type, dest_url, .. }) = &event {
@@ -682,7 +702,7 @@ fn find_parts(body: &str) -> Parts {
         }
     }
     ranges.sort_by_key(|range| range.start);
-    Parts { literal: ranges, file_links }
+    Parts { literal: ranges, file_links, images }
 }
 
 /// Transform one chunk of text: replace wikilinks/tags with inline HTML,
@@ -1222,7 +1242,7 @@ mod tests {
         };
         let new = |target: &str| format!("x: ({}%).md", target.replace('\\', "/"));
         let link = |target: String| Some(ResolvedLink { path: Some(target.clone()), target });
-        let (mut changed, mut left) = (0, 0);
+        let (mut changed, mut left, mut images) = (0, 0, 0);
         for _ in 0..6_000 {
             let md: String = (0..2 + random(16)).map(|_| PARTS[random(PARTS.len())]).collect();
             if md.contains("![") && md.contains("]:") {
@@ -1246,10 +1266,18 @@ mod tests {
             assert_eq!((&after.links, &after.tags), (&found.links, &found.tags), "{md:?} → {updated:?}");
             let before = super::render(&md, no_resolve, |target| link(new(target))).html;
             let after = super::render(&updated, no_resolve, |target| link(target.to_string())).html;
-            assert_eq!(before, after, "{md:?} → {updated:?}");
+            let src = Regex::new("src=\"([^\"]*)\"").unwrap();
+            assert_eq!(src.replace_all(&before, ""), src.replace_all(&after, ""), "{md:?} → {updated:?}");
+            for (before, after) in src.captures_iter(&before).zip(src.captures_iter(&after)) {
+                let file = |src: &str| file_target(LinkType::Inline, &src.replace("&amp;", "&"));
+                images += usize::from(before[1] != after[1]);
+                if before[1] != after[1] {
+                    assert_eq!(file(&after[1]), file(&before[1]).map(|src| new(&src)), "{md:?} → {updated:?}");
+                }
+            }
         }
         // Some places can't be told for sure, and are left as they were.
-        assert!(changed > 1000 && left < 5, "changed {changed}, left {left}");
+        assert!(changed > 1000 && images > 300 && left < 5, "changed {changed} ({images} images), left {left}");
     }
 
     #[test]
@@ -1279,7 +1307,9 @@ mod tests {
             ("[](Čaj%20(1).md)", "[](N%20%231.md)"),
             ("[x](Čaj%20(1).md&#35;h)", "[x](N%20%231.md&#35;h)"),
             ("[x](Čaj%20(1).md&num;h)", ""), // left as it is
-            ("[![](Čaj%20(1).md)](Čaj%20(1).md)", "[![](Čaj%20(1).md)](N%20%231.md)"),
+            ("[![](Čaj%20(1).md)](Čaj%20(1).md)", "[![](N%20%231.md)](N%20%231.md)"),
+            ("![a `](` b](Čaj%20(1).md \"t\") ![[Čaj (1).md]](Čaj%20(1).md)", "![a `](` b](N%20%231.md \"t\") ![[Čaj (1).md]](Čaj%20(1).md)"),
+            ("![a ![b](Čaj%20(1).md)](Čaj%20(1).md)", "![a ![b](N%20%231.md)](Čaj%20(1).md)"),
             ("> [x](\n> Čaj%20(1).md)", ""), // left as it is
             ("| a |\n|---|\n| [x](Čaj%20(1).md) |", "| a |\n|---|\n| [x](N%20%231.md) |"),
             ("[x][r] [r]\n\n[r]: Čaj%20(1).md#z 'T'\r\n[a\\]: b]: <Čaj (1).md>", "[x][r] [r]\n\n[r]: N%20%231.md#z 'T'\r\n[a\\]: b]: <N %231.md>"),
