@@ -1,6 +1,6 @@
 // Mermaid diagrams in a note that is being written.
 
-import type { EditorState, Text } from "@codemirror/state";
+import { type EditorState, Facet, type Text } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import type { SyntaxNode } from "@lezer/common";
 
@@ -30,6 +30,22 @@ export function diagramOf(state: EditorState, node: SyntaxNode): Diagram | null 
   return { from: state.doc.lineAt(node.from).from, to: state.doc.lineAt(node.to).to, source: text };
 }
 
+/** Open a diagram to be designed. It starts, or if `isEnd` ends, in the line at `at`. */
+export const designDiagram = Facet.define<(at: number, isEnd: boolean) => void>();
+
+/** The button on a drawing that opens it. */
+export function editButton(run: () => void): HTMLButtonElement {
+  const button = document.createElement("button");
+  button.className = "diagram-edit";
+  button.textContent = "Edit";
+  button.title = "Edit the diagram by its drawing";
+  button.addEventListener("click", (e) => {
+    e.stopPropagation(); // or it would go into the source
+    run();
+  });
+  return button;
+}
+
 export class DiagramWidget extends BlockWidget {
   protected readonly className = "cm-diagram";
   readonly isLight: boolean;
@@ -55,6 +71,8 @@ export class DiagramWidget extends BlockWidget {
       if (latest.get(box) !== this) return; // it was changed meanwhile
       if (typeof content === "string") box.innerHTML = content;
       else box.replaceChildren(content);
+      const design = view.state.facet(designDiagram)[0];
+      if (design) box.append(editButton(() => design(view.posAtDOM(box), this.isUnder)));
       view.requestMeasure();
     };
     const drawn = knownDiagram(source, isLight);

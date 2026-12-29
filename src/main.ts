@@ -42,6 +42,9 @@ import {
 } from "./types";
 import { Editor } from "./ui/editor";
 import { askExport, type ExportContext, type ExportOptions } from "./ui/export";
+import { Designer } from "./ui/designer";
+import { KINDS } from "./ui/diagramKinds";
+import type { DiagramPlace } from "./ui/diagramPlace";
 import { GraphView } from "./ui/graph";
 import { newNames, renamedHeadings, type Renaming } from "./ui/headingNames";
 import { iconSvg } from "./ui/icons";
@@ -224,6 +227,7 @@ const editor = new Editor(el.editorMount, el.noteScroll, {
   getPath: () => getState().activePath ?? "",
   onImages: (images) => void insertImages(images),
   onHeadingsRenamed: (renaming) => void findStaleLinks(renaming),
+  onDesign: designDiagram,
 });
 
 // Owns saving the open note: autosave, leaving a note, and outside changes.
@@ -256,6 +260,8 @@ const preview = new Preview(el.preview, el.noteScroll, {
   },
   onToggleTask: (index) => void toggleTask(index),
   onOpenExternal: (url) => void openExternal(url),
+  onDesign: (line) => editor.designLine(line),
+  hasDiagram: (line) => editor.hasDiagram(line),
 });
 // Editor vs. preview are mutually exclusive (no split): false = edit, true =
 // reading/preview. Start in edit mode.
@@ -284,6 +290,8 @@ const noteList = new NoteList(el.noteList, {
 const graph = new GraphView({
   onOpenNote: (path) => void openNote(path),
 });
+
+const designer = new Designer();
 
 // User settings — defaults mirror the Rust `Settings::default()`. Replaced by
 // the persisted values during init(); behavior fields are read at action time.
@@ -1248,6 +1256,21 @@ async function openExternal(url: string): Promise<void> {
   }
 }
 
+/** Put a diagram together, or change one that the note has. */
+function designDiagram(place: DiagramPlace): void {
+  const { activePath } = getState();
+  if (!activePath) return;
+  designer.open({
+    source: place.source ?? KINDS[0].source,
+    isNew: place.source === null,
+    write: (source) => getState().activePath === activePath && place.write(source),
+    done: () => {
+      place.done();
+      if (previewMode) void updatePreview();
+    },
+  });
+}
+
 /** Show how the notes are linked: all of them, or only those around `note`. */
 async function openGraph(note?: string): Promise<void> {
   const { vaultRoot, activePath } = getState();
@@ -2026,11 +2049,15 @@ void api.onVaultChanged((event) => void handleVaultChanged(event));
 
 // Blur and hide are reliable (the page isn't tearing down, so the async save
 // completes). beforeunload is best-effort only.
-window.addEventListener("blur", () => void session.save());
+const saveNow = () => {
+  designer.write();
+  void session.save();
+};
+window.addEventListener("blur", saveNow);
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden) void session.save();
+  if (document.hidden) saveNow();
 });
-window.addEventListener("beforeunload", () => void session.save());
+window.addEventListener("beforeunload", saveNow);
 
 /** What a key does together with ⌘ (or Ctrl). */
 function shortcut(e: KeyboardEvent): (() => void) | undefined {
@@ -2099,6 +2126,7 @@ void api.onBeforeClose(async () => {
   try {
     let safe = true; // an unexpected failure must not trap the user in the app
     try {
+      await designer.flush();
       if (!(await session.leave())) {
         closing = "asking";
         void api.declineQuit();

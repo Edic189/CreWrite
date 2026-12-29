@@ -42,6 +42,7 @@ What that means in practice:
 | To… | there is… |
 |---|---|
 | **Write** | Markdown that looks finished while you type: headings, tables, images, diagrams, formulas, callouts, tasks, properties. A `/` menu and a bar for selected text. |
+| **Draw** | Diagrams put together with the mouse: add shapes, connect them, name them. The note keeps plain Mermaid code, which you can copy. |
 | **Read** | One switch between writing and reading, at the same place in the note. Mermaid diagrams and formulas in both. |
 | **Connect** | `[[links]]` between notes, `#tags`, a list of the notes that mention this one, and a graph of them all. |
 | **Find** | Any note by a few letters of its name, or by what is written in it. |
@@ -139,6 +140,13 @@ takes the opposite stance:
   table; what you type or paste can't break it.
 - **Mermaid diagrams, drawn as you write them** — with the cursor in a ` ```mermaid `
   block the diagram is under its source and follows it; elsewhere it is in its place.
+- **Flowcharts put together by hand** — *Edit* on a diagram, or *Diagram* in the `/` menu
+  for a new one. Add a shape with a click or by dragging it in, draw an arrow from one to
+  another, double-click to write, and change shapes, colors, lines, groups and the
+  direction. The Mermaid code is beside it and changes both ways; copy it, or the drawing
+  as a picture. Only the part you change is changed in the code, `⌘/Ctrl+Z` takes back
+  each step, and in the note all of it is one. Mermaid places the shapes. Other kinds of
+  diagrams start from an example and are changed in the code, with the drawing beside it.
 - **Formulas, drawn as you write them** — LaTeX between `$` signs in text (`$a^2$`), or
   between `$$` on lines of its own, where the drawing is under the source as with
   diagrams. Prices stay prices: `5$, 10$` isn't a formula.
@@ -244,6 +252,10 @@ notes that mention it are listed at its end.
 
 ![A note with a diagram in reading mode, in the light theme](screenshots/mermaid.png)
 
+**Drawing** — a flowchart being put together, with its Mermaid code beside it.
+
+![A flowchart with a chosen shape, the shapes to add on the left and the code on the right](screenshots/diagram.png)
+
 **Graph** — how the notes are connected.
 
 ![The graph of notes and the links between them](screenshots/graph.png)
@@ -279,7 +291,7 @@ set it up.
 | Frontend        | Vanilla **TypeScript** + [Vite](https://vitejs.dev) |
 | Editor          | [CodeMirror 6](https://codemirror.net) |
 | Markdown        | [`pulldown-cmark`] (GFM) + [`ammonia`] (sanitizer) |
-| Diagrams        | [Mermaid](https://mermaid.js.org) (lazy-loaded) |
+| Diagrams        | [Mermaid](https://mermaid.js.org) (lazy-loaded), and [Visimer](https://github.com/inkeep/visimer) to change the code of a flowchart |
 | Formulas        | [KaTeX](https://katex.org) (lazy-loaded) |
 | Export          | [`docx-rs`] (DOCX) + [`genpdf`] (PDF) |
 | Versioning      | [`git2`] (vendored libgit2 — no system git) |
@@ -342,6 +354,13 @@ CreWrite/
 │       ├── liveDiagrams.ts  # Which blocks are diagrams, with blockWidget.ts
 │       ├── liveFormulas.ts  # The same for formulas
 │       ├── diagram.ts       # Draws a diagram, for all that show one
+│       ├── designer.ts      # The page where a diagram is put together
+│       ├── designerCanvas.ts # Its drawing: choosing, connecting, writing, zooming
+│       ├── flowchart.ts     # Changes in the code of a flowchart
+│       ├── flowModel.ts     # Checks them against what Mermaid reads
+│       ├── mermaidCode.ts   # The code beside the drawing
+│       ├── diagramKinds.ts  # What a new diagram can start as
+│       ├── diagramPlace.ts  # Where in the note it is, and how that gets the changes
 │       ├── formula.ts       # Draws a formula, for all that show one
 │       ├── cursorPlaces.ts  # Where the markup is shown: at the cursor
 │       ├── noteImage.ts     # Where an image in a note is loaded from
@@ -370,11 +389,11 @@ CreWrite/
 │       ├── graph.ts         # Graph view
 │       ├── graphLayout.ts   # Its force-directed layout
 │       ├── graphModel.ts    # Which notes and links it shows, and where labels fit
-│       ├── view.ts          # A page in place of the notes (settings, history, graph)
+│       ├── view.ts          # A page in place of the notes (settings, graph, …)
 │       ├── settings.ts      # Settings, with settingsList.ts for what can be set
 │       ├── controls.ts      # Switches, sliders and choices
 │       ├── export.ts        # Export dialog
-│       ├── mermaidImage.ts  # Draws diagrams for export
+│       ├── mermaidImage.ts  # Draws diagrams for export, or to copy
 │       ├── formulaImage.ts  # Draws formulas for export
 │       ├── vaultImage.ts    # Draws images from the vault for export
 │       ├── glyphImage.ts    # Draws emoji for PDF export
@@ -597,8 +616,8 @@ commercial service. See the [`LICENSE`](LICENSE) for the binding terms.
 
 Built on the shoulders of excellent open-source projects: [Tauri](https://tauri.app),
 [CodeMirror](https://codemirror.net), [pulldown-cmark][`pulldown-cmark`],
-[ammonia][`ammonia`], [Mermaid](https://mermaid.js.org), [KaTeX](https://katex.org),
-[docx-rs][`docx-rs`], [genpdf][`genpdf`], and the broader Rust and TypeScript communities.
+[ammonia][`ammonia`], [Mermaid](https://mermaid.js.org), [Visimer](https://github.com/inkeep/visimer),
+[KaTeX](https://katex.org), [docx-rs][`docx-rs`], [genpdf][`genpdf`], and the broader Rust and TypeScript communities.
 
 ---
 

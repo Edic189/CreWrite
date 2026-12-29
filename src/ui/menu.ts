@@ -21,26 +21,9 @@ let openAnchor: Anchor | null = null;
 
 /** Show a menu. If it is already open at that button, close it instead. */
 export function openMenu(anchor: Anchor, items: MenuItem[]): void {
-  const wasOpenHere = closeOpenMenu !== null && openAnchor === anchor;
-  closeOpenMenu?.();
-  if (wasOpenHere) return;
-
   const before = document.activeElement as HTMLElement | null;
-  const menu = document.createElement("div");
-  menu.className = "menu";
-  menu.setAttribute("role", "menu");
   const rows: { row: HTMLElement; choose: () => void }[] = [];
   let selected = -1;
-
-  const close = () => {
-    closeOpenMenu = openAnchor = null;
-    menu.remove();
-    document.removeEventListener("keydown", onKey, true);
-    document.removeEventListener("pointerdown", onPointer, true);
-    window.removeEventListener("blur", close);
-    window.removeEventListener("resize", close);
-    if ("setAttribute" in anchor) anchor.setAttribute("aria-expanded", "false");
-  };
   const select = (index: number) => {
     rows[selected]?.row.classList.remove("selected");
     selected = index;
@@ -58,11 +41,10 @@ export function openMenu(anchor: Anchor, items: MenuItem[]): void {
     e.preventDefault();
     e.stopPropagation(); // what is under the menu must not act on it
   };
-  const onPointer = (e: Event) => {
-    const target = e.target as Node;
-    const isOnButton = "contains" in anchor && anchor.contains(target);
-    if (!menu.contains(target) && !isOnButton) close();
-  };
+  const popped = pop(anchor, "menu", onKey);
+  if (!popped) return;
+  const { box: menu, close, show } = popped;
+  menu.setAttribute("role", "menu");
 
   for (const item of items) {
     const row = document.createElement("div");
@@ -95,15 +77,70 @@ export function openMenu(anchor: Anchor, items: MenuItem[]): void {
     menu.append(row);
   }
 
-  document.body.append(menu);
-  place(menu, anchor);
-  if ("setAttribute" in anchor) anchor.setAttribute("aria-expanded", "true");
-  document.addEventListener("keydown", onKey, true);
-  document.addEventListener("pointerdown", onPointer, true);
-  window.addEventListener("blur", close);
-  window.addEventListener("resize", close);
-  closeOpenMenu = close;
-  openAnchor = anchor;
+  show();
+}
+
+/** Show a few buttons at another one, like colours to choose from. `fill` puts them in the
+ * box, and gets what closes it. */
+export function openPanel(anchor: HTMLElement, className: string, fill: (close: () => void) => HTMLElement[]): void {
+  const buttons: HTMLElement[] = [];
+  const popped = pop(anchor, `menu ${className}`, (e) => {
+    const at = buttons.indexOf(document.activeElement as HTMLElement);
+    if (e.key === "Escape") {
+      popped?.close();
+      anchor.focus();
+    } else if (e.key === "ArrowRight" || e.key === "ArrowDown") buttons[(at + 1) % buttons.length]?.focus();
+    else if (e.key === "ArrowLeft" || e.key === "ArrowUp") buttons[(at + buttons.length - 1) % buttons.length]?.focus();
+    else return;
+    e.preventDefault();
+    e.stopPropagation();
+  });
+  if (!popped) return;
+  buttons.push(...fill(popped.close));
+  popped.box.append(...buttons);
+  popped.show();
+  buttons[0]?.focus({ preventScroll: true });
+}
+
+/** A box that is there until something else is clicked. Null if the one at `anchor` was
+ * open, which is closed now. */
+function pop(
+  anchor: Anchor,
+  className: string,
+  onKey: (e: KeyboardEvent) => void,
+): { box: HTMLElement; close: () => void; show: () => void } | null {
+  const wasOpenHere = closeOpenMenu !== null && openAnchor === anchor;
+  closeOpenMenu?.();
+  if (wasOpenHere) return null;
+
+  const box = document.createElement("div");
+  box.className = className;
+  const onPointer = (e: Event) => {
+    const target = e.target as Node;
+    const isOnButton = "contains" in anchor && anchor.contains(target);
+    if (!box.contains(target) && !isOnButton) close();
+  };
+  const close = () => {
+    closeOpenMenu = openAnchor = null;
+    box.remove();
+    document.removeEventListener("keydown", onKey, true);
+    document.removeEventListener("pointerdown", onPointer, true);
+    window.removeEventListener("blur", close);
+    window.removeEventListener("resize", close);
+    if ("setAttribute" in anchor) anchor.setAttribute("aria-expanded", "false");
+  };
+  const show = () => {
+    document.body.append(box);
+    place(box, anchor);
+    if ("setAttribute" in anchor) anchor.setAttribute("aria-expanded", "true");
+    document.addEventListener("keydown", onKey, true);
+    document.addEventListener("pointerdown", onPointer, true);
+    window.addEventListener("blur", close);
+    window.addEventListener("resize", close);
+    closeOpenMenu = close;
+    openAnchor = anchor;
+  };
+  return { box, close, show };
 }
 
 /** Put the menu at its anchor, but all of it within the window. */

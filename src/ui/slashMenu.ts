@@ -59,10 +59,23 @@ const BLOCKS = [
   block("Callout", CALLOUT, "> [!note]", "note box warning tip"),
   block("Table", TABLE),
   block("Code block", CODE, "```"),
-  block("Diagram", DIAGRAM, "```mermaid", "mermaid chart flowchart"),
   block("Formula", FORMULA, "$$", "math equation latex katex"),
   block("Divider", RULE, "---", "line rule"),
 ];
+
+/** A diagram is put together on its own page, but for one in a quote. */
+const diagram = (design: () => void): Entry => {
+  const isInQuote = ({ doc, selection }: EditorState) => doc.lineAt(selection.main.head).text.includes(">");
+  return {
+    label: "Diagram",
+    detail: "```mermaid",
+    words: "mermaid chart flowchart mindmap",
+    change: (state) => (isInQuote(state) ? insertBlock(state, DIAGRAM) : null),
+    run: ({ state }) => {
+      if (state.doc.lineAt(state.selection.main.head).text.trim() === "") design();
+    },
+  };
+};
 
 /** What fits within a line. */
 function inline(pickImages: () => void): Entry[] {
@@ -91,7 +104,7 @@ function choose(view: EditorView, { change, run }: Entry, from: number, to: numb
 }
 
 /** Completion source for the menu. */
-export function slashSource(pickImages: () => void) {
+export function slashSource(pickImages: () => void, design: () => void) {
   return ({ state, pos }: CompletionContext): CompletionResult | null => {
     const line = state.doc.lineAt(pos);
     const [, before, typed] = /^(.*?)\/([\p{L}\d ]{0,20})$/u.exec(state.sliceDoc(line.from, pos)) ?? [];
@@ -106,7 +119,7 @@ export function slashSource(pickImages: () => void) {
     const isEmpty = isAtStart && pos === line.to;
     const entries = [
       ...(isAtStart || isInItem ? KINDS : []),
-      ...(isEmpty ? BLOCKS : []),
+      ...(isEmpty ? [...BLOCKS, diagram(design)] : []),
       ...inline(pickImages),
       ...(isEmpty && textStart(state.doc) === 0 ? [PROPERTIES] : []),
     ];

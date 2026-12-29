@@ -6,34 +6,44 @@
 // force a light theme so diagrams read well on white export pages.
 
 import type { Drawing } from "../types";
-import { canvasToDrawing } from "./canvas";
+import { canvasToDrawing, drawPage } from "./canvas";
 import { renderDiagram } from "./diagram";
 
 /** Draw the diagram with the given `source`, or throw. */
 export async function drawMermaid(source: string): Promise<Drawing> {
-  const svg = await renderDiagram(source, {
+  const { image, width, height } = await loadSvg(await renderForPaper(source));
+  // At twice its size, so it prints crisp.
+  return canvasToDrawing(width, height, 2, (ctx) => ctx.drawImage(image, 0, 0, width, height));
+}
+
+/** Copy a diagram as a picture, for other programs. */
+export async function copyMermaid(source: string): Promise<void> {
+  const draw = async (): Promise<Blob> => {
+    const { image, width, height } = await loadSvg(await renderForPaper(source));
+    const canvas = drawPage(width, height, 2, (ctx) => ctx.drawImage(image, 0, 0, width, height));
+    return await new Promise((resolve, reject) => {
+      canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error("empty image"))), "image/png");
+    });
+  };
+  // The promise is what goes there: it is allowed only right after a click.
+  await navigator.clipboard.write([new ClipboardItem({ "image/png": draw() })]);
+}
+
+function renderForPaper(source: string): Promise<string> {
+  return renderDiagram(source, {
     theme: "neutral", // light, prints well on white paper
     flowchart: { htmlLabels: false },
     // Some diagram types read the flag at the top level too.
     htmlLabels: false,
   });
-  return await drawSvg(svg);
 }
 
-/** Draw an SVG string at twice its size, so it prints crisp. */
-function drawSvg(svg: string): Promise<Drawing> {
+function loadSvg(svg: string): Promise<{ image: HTMLImageElement; width: number; height: number }> {
   return new Promise((resolve, reject) => {
-    const { width, height } = svgSize(svg);
-    const img = new Image();
-    img.onload = () => {
-      try {
-        resolve(canvasToDrawing(width, height, 2, (ctx) => ctx.drawImage(img, 0, 0, width, height)));
-      } catch (e) {
-        reject(e instanceof Error ? e : new Error(String(e)));
-      }
-    };
-    img.onerror = () => reject(new Error("failed to rasterize SVG"));
-    img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
+    const image = new Image();
+    image.onload = () => resolve({ image, ...svgSize(svg) });
+    image.onerror = () => reject(new Error("failed to rasterize SVG"));
+    image.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
   });
 }
 

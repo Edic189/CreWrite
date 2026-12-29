@@ -2564,3 +2564,395 @@ summary.callout-title {
 .export-card .setting-row:last-of-type {
   border-bottom: none;
 }
+
+/* ---- Designing a diagram ---- */
+.designer .view-main {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: auto minmax(0, 1fr);
+  overflow: hidden;
+  scrollbar-gutter: auto;
+}
+.designer .view-side {
+  overflow-y: auto;
+}
+.designer-kinds {
+  padding-bottom: 4px;
+}
+.designer-kinds .list-control {
+  display: block;
+  margin: 0 8px;
+}
+.designer-kinds select {
+  width: 100%;
+}
+.designer .side-heading:first-child {
+  margin-top: 4px;
+}
+.designer-shapes {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 2px;
+}
+.designer-shape {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  padding: 10px 4px 8px;
+  border-radius: 8px;
+  font-size: 12px;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+.designer-shape:hover,
+.designer-shape[aria-pressed="true"] {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+.designer-shape svg,
+.designer-ghost svg {
+  width: 44px;
+  height: 28px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+.designer-palette .segments {
+  margin: 0 8px;
+}
+.designer-palette .segments label {
+  flex: 1;
+}
+.designer-palette .segments span {
+  min-width: 0;
+  padding: 5px 0;
+}
+.designer-about {
+  margin: 8px 10px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-dim);
+}
+.designer-palette[hidden],
+.designer-kinds[hidden],
+.designer-about[hidden],
+.designer-code[hidden],
+.designer-message[hidden],
+.designer-plus[hidden] {
+  display: none;
+}
+
+.designer-bar {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 52px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--border);
+}
+.designer-tools {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+}
+.designer-tools button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 6px;
+  font-size: 13px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.designer-tools button:hover,
+.designer-tools button[aria-expanded="true"] {
+  background: var(--bg-hover);
+}
+.designer-tools button.danger {
+  color: var(--error);
+}
+.designer-tools .icon {
+  width: 13px;
+  height: 13px;
+  color: var(--text-dim);
+}
+.designer-dot {
+  width: 14px;
+  height: 14px;
+  border: 1px solid var(--text-dim);
+  border-radius: 4px;
+}
+.designer-hint {
+  overflow: hidden;
+  padding-left: 6px;
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-dim);
+}
+.designer-bar-end {
+  display: flex;
+  align-items: center;
+  flex: none;
+}
+.designer-bar-end .modal-btn {
+  margin-left: 8px;
+}
+
+.designer-board {
+  position: relative;
+  min-width: 0;
+}
+.designer-canvas {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  outline: none;
+  background: radial-gradient(var(--border) 1px, transparent 1px) 0 0 / 22px 22px var(--bg);
+  cursor: grab;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+}
+.designer-canvas.moving {
+  cursor: grabbing;
+}
+.designer-canvas.linking {
+  cursor: crosshair;
+}
+.designer-stage {
+  position: absolute;
+  top: 0;
+  left: 0;
+}
+.designer-stage svg {
+  display: block;
+  overflow: visible;
+}
+.broken .designer-stage {
+  opacity: 0.35;
+}
+.broken .designer-stage,
+.fixed .designer-stage,
+.designer-marks,
+.designer-wires {
+  pointer-events: none;
+}
+.designer-stage [data-entity] {
+  cursor: pointer;
+}
+.linking .designer-stage [data-entity] {
+  cursor: crosshair;
+}
+.designer-stage .designer-hit {
+  fill: none !important;
+  stroke: transparent !important;
+  stroke-width: 18px !important;
+  pointer-events: stroke;
+}
+.designer-stage path.chosen,
+.designer-stage path.flowchart-link:has(+ .designer-hit:hover) {
+  stroke: var(--accent) !important;
+}
+.designer-stage path.chosen {
+  stroke-width: 2.5px !important;
+}
+.designer-stage .edgeLabel.chosen .label {
+  color: var(--accent-text) !important;
+}
+.designer-stage .aimed > :is(rect, polygon, path, circle, ellipse, .label-container),
+.designer-stage .aimed > g > :is(path, circle) {
+  stroke: var(--accent) !important;
+  stroke-width: 3px !important;
+}
+.designer-marks,
+.designer-wires {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.designer-mark {
+  position: absolute;
+  border: 2px solid var(--accent);
+  border-radius: 9px;
+}
+.designer-wire {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 2px;
+}
+.designer-wires marker path {
+  fill: var(--accent);
+}
+.designer-plus {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--accent-contrast);
+  transform: translate(-50%, -50%);
+  cursor: pointer;
+}
+.designer-plus:hover {
+  background: var(--accent-hover);
+}
+.designer-plus .icon {
+  width: 16px;
+  height: 16px;
+  stroke-width: 2.6;
+}
+.designer-field {
+  position: absolute;
+  box-sizing: border-box;
+  padding: 5px 8px;
+  overflow: hidden;
+  resize: none;
+  border: 2px solid var(--accent);
+  border-radius: 7px;
+  outline: none;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-ui);
+  line-height: 1.4;
+  text-align: center;
+  white-space: pre;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.designer-ghost {
+  position: fixed;
+  z-index: 5;
+  color: var(--accent);
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+.designer-message {
+  position: absolute;
+  bottom: 16px;
+  left: 16px;
+  max-width: min(520px, calc(100% - 180px));
+  max-height: 40%;
+  padding: 9px 12px;
+  overflow: auto;
+  border-radius: 8px;
+  background: var(--bg-sidebar);
+  box-shadow: 0 0 0 1px var(--border), var(--shadow);
+  font-size: 13px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+}
+.designer-message.lasting {
+  color: var(--error);
+}
+
+.designer-code {
+  display: flex;
+  flex-direction: column;
+  width: clamp(240px, 32cqw, 380px);
+  min-height: 0;
+  border-left: 1px solid var(--border);
+  background: var(--pre-bg);
+}
+.designer-code header,
+.designer-code footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex: none;
+  padding: 10px 12px 10px 16px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.designer-code footer {
+  border-top: 1px solid var(--border);
+}
+.designer-code .modal-btn {
+  padding: 4px 12px;
+}
+.designer-code-text {
+  flex: 1;
+  min-height: 0;
+}
+.designer-code-mark {
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--accent) 24%, transparent);
+}
+
+/* In a small window the bar has room for what can't be done in another way. */
+@media (max-width: 920px) {
+  .designer {
+    grid-template-columns: 176px minmax(0, 1fr);
+  }
+  .designer-tools .by-hand {
+    display: none;
+  }
+}
+
+.designer-shape-panel {
+  grid-template-columns: repeat(4, 84px);
+  max-width: none;
+}
+.designer-colors {
+  display: flex;
+  gap: 6px;
+  min-width: 0;
+  padding: 10px;
+}
+.designer-color {
+  width: 26px;
+  height: 26px;
+  border: 1px solid rgba(0, 0, 0, 0.2);
+  border-radius: 7px;
+  cursor: pointer;
+}
+.designer-color.none {
+  border-color: var(--text-dim);
+  background: linear-gradient(to top right, transparent 47%, var(--error) 47% 53%, transparent 53%);
+}
+.designer-color[aria-pressed="true"],
+.designer-color:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* The button on a drawing in a note. */
+.cm-diagram,
+.mermaid-rendered {
+  position: relative;
+}
+.diagram-edit {
+  position: absolute;
+  top: 6px;
+  right: 0;
+  padding: 4px 12px;
+  border-radius: 6px;
+  background: var(--bg);
+  box-shadow: 0 0 0 1px var(--border);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--text);
+  opacity: 0;
+  cursor: pointer;
+  transition: opacity 0.12s;
+}
+:is(.cm-diagram, .mermaid-rendered):hover .diagram-edit,
+.cm-diagram-under .diagram-edit,
+.diagram-edit:focus-visible {
+  opacity: 1;
+}
+.diagram-edit:hover {
+  background: var(--bg-hover);
+}

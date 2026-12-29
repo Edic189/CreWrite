@@ -24,6 +24,7 @@ import {
   HighlightStyle,
   indentUnit,
   syntaxHighlighting,
+  syntaxTree,
 } from "@codemirror/language";
 import { highlightSelectionMatches, searchKeymap } from "@codemirror/search";
 import { Compartment, EditorSelection, EditorState, Prec } from "@codemirror/state";
@@ -39,14 +40,17 @@ import {
   type Command,
   type KeyBinding,
 } from "@codemirror/view";
+import type { SyntaxNode } from "@lezer/common";
 import { tags as t } from "@lezer/highlight";
 
+import { diagramAt, DiagramPlace } from "./diagramPlace";
 import { openDoc, replaceDoc, resettableHistory, usesCrlf } from "./docSwap";
 import { followHeadings, type PlacedHeading, type Renaming } from "./headingNames";
 import { findHeading, headingText } from "./headings";
 import { lineNumbers } from "./lineNumbers";
 import { isInCode, linkText } from "./blocks";
 import { cursor } from "./cursorPlaces";
+import { designDiagram } from "./liveDiagrams";
 import { liveView, notesChanged } from "./liveView";
 import { openMenu } from "./menu";
 import { noteSyntax, textStart } from "./noteSyntax";
@@ -78,6 +82,8 @@ export interface EditorCallbacks {
   /** Headings got other names, and the cursor has left them. None if they have their old
    * names again. */
   onHeadingsRenamed: (renaming: Renaming | null) => void;
+  /** A diagram is to be designed. */
+  onDesign: (place: DiagramPlace) => void;
 }
 
 // The app's colours (CSS variables resolve at render time). The editor is as high as
@@ -331,12 +337,13 @@ export class Editor {
         this.tab.of([EditorState.tabSize.of(4), indentUnit.of("    ")]),
         markdown({ base: markdownLanguage, codeLanguages: languages, extensions: noteSyntax }),
         this.live.of(this.liveView(false)),
+        designDiagram.of((at, isEnd) => this.design(at, isEnd)),
         selectionBar(link),
         syntaxHighlighting(appHighlight),
         appTheme,
         placeholder("Start writing…"),
         autocompletion({
-          override: [wikilinkSource(cb.getLinkTargets), tagSource(cb.getTags), slashSource(() => this.pickImages())],
+          override: [wikilinkSource(cb.getLinkTargets), tagSource(cb.getTags), slashSource(() => this.pickImages(), () => cb.onDesign(new DiagramPlace(this.view, null)))],
           icons: false,
         }),
         this.editable.of(EditorView.editable.of(false)),
@@ -648,6 +655,25 @@ export class Editor {
       userEvent: "input.paste",
       scrollIntoView: true,
     });
+  }
+
+  /** Whether a diagram starts in this line (from 0), and could be designed. */
+  hasDiagram(line: number): boolean {
+    return diagramAt(this.view.state, line + 1) !== null;
+  }
+
+  /** Design the diagram that starts in this line (from 0). */
+  designLine(line: number): void {
+    const place = diagramAt(this.view.state, line + 1);
+    if (place) this.cb.onDesign(new DiagramPlace(this.view, place));
+  }
+
+  private design(at: number, isEnd: boolean): void {
+    const { state } = this.view;
+    const inside = syntaxTree(state).resolveInner(at, isEnd ? -1 : 1);
+    for (let node: SyntaxNode | null = inside; node; node = node.parent) {
+      if (node.name === "FencedCode") return this.designLine(state.doc.lineAt(node.from).number - 1);
+    }
   }
 
   /** Focus the editor where it is scrolled to. */

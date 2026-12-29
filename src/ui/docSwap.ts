@@ -9,7 +9,7 @@ import {
   type TransactionSpec,
 } from "@codemirror/state";
 
-interface EditorLike {
+export interface EditorLike {
   readonly state: EditorState;
   dispatch(spec: TransactionSpec): void;
 }
@@ -43,8 +43,15 @@ export function openDoc(
 /** Replace the text of the note that's already open, as one undoable step. Only
  * the part that differs is changed, so the cursor stays where it was. */
 export function replaceDoc(view: EditorLike, content: string): void {
-  const before = view.state.doc.toString();
   const after = content.replace(/\r\n?/g, "\n"); // as the document stores it
+  view.dispatch({
+    changes: difference(view.state.doc.toString(), after),
+    annotations: isolateHistory.of("full"),
+  });
+}
+
+/** The one part to change, to have `after` in place of `before`. */
+export function difference(before: string, after: string): { from: number; to: number; insert: string } {
   const shorter = Math.min(before.length, after.length);
   let start = 0;
   while (start < shorter && before[start] === after[start]) start++;
@@ -52,10 +59,7 @@ export function replaceDoc(view: EditorLike, content: string): void {
   while (end < shorter - start && before[before.length - 1 - end] === after[after.length - 1 - end]) {
     end++;
   }
-  view.dispatch({
-    changes: { from: start, to: before.length - end, insert: after.slice(start, after.length - end) },
-    annotations: isolateHistory.of("full"),
-  });
+  return { from: start, to: before.length - end, insert: after.slice(start, after.length - end) };
 }
 
 /** Does this text end its lines the way Windows does? The editor itself doesn't

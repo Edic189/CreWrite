@@ -14,15 +14,16 @@
   "dependencies": {
     "@codemirror/autocomplete": "^6",
     "@codemirror/commands": "^6",
+    "@codemirror/lang-markdown": "^6",
     "@codemirror/language": "^6",
     "@codemirror/language-data": "^6",
-    "@codemirror/lang-markdown": "^6",
     "@codemirror/search": "^6",
     "@codemirror/state": "^6",
     "@codemirror/view": "^6",
     "@lezer/highlight": "^1",
     "@tauri-apps/api": "^2",
     "@tauri-apps/plugin-opener": "^2",
+    "@visimer/core": "2.1.0",
     "katex": "^0.16.47",
     "mermaid": "^11"
   },

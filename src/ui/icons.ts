@@ -1,6 +1,7 @@
 // The app's icons: lines on a 24 × 24 grid, in the colour of the text around them.
 
 const SHAPES = {
+  arrow: '<path d="M4 12h15M13 6l6 6-6 6"/>',
   back: '<path d="M15 6l-6 6 6 6"/>',
   book: '<path d="M12 7.500V20"/><path d="M3 5h6a3 3 0 0 1 3 3 3 3 0 0 1 3-3h6v13h-7a2 2 0 0 0-2 2 2 2 0 0 0-2-2H3z"/>',
   calendar: '<rect x="3.500" y="5" width="17" height="15.500" rx="2.500"/><path d="M3.500 10h17M8 3v4M16 3v4"/>',
@@ -23,10 +24,12 @@ const SHAPES = {
   newNote: '<path d="M12 20h9"/><path d="M16.500 3.500a2.100 2.100 0 0 1 3 3L7 19l-4 1 1-4z"/>',
   notes: '<path d="M8 6h12M8 12h12M8 18h12M4 6v.01M4 12v.01M4 18v.01"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
+  redo: '<path d="M15 5l4 4-4 4"/><path d="M19 9H10a5 5 0 0 0 0 10h4"/>',
   settings: '<path d="M4 7h9M18 7h2M4 17h2M11 17h9"/><circle cx="15.500" cy="7" r="2.300"/><circle cx="8.500" cy="17" r="2.300"/>',
   tag: '<path d="M5 9h14M5 15h14M10 4L8 20M16 4l-2 16"/>',
   text: '<path d="M3.500 18L8.500 6l5 12M5.200 14h6.600"/><circle cx="17.500" cy="15" r="3"/><path d="M20.500 12v6"/>',
   theme: '<circle cx="12" cy="12" r="8.500"/><path d="M12 3.500v17a8.500 8.500 0 0 0 0-17z" fill="currentColor"/>',
+  undo: '<path d="M9 5L5 9l4 4"/><path d="M5 9h9a5 5 0 0 1 0 10h-4"/>',
 } as const;
 
 export type IconName = keyof typeof SHAPES;

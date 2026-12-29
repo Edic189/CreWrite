@@ -11,6 +11,7 @@ import { calloutLook } from "./callouts";
 import { diagramError, drawDiagram, isLightTheme } from "./diagram";
 import { showFormula } from "./formula";
 import { findHeading } from "./headings";
+import { editButton } from "./liveDiagrams";
 import { ascending, lineAt, type LinePlace, topOf } from "./lineMap";
 import { decodePart, showImage } from "./noteImage";
 
@@ -26,6 +27,10 @@ export interface PreviewCallbacks {
   onToggleTask: (index: number) => void;
   /** An external link (http/mailto) was clicked → open it outside the app. */
   onOpenExternal: (url: string) => void;
+  /** Design the diagram whose source starts in this line (from 0). */
+  onDesign?: (line: number) => void;
+  /** Whether that can be done with this one. */
+  hasDiagram?: (line: number) => boolean;
 }
 
 /** Copy text to the clipboard, with a fallback for older webviews. */
@@ -312,15 +317,19 @@ export class Preview {
   private async renderMermaid(): Promise<void> {
     for (const code of Array.from(this.bodyEl.querySelectorAll<HTMLElement>("code.language-mermaid"))) {
       const host = code.closest("pre") ?? code;
+      const figure = document.createElement("div");
+      figure.className = "mermaid-rendered";
+      if (host.dataset.lines) figure.dataset.lines = host.dataset.lines;
       try {
-        const figure = document.createElement("div");
-        figure.className = "mermaid-rendered";
-        if (host.dataset.lines) figure.dataset.lines = host.dataset.lines;
         figure.innerHTML = await drawDiagram(code.textContent ?? "", isLightTheme());
         host.replaceWith(figure);
       } catch (error) {
-        host.replaceWith(diagramError(error));
+        figure.replaceChildren(diagramError(error));
+        host.replaceWith(figure);
       }
+      const line = parseInt(figure.dataset.lines ?? "", 10);
+      const { onDesign, hasDiagram } = this.cb;
+      if (onDesign && hasDiagram?.(line)) figure.append(editButton(() => onDesign(line)));
     }
   }
 

@@ -79,7 +79,7 @@ export function setKind(state: EditorState, kind: LineKind): TransactionSpec | n
 }
 
 /** Put a block in the line of the cursor, which has nothing but the marks of quotes in it.
- * `¦` in `block` is where the cursor goes. */
+ * `¦` in `block` is where the cursor goes, or else to the line under it. */
 export function insertBlock(state: EditorState, block: string): TransactionSpec {
   const { doc } = state;
   const line = doc.lineAt(state.selection.main.head);
@@ -88,13 +88,13 @@ export function insertBlock(state: EditorState, block: string): TransactionSpec 
   const lines = [
     ...(isEmpty(line.number - 1) ? [] : [marks.trimEnd()]),
     ...block.split("\n").map((text) => marks + text),
-    // There is always a line under it to go on in.
-    ...(line.number < doc.lines && isEmpty(line.number + 1) ? [] : [marks.trimEnd()]),
-  ];
-  const text = lines.join("\n");
+  ].join("\n");
+  // There is always a line under it to go on in.
+  const text = line.number < doc.lines && isEmpty(line.number + 1) ? lines : `${lines}\n${marks.trimEnd()}`;
+  const at = text.indexOf("¦");
   return {
     changes: { from: line.from, to: line.to, insert: text.replace("¦", "") },
-    selection: { anchor: line.from + text.indexOf("¦") },
+    selection: { anchor: line.from + (at < 0 ? lines.length + 1 : at) },
   };
 }
 

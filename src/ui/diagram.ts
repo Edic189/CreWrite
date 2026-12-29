@@ -33,6 +33,16 @@ function render(source: string, config: MermaidConfig): Promise<Drawn> {
 
 const newId = () => `diagram-${count++}-`;
 
+/** What Mermaid reads in `source`: its kind, and its own model of it. Throws if it can't. */
+export function readDiagram(source: string): Promise<{ type: string; db: unknown }> {
+  const read = last.then(async () => {
+    const mermaid = (await import("mermaid")).default;
+    return await mermaid.mermaidAPI.getDiagramFromText(source);
+  });
+  last = read.catch(() => {});
+  return read;
+}
+
 export async function renderDiagram(source: string, config: MermaidConfig): Promise<string> {
   return (await render(source, config)).svg;
 }
@@ -55,11 +65,17 @@ export function knownDiagram(source: string, isLight: boolean): string | undefin
   return drawn?.svg.replaceAll(drawn.id, newId());
 }
 
+/** Mermaid's own dark look has groups and texts on arrows on a glaring grey. */
+const DARK: MermaidConfig = {
+  theme: "dark",
+  themeVariables: { clusterBkg: "rgba(255, 255, 255, 0.05)", clusterBorder: "#5c5f66", edgeLabelBackground: "#2a2b30" },
+};
+
 /** Draw a diagram for the screen, or throw. */
 export async function drawDiagram(source: string, isLight: boolean): Promise<string> {
   const key = keyOf(source, isLight);
   if (!known.has(key)) {
-    const drawn = await render(source, { theme: isLight ? "neutral" : "dark" });
+    const drawn = await render(source, isLight ? { theme: "neutral" } : DARK);
     known.set(key, drawn);
     if (known.size > MOST_KNOWN) known.delete(known.keys().next().value!);
   }
