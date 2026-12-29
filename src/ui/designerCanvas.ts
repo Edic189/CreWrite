@@ -1,27 +1,19 @@
 // The drawing of a diagram that is being designed: what is clicked, dragged and written on
-// it. Mermaid draws it and finds the places; here is only what lies over that. What a
-// gesture does to the diagram is up to `designer.ts`.
+// it. Mermaid draws it and finds the places; here is only what lies over that. What its
+// parts are and what a gesture does to them is up to the craft of its kind (`craft.ts`).
 
 import { make } from "./controls.ts";
-import type { Entity, Flowchart } from "./flowchart.ts";
-import { groupEntity, groupId, nodeEntity, nodeId, textOf } from "./flowchart.ts";
-import type { FlowModel } from "./flowModel.ts";
+import type { Craft, Entity, Part, Preview, Spot } from "./craft.ts";
 import { iconSvg } from "./icons.ts";
 
-export interface CanvasCallbacks {
-  /** Something was clicked: only it is chosen now, or, with `more`, it too. */
-  onSelect: (entity: Entity | null, more: boolean) => void;
-  onConnect: (from: string, to: string) => void;
-  /** An arrow was drawn to where there is nothing, or the + was clicked. */
-  onAdd: (from: string, group: string | null) => void;
-  onRename: (entity: Entity, text: string) => void;
-}
+/** What the canvas asks of the kind of diagram that is on it. */
+type Drawn = Pick<
+  Craft<never>,
+  "partsOf" | "textOf" | "plusAt" | "plusTitle" | "addTo" | "drag" | "drop" | "join" | "write" | "neighbour"
+>;
 
-/** What is at a place in the window. */
-export interface Spot {
-  node: string | null;
-  group: string | null;
-}
+/** Something was clicked: only it is chosen now, or, with `more`, it too. */
+type OnSelect = (entity: Entity | null, more: boolean) => void;
 
 /** Clicks and drags are told apart by how far the pointer went (px). */
 export const CLICK = 4;
@@ -46,6 +38,7 @@ export class DesignerCanvas {
   private marks = make("div", "designer-marks");
   private plus = make("button", "designer-plus");
   private wire = svgElement("path", { class: "designer-wire" });
+  private slot = make("div", "designer-slot");
   private svg: SVGSVGElement | null = null;
   /** The size of the drawing, and where it starts, in its own units. */
   private box = { left: 0, top: 0, width: 1, height: 1 };
@@ -53,22 +46,20 @@ export class DesignerCanvas {
   /** Keep everything in sight, until the user moves or zooms it. */
   private isFitting = true;
 
-  private parts = new Map<Entity, SVGGraphicsElement[]>();
+  private parts = new Map<Entity, Part>();
   /** Where they are in the drawing at its own size, once they have come to rest. */
   private places = new Map<Entity, DOMRect>();
   private selection: Entity[] = [];
-  private flow: Flowchart | null = null;
-  private isRight = false;
+  private craft: Drawn | null = null;
   private field: { box: HTMLTextAreaElement; done: (keep: boolean) => void; entity: Entity } | null = null;
-  /** Where an arrow is to come from that is waiting for the click on its end. */
-  private linking: string | null = null;
+  /** What waits for the click on what it is to be joined with. */
+  private linking: Entity | null = null;
 
-  constructor(private cb: CanvasCallbacks) {
+  constructor(private onSelect: OnSelect) {
     this.el.tabIndex = 0;
     this.el.setAttribute("role", "application");
     this.el.setAttribute("aria-label", "Drawing of the diagram");
     this.plus.innerHTML = iconSvg("plus");
-    this.plus.title = "Add the next one (Tab), or drag to connect";
     this.plus.tabIndex = -1;
     const wires = svgElement("svg", { class: "designer-wires" });
     const head = svgElement("marker", {
@@ -81,18 +72,18 @@ export class DesignerCanvas {
       orient: "auto-start-reverse",
     });
     head.append(svgElement("path", { d: "M0 0L10 5L0 10z" }));
-    this.wire.setAttribute("marker-end", "url(#designer-head)");
     this.wire.style.display = "none";
     wires.append(head, this.wire);
-    this.el.append(this.stage, this.marks, this.plus, wires);
+    this.slot.hidden = true;
+    this.el.append(this.stage, this.slot, this.marks, this.plus, wires);
     this.bindPointer();
     new ResizeObserver(() => this.svg && this.place()).observe(this.el);
   }
 
   // --- The drawing ----------------------------------------------------------
 
-  /** Show a drawing. `flow` and `model` are what is in it, if that can be changed here. */
-  show(markup: string, flow: Flowchart | null, model: FlowModel | null): void {
+  /** Show a drawing. With a craft it can be changed here. */
+  show(markup: string, craft: Drawn | null): void {
     const before = this.nodeCentres();
     const anchor = this.selection.find((entity) => this.parts.has(entity)) ?? [...this.parts.keys()][0];
     const anchorBefore = anchor && this.rectOf(anchor);
@@ -105,11 +96,12 @@ export class DesignerCanvas {
     this.box = isKnown ? { left, top, width, height } : { left: 0, top: 0, width: size.width || 1, height: size.height || 1 };
     this.svg.style.maxWidth = "none";
     this.svg.removeAttribute("height");
-    this.flow = flow;
-    this.isRight = /^(LR|RL)$/.test(flow?.graph.direction ?? "");
-    this.parts = flow && model ? this.partsOf(this.svg, flow, model) : new Map();
+    this.craft = craft;
+    this.parts = craft?.partsOf(this.svg) ?? new Map();
+    for (const [entity, { elements }] of this.parts) for (const element of elements) element.dataset.entity = entity;
+    this.plus.title = craft?.plusTitle ?? "";
     this.places = this.measure();
-    this.el.classList.toggle("fixed", !flow);
+    this.el.classList.toggle("fixed", !craft);
     const now = anchor && this.rectOf(anchor);
     if (!this.isFitting && now && anchorBefore) {
       // What one looks at stays where it was.
@@ -123,56 +115,13 @@ export class DesignerCanvas {
   clear(): void {
     this.stage.replaceChildren();
     this.svg = null;
-    this.flow = null;
+    this.craft = null;
     this.parts.clear();
     this.places.clear();
     this.isFitting = true;
     this.stopLinking();
     this.endRename(false);
     this.select([]);
-  }
-
-  /** Mermaid gives each part a name that tells what it is. */
-  private partsOf(svg: SVGSVGElement, flow: Flowchart, model: FlowModel): Map<Entity, SVGGraphicsElement[]> {
-    const parts = new Map<Entity, SVGGraphicsElement[]>();
-    const add = (entity: Entity, element: SVGGraphicsElement) => {
-      element.dataset.entity = entity;
-      parts.set(entity, [...(parts.get(entity) ?? []), element]);
-    };
-    const nameOf = (element: Element) => (element.id.startsWith(`${svg.id}-`) ? element.id.slice(svg.id.length + 1) : "");
-    const groups = new Set(flow.graph.subgraphs.map(({ id }) => id));
-    for (const element of svg.querySelectorAll<SVGGElement>("g.cluster")) {
-      if (groups.has(nameOf(element))) add(groupEntity(nameOf(element)), element);
-    }
-    for (const element of svg.querySelectorAll<SVGGElement>("g.node")) {
-      const id = /^flowchart-(.*)-\d+$/s.exec(nameOf(element))?.[1];
-      if (id !== undefined && flow.graph.nodeById.has(id)) add(nodeEntity(id), element);
-      else if (groups.has(nameOf(element))) add(groupEntity(nameOf(element)), element); // an empty one
-    }
-    const drawn = new Map<string, SVGGraphicsElement[]>();
-    for (const element of svg.querySelectorAll<SVGGraphicsElement>("g.edgePaths path[data-id], g.edgeLabels [data-id]")) {
-      const name = element.dataset.id!;
-      drawn.set(name, [...(drawn.get(name) ?? []), element]);
-    }
-    flow.graph.edges.forEach(({ entityId, source, target }, i) => {
-      // One that goes back to where it comes from is drawn in three pieces.
-      const loop = ["1", "mid", "2"].map((piece) => `${source}-cyclic-special-${piece}`);
-      const names = source === target && drawn.has(loop[0]) ? loop : [model.edges[i].id];
-      for (const element of names.flatMap((name) => drawn.get(name) ?? [])) {
-        const label = element.closest<SVGGElement>("g.edgeLabel");
-        if (label) add(entityId, label);
-        else {
-          // A line is too thin to be hit.
-          const wide = element.cloneNode() as SVGPathElement;
-          for (const name of ["id", "style", "marker-end", "marker-start"]) wide.removeAttribute(name);
-          wide.setAttribute("class", "designer-hit");
-          element.after(wide);
-          add(entityId, element);
-          wide.dataset.entity = entityId;
-        }
-      }
-    });
-    return parts;
   }
 
   /** Have the nodes glide to where they are now from where they were. */
@@ -182,7 +131,7 @@ export class DesignerCanvas {
     const now = this.nodeCentres();
     let hasMoved = false;
     for (const [entity, { x, y }] of now) {
-      const [element] = this.parts.get(entity)!;
+      const [element] = this.parts.get(entity)!.elements;
       const old = before.get(entity);
       if (!old) {
         element.animate([{ opacity: 0 }, { opacity: 1 }], timing);
@@ -205,7 +154,7 @@ export class DesignerCanvas {
   private nodeCentres(): Map<Entity, { x: number; y: number }> {
     const centres = new Map<Entity, { x: number; y: number }>();
     for (const entity of this.places.keys()) {
-      if (nodeId(entity) === null) continue;
+      if (!this.parts.get(entity)!.isNode) continue;
       const { left, top, width, height } = this.rectOf(entity)!;
       centres.set(entity, { x: left + width / 2, y: top + height / 2 });
     }
@@ -280,9 +229,9 @@ export class DesignerCanvas {
     svg.style.height = `${this.box.height}px`;
     const corner = svg.getBoundingClientRect();
     const places = new Map<Entity, DOMRect>();
-    for (const [entity, elements] of this.parts) {
+    for (const [entity, { elements, body }] of this.parts) {
       let [left, top, right, bottom] = [Infinity, Infinity, -Infinity, -Infinity];
-      for (const element of elements) {
+      for (const element of body ? [body] : elements) {
         const rect = element.getBoundingClientRect();
         if (rect.width === 0 && rect.height === 0) continue; // an arrow without a text has an empty one
         left = Math.min(left, rect.left);
@@ -293,6 +242,11 @@ export class DesignerCanvas {
       if (left <= right) places.set(entity, new DOMRect(left - corner.left, top - corner.top, right - left, bottom - top));
     }
     return places;
+  }
+
+  /** Where a part is on the drawing, in its own units. */
+  placeOf(entity: Entity): DOMRect | null {
+    return this.places.get(entity) ?? null;
   }
 
   /** Where a part is, from the corner of the canvas. */
@@ -307,10 +261,10 @@ export class DesignerCanvas {
     for (const element of this.stage.querySelectorAll(".chosen")) element.classList.remove("chosen");
     const boxes: HTMLElement[] = [];
     for (const entity of this.selection) {
-      const elements = this.parts.get(entity);
-      if (!elements) continue;
-      if (nodeId(entity) === null && groupId(entity) === null) {
-        for (const element of elements) element.classList.add("chosen");
+      const part = this.parts.get(entity);
+      if (!part) continue;
+      if (!part.isBox) {
+        for (const element of part.elements) element.classList.add("chosen");
         continue;
       }
       const rect = this.rectOf(entity);
@@ -323,18 +277,20 @@ export class DesignerCanvas {
     this.marks.replaceChildren(...boxes);
 
     const [entity] = this.selection;
-    const id = this.selection.length === 1 ? nodeId(entity) : null;
-    const rect = id !== null && !this.linking && !this.field ? this.rectOf(entity) : null;
-    this.plus.hidden = !rect;
-    if (!rect) return;
-    // Beside it: on the way of the diagram are its arrows.
-    const x = this.isRight ? rect.left + rect.width / 2 : rect.left + rect.width + 24;
-    const y = this.isRight ? rect.top + rect.height + 24 : rect.top + rect.height / 2;
+    const isFree = this.selection.length === 1 && this.linking === null && !this.field;
+    const rect = isFree ? this.rectOf(entity) : null;
+    const side = rect && this.craft ? this.craft.plusAt(entity) : null;
+    this.plus.hidden = !side;
+    if (!rect || !side) return;
+    const isBelow = side === "below";
+    const x = isBelow ? rect.left + rect.width / 2 : side === "left" ? rect.left - 24 : rect.left + rect.width + 24;
+    const y = isBelow ? rect.top + rect.height + 24 : rect.top + rect.height / 2;
     Object.assign(this.plus.style, { left: `${x}px`, top: `${y}px` });
   }
 
   /** The node that is next to `entity` in a direction. */
   neighbour(entity: Entity | undefined, key: string): Entity | null {
+    if (this.craft?.neighbour) return this.craft.neighbour(entity, key);
     const centres = this.nodeCentres();
     const from = entity && this.rectOf(entity);
     if (!from) return centres.keys().next().value ?? null;
@@ -360,8 +316,9 @@ export class DesignerCanvas {
    * there. */
   rename(entity: Entity, start?: string): void {
     this.endRename(true);
-    if (!this.flow || !this.parts.has(entity)) return;
-    const text = textOf(this.flow, entity);
+    const { craft } = this;
+    if (!craft || !this.parts.has(entity)) return;
+    const text = craft.textOf(entity);
     const box = make("textarea", "designer-field");
     box.rows = 1;
     box.value = start ?? text;
@@ -372,7 +329,7 @@ export class DesignerCanvas {
       this.field = null;
       box.remove();
       this.showMarks();
-      if (keep && box.value.trim() !== text.trim()) this.cb.onRename(entity, box.value);
+      if (keep && box.value.trim() !== text.trim()) craft.write(entity, box.value);
     };
     this.field = { box, done, entity };
     box.addEventListener("input", () => this.placeField());
@@ -401,29 +358,29 @@ export class DesignerCanvas {
   private placeField(): void {
     if (!this.field) return;
     const { box, entity } = this.field;
-    const isGroup = groupId(entity) !== null;
-    const label = this.parts.get(entity)?.find((element) => element.matches(".edgeLabel") && element.getBoundingClientRect().width > 0);
+    const { label, isTitled } = this.parts.get(entity) ?? {};
     const corner = this.el.getBoundingClientRect();
     const rect = label?.getBoundingClientRect();
-    const place = rect ? new DOMRect(rect.left - corner.left, rect.top - corner.top, rect.width, rect.height) : this.rectOf(entity);
+    const hasLabel = rect !== undefined && rect.width > 0;
+    const place = hasLabel ? new DOMRect(rect.left - corner.left, rect.top - corner.top, rect.width, rect.height) : this.rectOf(entity);
     if (!place) return;
     const size = Math.max(13, Math.min(22, 16 * this.camera.scale));
     box.style.fontSize = `${size}px`;
     // As big as what is written.
     box.style.width = "0";
     box.style.height = "0";
-    const width = Math.min(360, Math.max(110, isGroup || label ? 0 : place.width, box.scrollWidth + 4));
+    const width = Math.min(360, Math.max(110, isTitled || hasLabel ? 0 : place.width, box.scrollWidth + 4));
     box.style.width = `${width}px`;
     const height = box.scrollHeight + 2;
     box.style.height = `${height}px`;
     box.style.left = `${place.left + place.width / 2 - width / 2}px`;
-    box.style.top = `${isGroup ? place.top : place.top + place.height / 2 - height / 2}px`;
+    box.style.top = `${isTitled && !hasLabel ? place.top : place.top + place.height / 2 - height / 2}px`;
   }
 
-  // --- Drawing arrows -------------------------------------------------------
+  // --- Dragging -------------------------------------------------------------
 
-  /** Let the next click on a node be the end of an arrow from this one. */
-  link(from: string): void {
+  /** Let the next click say what this is to be joined with. */
+  link(from: Entity): void {
     this.linking = from;
     this.el.classList.add("linking");
     this.showMarks();
@@ -436,75 +393,92 @@ export class DesignerCanvas {
   stopLinking(): void {
     this.linking = null;
     this.el.classList.remove("linking");
-    this.showWire(null);
-    this.light(null);
+    this.preview(null);
     this.showMarks();
   }
 
-  /** What is at a place in the window. */
+  /** What is at a place in the window. Null if that isn't on the drawing. */
   spotAt(x: number, y: number): Spot | null {
     if (!this.el.contains(document.elementFromPoint(x, y))) return null;
-    const entity = this.entityAt(x, y) ?? "";
-    return { node: nodeId(entity), group: groupId(entity) };
+    const corner = this.el.getBoundingClientRect();
+    const { scale, left, top } = this.camera;
+    return { entity: this.entityAt(x, y), x: (x - corner.left - left) / scale, y: (y - corner.top - top) / scale };
   }
 
   private entityAt(x: number, y: number): Entity | null {
     return document.elementFromPoint(x, y)?.closest<SVGElement>("[data-entity]")?.dataset.entity ?? null;
   }
 
-  /** Show where something would be dropped. */
-  light(spot: Spot | null): void {
+  /** Show what a drop would do. A wire goes from a part to a place in the window. */
+  preview(preview: Preview | null, from: Entity | null = null, x = 0, y = 0): void {
     for (const element of this.stage.querySelectorAll(".aimed")) element.classList.remove("aimed");
-    if (!spot) return;
-    const entity = spot.node !== null ? nodeEntity(spot.node) : spot.group !== null ? groupEntity(spot.group) : "";
-    for (const element of this.parts.get(entity) ?? []) element.classList.add("aimed");
-  }
+    const { aimed, wire, slot } = preview ?? {};
+    for (const element of (aimed && this.parts.get(aimed)?.elements) || []) element.classList.add("aimed");
 
-  /** The arrow that is being drawn, from a node to a place in the window. */
-  private showWire(from: string | null, x = 0, y = 0): void {
-    const rect = from === null ? null : this.rectOf(nodeEntity(from));
+    this.slot.hidden = slot === undefined;
+    if (slot !== undefined) {
+      const { scale, left, top } = this.camera;
+      Object.assign(this.slot.style, { left: `${left}px`, top: `${top + slot * scale}px`, width: `${this.box.width * scale}px` });
+    }
+
+    const rect = wire && from !== null ? this.rectOf(from) : null;
     this.wire.style.display = rect ? "" : "none";
     if (!rect) return;
     const corner = this.el.getBoundingClientRect();
-    const [cx, cy] = [rect.left + rect.width / 2, rect.top + rect.height / 2];
-    const [dx, dy] = [x - corner.left - cx, y - corner.top - cy];
+    const [toX, toY] = [x - corner.left, y - corner.top];
+    const [cx, cy] = [rect.left + rect.width / 2, wire!.isLevel ? toY : rect.top + rect.height / 2];
+    const [dx, dy] = [toX - cx, toY - cy];
     // From its edge.
-    const part = Math.min(1, 1 / Math.max(Math.abs(dx) / (rect.width / 2 + 4), Math.abs(dy) / (rect.height / 2 + 4), 1e-6));
-    this.wire.setAttribute("d", `M${cx + dx * part} ${cy + dy * part}L${cx + dx} ${cy + dy}`);
+    const edge = 1 / Math.max(Math.abs(dx) / (rect.width / 2 + 4), Math.abs(dy) / (rect.height / 2 + 4), 1e-6);
+    const part = wire!.isLevel ? 0 : Math.min(1, edge);
+    this.wire.setAttribute("d", `M${cx + dx * part} ${cy + dy * part}L${toX} ${toY}`);
+    if (wire!.hasHead) this.wire.setAttribute("marker-end", "url(#designer-head)");
+    else this.wire.removeAttribute("marker-end");
   }
 
   // --- The pointer ----------------------------------------------------------
 
   private bindPointer(): void {
     const { el } = this;
-    let held: { from: string | null; entity: Entity | null; x: number; y: number; isDrag: boolean; isPlus: boolean } | null = null;
+    interface Held {
+      entity: Entity | null;
+      x: number;
+      y: number;
+      isDrag: boolean;
+      isPlus: boolean;
+      /** The part goes with the pointer. If not, the whole drawing does. */
+      isPart: boolean;
+    }
+    let held: Held | null = null;
 
     el.addEventListener("pointerdown", (e) => {
       if (e.button !== 0 || this.field?.box.contains(e.target as Node)) return;
       e.preventDefault(); // or texts in the drawing would get selected
       el.focus({ preventScroll: true });
       this.endRename(true);
-      const target = e.target as Element;
-      const isPlus = this.plus.contains(target);
+      const isPlus = this.plus.contains(e.target as Element);
       const entity = isPlus ? this.selection[0] : this.entityAt(e.clientX, e.clientY);
-      held = { from: entity && nodeId(entity), entity, x: e.clientX, y: e.clientY, isDrag: false, isPlus };
+      held = { entity, x: e.clientX, y: e.clientY, isDrag: false, isPlus, isPart: false };
       el.setPointerCapture(e.pointerId);
     });
     el.addEventListener("pointermove", (e) => {
       const { clientX: x, clientY: y } = e;
+      const { craft, linking } = this;
       if (!held) {
-        if (this.linking === null) return;
+        if (linking === null || !craft) return;
         const spot = this.spotAt(x, y);
-        this.light(spot?.node ? spot : null);
-        this.showWire(this.linking, x, y);
+        this.preview(spot && craft.drag(linking, spot, false), linking, x, y);
         return;
       }
       if (!held.isDrag && Math.hypot(x - held.x, y - held.y) < CLICK) return;
-      held.isDrag = true;
-      if (held.from !== null && this.linking === null) {
-        const spot = this.spotAt(x, y);
-        this.light(spot?.node === held.from ? null : spot);
-        this.showWire(held.from, x, y);
+      const spot = this.spotAt(x, y);
+      const canDrag = held.entity !== null && linking === null && craft !== null;
+      if (!held.isDrag) {
+        held.isDrag = true;
+        held.isPart = canDrag && spot !== null && craft.drag(held.entity!, spot, held.isPlus) !== null;
+      }
+      if (held.isPart && canDrag) {
+        this.preview(spot && craft.drag(held.entity!, spot, held.isPlus), held.entity, x, y);
         this.plus.hidden = true;
         return;
       }
@@ -517,27 +491,24 @@ export class DesignerCanvas {
     });
     const release = (e: PointerEvent, isDone: boolean) => {
       if (!held) return;
-      const { from, entity, isDrag, isPlus } = held;
+      const { entity, isDrag, isPlus, isPart } = held;
       held = null;
       el.classList.remove("moving");
-      const { linking } = this;
+      const { craft, linking } = this;
+      const spot = this.spotAt(e.clientX, e.clientY);
       if (!isDrag) {
         if (!isDone) return;
         if (linking !== null) {
           this.stopLinking();
-          if (from !== null) this.cb.onConnect(linking, from);
-        } else if (isPlus) this.cb.onAdd(from!, null);
-        else this.cb.onSelect(entity, e.shiftKey || e.metaKey || e.ctrlKey);
+          if (spot) craft?.join(linking, spot);
+        } else if (isPlus) craft?.addTo(entity!);
+        else this.onSelect(entity, e.shiftKey || e.metaKey || e.ctrlKey);
         return;
       }
-      if (from === null || linking !== null) return;
-      const spot = this.spotAt(e.clientX, e.clientY);
-      this.showWire(null);
-      this.light(null);
+      if (!isPart) return;
+      this.preview(null);
       this.showMarks();
-      if (!isDone || !spot || spot.node === from) return;
-      if (spot.node !== null) this.cb.onConnect(from, spot.node);
-      else this.cb.onAdd(from, spot.group);
+      if (isDone && spot) craft?.drop(entity!, spot, isPlus);
     };
     el.addEventListener("pointerup", (e) => release(e, true));
     el.addEventListener("pointercancel", (e) => release(e, false));

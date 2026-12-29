@@ -65,17 +65,51 @@ export function knownDiagram(source: string, isLight: boolean): string | undefin
   return drawn?.svg.replaceAll(drawn.id, newId());
 }
 
-/** Mermaid's own dark look has groups and texts on arrows on a glaring grey. */
+/** The colors of the branches of a mind map, of the parts of a timeline and such. In
+ * Mermaid's own looks they are black on black, or white on white. */
+const branches = (colors: string[], ink: string) =>
+  Object.fromEntries(colors.flatMap((color, i) => [[`cScale${i}`, color], [`cScalePeer${i}`, color], [`cScaleLabel${i}`, ink]]));
+
 const DARK: MermaidConfig = {
   theme: "dark",
-  themeVariables: { clusterBkg: "rgba(255, 255, 255, 0.05)", clusterBorder: "#5c5f66", edgeLabelBackground: "#2a2b30" },
+  themeVariables: {
+    // Groups and texts on arrows are on a glaring grey by themselves.
+    clusterBkg: "rgba(255, 255, 255, 0.05)",
+    clusterBorder: "#5c5f66",
+    edgeLabelBackground: "#2a2b30",
+    ...branches(
+      ["#4c5a68", "#5b4a7d", "#7a4a63", "#7d5240", "#6f6235", "#47663f", "#2f6664", "#3f6478", "#5d5580", "#74505a", "#5f5f45", "#3d5a80"],
+      "#eceef2",
+    ),
+    git0: "#dfe1e6", // the middle of a mind map
+    gitBranchLabel0: "#1c1c1f",
+    noteBkgColor: "#4a4530",
+    noteBorderColor: "#6d6646",
+    noteTextColor: "#f0ead2",
+  },
+};
+
+/** For light pages, and for paper. */
+export const LIGHT: MermaidConfig = {
+  theme: "neutral",
+  themeVariables: {
+    ...branches(
+      ["#d9dfe6", "#ddd3f3", "#f3d0e0", "#f6d7c3", "#f1e4b3", "#d3e6c8", "#c4e5e1", "#cbe2ee", "#dcd8f0", "#f0d6d9", "#e6e4c9", "#cfe0f5"],
+      "#26272b",
+    ),
+    git0: "#3a3d45",
+    gitBranchLabel0: "#ffffff",
+    noteBkgColor: "#fbf2cf",
+    noteBorderColor: "#e0d194",
+    noteTextColor: "#333333",
+  },
 };
 
 /** Draw a diagram for the screen, or throw. */
 export async function drawDiagram(source: string, isLight: boolean): Promise<string> {
   const key = keyOf(source, isLight);
   if (!known.has(key)) {
-    const drawn = await render(source, isLight ? { theme: "neutral" } : DARK);
+    const drawn = await render(source, isLight ? LIGHT : DARK);
     known.set(key, drawn);
     if (known.size > MOST_KNOWN) known.delete(known.keys().next().value!);
   }

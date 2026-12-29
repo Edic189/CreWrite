@@ -140,13 +140,20 @@ takes the opposite stance:
   table; what you type or paste can't break it.
 - **Mermaid diagrams, drawn as you write them** — with the cursor in a ` ```mermaid `
   block the diagram is under its source and follows it; elsewhere it is in its place.
-- **Flowcharts put together by hand** — *Edit* on a diagram, or *Diagram* in the `/` menu
-  for a new one. Add a shape with a click or by dragging it in, draw an arrow from one to
-  another, double-click to write, and change shapes, colors, lines, groups and the
-  direction. The Mermaid code is beside it and changes both ways; copy it, or the drawing
-  as a picture. Only the part you change is changed in the code, `⌘/Ctrl+Z` takes back
-  each step, and in the note all of it is one. Mermaid places the shapes. Other kinds of
-  diagrams start from an example and are changed in the code, with the drawing beside it.
+- **Diagrams put together by hand** — *Edit* on a diagram, or *Diagram* in the `/` menu
+  for a new one. The Mermaid code is beside the drawing and changes both ways; copy it, or
+  the drawing as a picture. Only the part you change is changed in the code, `⌘/Ctrl+Z`
+  takes back each step, and in the note all of it is one. Mermaid places the shapes.
+  - **Flowcharts** — add a shape with a click or by dragging it in, draw an arrow from one
+    to another, double-click to write, and change shapes, colors, lines, groups and the
+    direction.
+  - **Mind maps** — `Tab` adds an idea under the chosen one and `Enter` one next to it.
+    Drag an idea onto another to move it there with everything under it.
+  - **Sequence diagrams** — drag from one participant's line to another's for a message, at
+    the height where it happens, and drag messages up or down. `Tab` adds the answer.
+    Notes, loops, alternatives and numbers are there too.
+  - Other kinds start from an example and are changed in the code, with the drawing beside
+    it.
 - **Formulas, drawn as you write them** — LaTeX between `$` signs in text (`$a^2$`), or
   between `$$` on lines of its own, where the drawing is under the source as with
   diagrams. Prices stay prices: `5$, 10$` isn't a formula.
@@ -291,7 +298,7 @@ set it up.
 | Frontend        | Vanilla **TypeScript** + [Vite](https://vitejs.dev) |
 | Editor          | [CodeMirror 6](https://codemirror.net) |
 | Markdown        | [`pulldown-cmark`] (GFM) + [`ammonia`] (sanitizer) |
-| Diagrams        | [Mermaid](https://mermaid.js.org) (lazy-loaded), and [Visimer](https://github.com/inkeep/visimer) to change the code of a flowchart |
+| Diagrams        | [Mermaid](https://mermaid.js.org) (lazy-loaded), and [Visimer](https://github.com/inkeep/visimer) to change the code of flowcharts and sequence diagrams |
 | Formulas        | [KaTeX](https://katex.org) (lazy-loaded) |
 | Export          | [`docx-rs`] (DOCX) + [`genpdf`] (PDF) |
 | Versioning      | [`git2`] (vendored libgit2 — no system git) |
@@ -356,8 +363,13 @@ CreWrite/
 │       ├── diagram.ts       # Draws a diagram, for all that show one
 │       ├── designer.ts      # The page where a diagram is put together
 │       ├── designerCanvas.ts # Its drawing: choosing, connecting, writing, zooming
-│       ├── flowchart.ts     # Changes in the code of a flowchart
+│       ├── craft.ts         # What each kind of diagram has to know for that page
+│       ├── flowCraft.ts     # Flowcharts on the drawing, with shapes.ts to choose from
+│       ├── flowchart.ts     # Changes in their code
 │       ├── flowModel.ts     # Checks them against what Mermaid reads
+│       ├── mindCraft.ts     # Mind maps on the drawing, with mindmap.ts for the code
+│       ├── sequenceCraft.ts # Sequence diagrams, with sequence.ts for the code
+│       ├── plainText.ts     # Texts in the code with as few special signs as can be
 │       ├── mermaidCode.ts   # The code beside the drawing
 │       ├── diagramKinds.ts  # What a new diagram can start as
 │       ├── diagramPlace.ts  # Where in the note it is, and how that gets the changes

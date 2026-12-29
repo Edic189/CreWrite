@@ -7,7 +7,7 @@
 
 import type { Drawing } from "../types";
 import { canvasToDrawing, drawPage } from "./canvas";
-import { renderDiagram } from "./diagram";
+import { LIGHT, renderDiagram } from "./diagram";
 
 /** Draw the diagram with the given `source`, or throw. */
 export async function drawMermaid(source: string): Promise<Drawing> {
@@ -31,7 +31,7 @@ export async function copyMermaid(source: string): Promise<void> {
 
 function renderForPaper(source: string): Promise<string> {
   return renderDiagram(source, {
-    theme: "neutral", // light, prints well on white paper
+    ...LIGHT, // it prints well on white paper
     flowchart: { htmlLabels: false },
     // Some diagram types read the flag at the top level too.
     htmlLabels: false,

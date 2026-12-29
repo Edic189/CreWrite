@@ -2630,6 +2630,30 @@ summary.callout-title {
   min-width: 0;
   padding: 5px 0;
 }
+.designer-keys {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: center;
+  gap: 7px 10px;
+  margin: 2px 10px;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+.designer-keys dd {
+  margin: 0;
+}
+.designer-keys kbd {
+  font: inherit;
+  color: var(--text);
+}
+.designer-switch {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 12px 10px 4px;
+  font-size: 13px;
+}
 .designer-about {
   margin: 8px 10px;
   font-size: 13px;
@@ -2641,6 +2665,7 @@ summary.callout-title {
 .designer-about[hidden],
 .designer-code[hidden],
 .designer-message[hidden],
+.designer-slot[hidden],
 .designer-plus[hidden] {
   display: none;
 }
@@ -2758,12 +2783,19 @@ summary.callout-title {
   stroke-width: 18px !important;
   pointer-events: stroke;
 }
-.designer-stage path.chosen,
-.designer-stage path.flowchart-link:has(+ .designer-hit:hover) {
+/* The edges of a block are right beside the lines of participants. */
+.designer-stage .loopLine + .designer-hit {
+  stroke-width: 10px !important;
+}
+.designer-stage :is(path, line):is(.chosen, .aimed):not(.designer-hit),
+.designer-stage :is(path.flowchart-link, [data-et="message"], .loopLine):has(+ .designer-hit:hover) {
   stroke: var(--accent) !important;
 }
-.designer-stage path.chosen {
+.designer-stage :is(path, line).chosen:not(.designer-hit) {
   stroke-width: 2.5px !important;
+}
+.designer-stage text.chosen {
+  fill: var(--accent-text) !important;
 }
 .designer-stage .edgeLabel.chosen .label {
   color: var(--accent-text) !important;
@@ -2772,6 +2804,12 @@ summary.callout-title {
 .designer-stage .aimed > g > :is(path, circle) {
   stroke: var(--accent) !important;
   stroke-width: 3px !important;
+}
+.designer-slot {
+  position: absolute;
+  height: 0;
+  border-top: 2px dashed var(--accent);
+  pointer-events: none;
 }
 .designer-marks,
 .designer-wires {
