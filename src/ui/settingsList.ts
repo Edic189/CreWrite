@@ -2,18 +2,23 @@
 // list, and searches in it.
 
 import type { Settings, Theme } from "../types";
+import type { ColorKey } from "./colors.ts";
 import { FONT_GROUPS, type FontKey } from "./fonts.ts";
 import type { IconName } from "./icons.ts";
+import { isMac } from "./platform.ts";
 
 /** The settings whose value is a `T`. */
 type KeyOf<T> = { [K in keyof Settings]: Settings[K] extends T ? K : never }[keyof Settings];
 
-export type Setting = {
+interface Described {
   label: string;
   help?: string;
   /** Whether it has an effect with the other settings as they are. */
   works?: (settings: Settings) => boolean;
-} & (
+}
+
+/** One that is only a value. */
+export type PlainSetting = Described & (
   | { kind: "switch"; key: KeyOf<boolean> }
   /** A few choices side by side, or a list of them. */
   | { kind: "choice" | "list"; key: KeyOf<string | number>; options: [value: string | number, label: string][] }
@@ -25,17 +30,24 @@ export type Setting = {
       step: number;
       show: (value: number) => string;
     }
-  | { kind: "theme"; key: "theme" }
-  | { kind: "font"; key: FontKey }
-  | { kind: "accent"; key: "accentColor" }
 );
+
+export type Setting =
+  | PlainSetting
+  | (Described & ({ kind: "theme"; key: "theme" } | { kind: "font"; key: FontKey } | { kind: "colors"; key: "colors" }));
+
+interface SettingsGroup {
+  title?: string;
+  settings: Setting[];
+}
 
 export interface SettingsPage {
   name: string;
   icon: IconName;
+  about?: string;
   /** Shows a piece of a note above the settings, as they would make it look. */
   hasSample?: boolean;
-  groups: { title?: string; settings: Setting[] }[];
+  groups: SettingsGroup[];
   /** Shows the connection to GitHub below them. */
   hasGitHub?: boolean;
 }
@@ -57,6 +69,82 @@ export const THEMES: { value: Theme; label: string; light?: boolean }[] = [
   { value: "rose", label: "Rosé" },
 ];
 
+/** The colours that can be changed in each theme. */
+export const COLORS: { key: ColorKey; label: string; help?: string }[] = [
+  { key: "background", label: "Background", help: "Borders and shades follow it, and so does the text until you pick its color." },
+  { key: "columns", label: "Folders and notes", help: "The columns on the left." },
+  { key: "text", label: "Text" },
+  { key: "headings", label: "Headings", help: "Also the name of the note." },
+  { key: "accent", label: "Accent", help: "The open note, switches and buttons." },
+  { key: "links", label: "Links and tags" },
+  { key: "highlight", label: "Highlighted text", help: "What is between two pairs of ==." },
+  { key: "code", label: "Behind code" },
+];
+
+/** Whether the system makes the PDF from what the app shows. Elsewhere it is made in a
+ * simpler way, that knows nothing of these choices. */
+const isPrinted = (settings: Settings) => settings.exportFormat === "pdf" && isMac;
+const hasPages = (settings: Settings) => isPrinted(settings) || settings.exportFormat === "docx";
+const isDrawn = (settings: Settings) => isPrinted(settings) || settings.exportFormat === "html";
+
+/** The export: in the settings, and in its dialog. */
+export const EXPORT_GROUPS: SettingsGroup[] = [
+  {
+    settings: [
+      {
+        kind: "choice", key: "exportFormat", label: "File type",
+        options: [["pdf", "PDF"], ["docx", "Word"], ["html", "Web page"]],
+      },
+      {
+        kind: "switch", key: "exportCombine", label: "Several notes in one file",
+        help: "Otherwise a folder or a vault gives one file for each note.",
+      },
+    ],
+  },
+  {
+    title: "Look",
+    settings: [
+      {
+        kind: "choice", key: "exportPaper", label: "Paper", works: hasPages,
+        options: [["a4", "A4"], ["a5", "A5"], ["letter", "Letter"]],
+      },
+      { kind: "switch", key: "exportLandscape", label: "Landscape", works: hasPages },
+      {
+        kind: "choice", key: "exportMargins", label: "Margins", works: hasPages,
+        options: [["narrow", "Narrow"], ["normal", "Normal"], ["wide", "Wide"]],
+      },
+      {
+        kind: "slider", key: "exportFontSize", label: "Size of text", works: hasPages,
+        min: 8, max: 18, step: 1, show: (v) => `${v} pt`,
+      },
+      { kind: "switch", key: "exportPageNumbers", label: "Page numbers", works: hasPages },
+      {
+        kind: "choice", key: "exportColors", label: "Colors", works: isDrawn,
+        options: [["white", "White paper"], ["theme", "As in the app"]],
+      },
+    ],
+  },
+  {
+    title: "What goes in",
+    settings: [
+      { kind: "switch", key: "exportTitle", label: "Name of the note above it", works: (s) => isDrawn(s) || hasPages(s) },
+      {
+        kind: "switch", key: "exportContents", label: "Start with a list of headings",
+        works: (s) => isDrawn(s) || hasPages(s),
+      },
+      {
+        kind: "switch", key: "exportNewPage", label: "Start each note on a new page",
+        works: (s) => hasPages(s) && s.exportCombine,
+      },
+      {
+        kind: "switch", key: "exportStripFrontmatter", label: "Leave out properties",
+        help: "The part between the --- lines at the top of a note.",
+      },
+      { kind: "switch", key: "exportOpen", label: "Open it when it is done" },
+    ],
+  },
+];
+
 const usesGit = (settings: Settings) => settings.gitEnabled;
 
 export const SETTINGS_PAGES: SettingsPage[] = [
@@ -65,16 +153,7 @@ export const SETTINGS_PAGES: SettingsPage[] = [
     icon: "theme",
     groups: [
       { settings: [{ kind: "theme", key: "theme", label: "Theme" }] },
-      {
-        settings: [
-          {
-            kind: "accent",
-            key: "accentColor",
-            label: "Accent color",
-            help: "Links, tags and the open note. Each theme has its own until you pick one.",
-          },
-        ],
-      },
+      { settings: [{ kind: "colors", key: "colors", label: "Colors" }] },
     ],
   },
   {
@@ -225,22 +304,8 @@ export const SETTINGS_PAGES: SettingsPage[] = [
   {
     name: "Export",
     icon: "export",
-    groups: [
-      {
-        title: "What the export starts with",
-        settings: [
-          { kind: "choice", key: "exportFormat", label: "File type", options: [["pdf", "PDF"], ["docx", "Word"]] },
-          {
-            kind: "switch", key: "exportCombine", label: "Several notes in one file",
-            help: "Otherwise a folder or a vault gives one file for each note.",
-          },
-          {
-            kind: "switch", key: "exportStripFrontmatter", label: "Leave out properties",
-            help: "The part between the --- lines at the top of a note.",
-          },
-        ],
-      },
-    ],
+    about: "What an export starts with. All of this is in its dialog too, which keeps what you choose there.",
+    groups: EXPORT_GROUPS,
   },
 ];
 
@@ -250,6 +315,7 @@ export function findSettings(query: string): { page: SettingsPage; settings: Set
   const matches = (page: SettingsPage, setting: Setting) => {
     const options =
       setting.kind === "theme" ? THEMES.map((theme) => theme.label)
+      : setting.kind === "colors" ? COLORS.flatMap(({ label, help }) => [label, help])
       : setting.kind === "font" ? FONT_GROUPS.flatMap(({ name, fonts }) => ["Typeface", name, ...fonts])
       : [];
     const text = [page.name, setting.label, setting.help, ...options]

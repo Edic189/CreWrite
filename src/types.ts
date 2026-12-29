@@ -1,6 +1,8 @@
 // TypeScript mirrors of the Rust types returned over the Tauri bridge.
 // These MUST stay in sync with `src-tauri/src` (serde uses camelCase).
 
+import type { OwnColors } from "./ui/colors.ts";
+
 /** One entry in the vault explorer. Files have an empty `children` array. */
 export interface FileNode {
   /** Display name (final path segment). */
@@ -103,8 +105,8 @@ export interface Settings {
   /** Which look these are for (see `renewed` in Rust). */
   look: number;
   theme: Theme;
-  /** Hex accent override, or null to use the theme's accent. */
-  accentColor: string | null;
+  /** The colours that the user has changed, for each theme on its own. */
+  colors: Partial<Record<Theme, OwnColors>>;
   editorFontSize: number;
   /** The font of the text, of headings and of code: see `ui/fonts.ts`. */
   editorFontFamily: string;
@@ -133,16 +135,28 @@ export interface Settings {
   /** Ask for a description when committing, not only for a title. */
   gitDescription: boolean;
   confirmDiscard: boolean;
-  exportFormat: "pdf" | "docx";
+  /** What the next export starts with; the last one left it so. */
+  exportFormat: "pdf" | "docx" | "html";
   exportCombine: boolean;
   exportStripFrontmatter: boolean;
+  exportPaper: "a4" | "a5" | "letter";
+  exportLandscape: boolean;
+  exportMargins: "narrow" | "normal" | "wide";
+  /** In points. */
+  exportFontSize: number;
+  exportColors: "white" | "theme";
+  exportPageNumbers: boolean;
+  exportContents: boolean;
+  exportTitle: boolean;
+  exportNewPage: boolean;
+  exportOpen: boolean;
 }
 
 /** Defaults — must mirror the Rust `Settings::default()`. */
 export const DEFAULT_SETTINGS: Settings = {
   look: 1,
   theme: "dark",
-  accentColor: null,
+  colors: {},
   editorFontSize: 18,
   editorFontFamily: "serif",
   headingFontFamily: "",
@@ -171,6 +185,16 @@ export const DEFAULT_SETTINGS: Settings = {
   exportFormat: "pdf",
   exportCombine: true,
   exportStripFrontmatter: false,
+  exportPaper: "a4",
+  exportLandscape: false,
+  exportMargins: "normal",
+  exportFontSize: 11,
+  exportColors: "white",
+  exportPageNumbers: true,
+  exportContents: false,
+  exportTitle: true,
+  exportNewPage: false,
+  exportOpen: true,
 };
 
 /** App version + config location (from the `app_info` command). */
@@ -207,6 +231,49 @@ export interface ExportImages {
   formulas: Record<string, FormulaDrawing>;
   /** PNGs in base64. */
   glyphs: Record<string, string>;
+}
+
+/** A file that an export makes, with its notes as they are written. */
+export interface SourceFile {
+  name: string;
+  notes: { path: string; name: string; content: string }[];
+}
+
+/** A page of paper and its margins, in points. */
+export interface PaperPage {
+  width: number;
+  height: number;
+  top: number;
+  right: number;
+  bottom: number;
+  left: number;
+}
+
+/** What to export and how, for the files that the backend makes by itself. */
+export interface ExportOptions {
+  scope: "note" | "folder" | "vault";
+  /** Of the note or the folder; "" for the vault. */
+  path: string;
+  combine: boolean;
+  stripFrontmatter: boolean;
+  format: Settings["exportFormat"];
+  title: boolean;
+  contents: boolean;
+  newPage: boolean;
+  pageNumbers: boolean;
+  fontSize: number;
+  page: PaperPage;
+  /** The way Word knows them. */
+  fonts: { text: string; headings: string; code: string };
+}
+
+/** What a printed PDF gets besides what is on its pages. Colours go from 0 to 1. */
+export interface PdfFinish {
+  title: string;
+  page: PaperPage;
+  numbers: [number, number, number] | null;
+  background: [number, number, number] | null;
+  headings: { level: number; text: string }[];
 }
 
 export interface AppInfo {

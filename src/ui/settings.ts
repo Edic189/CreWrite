@@ -1,13 +1,16 @@
 // The settings: their pages on the left, the settings of one page on the right. Every
 // change is applied at once.
 
-import { DEFAULT_SETTINGS, type Settings } from "../types";
-import { type Control, list, make, radios, segments, settingRow, slider, switchControl } from "./controls.ts";
+import { DEFAULT_SETTINGS, type Settings, type Theme } from "../types";
+import { type Control, make, radios, settingRow } from "./controls.ts";
+import { type ColorKey, isHardToRead, readHex, shownColor } from "./colors.ts";
 import { fontButton } from "./fontPicker.ts";
 import { type FontKey, fontVariables } from "./fonts.ts";
 import { iconSvg } from "./icons.ts";
 import { confirmDialog } from "./modal.ts";
-import { findSettings, type Setting, SETTINGS_PAGES, type SettingsPage, THEMES } from "./settingsList.ts";
+import { applyColors, themeColors } from "./ownColors.ts";
+import { plainControl } from "./settingControl.ts";
+import { COLORS, findSettings, type Setting, SETTINGS_PAGES, type SettingsPage, THEMES } from "./settingsList.ts";
 import { View } from "./view.ts";
 
 export interface SettingsCallbacks {
@@ -33,6 +36,12 @@ const SAMPLE = `
   <code>code</code>.</p>
   <ul><li>The first settings below change the letters.</li><li>The last two change how
   long the lines get.</li></ul>`;
+
+/** Something of everything that has a colour. */
+const COLOR_SAMPLE = `
+  <h2>Heading</h2>
+  <p>Text with a <a>link</a>, a <span class="tag" data-tag="">#tag</span>, a <mark>highlighted
+  part</mark> and some <code>code</code>.</p>`;
 
 export class SettingsPanel {
   private view = new View("Settings");
@@ -113,8 +122,9 @@ export class SettingsPanel {
     if (this.view.isOpen && !this.search.value && this.shown !== "about" && this.shown.hasGitHub) this.render();
   }
 
-  private renderPage(page: HTMLElement, { name, groups, hasSample, hasGitHub }: SettingsPage): void {
+  private renderPage(page: HTMLElement, { name, about, groups, hasSample, hasGitHub }: SettingsPage): void {
     page.append(make("h1", "settings-title", name));
+    if (about) page.append(make("p", "settings-about", about));
     if (hasSample) {
       const text = make("div", "md-body sample-text");
       text.innerHTML = SAMPLE;
@@ -175,6 +185,7 @@ export class SettingsPanel {
 
   /** A setting, with a button to get its default back when it has another value. */
   private setting(setting: Setting): HTMLElement {
+    if (setting.kind === "colors") return this.colors();
     const { key, label, help, works } = setting;
     const control = this.control(setting) as Control<unknown>;
     const isWide = setting.kind === "theme";
@@ -203,26 +214,75 @@ export class SettingsPanel {
     return row;
   }
 
-  private control(setting: Setting): Control<never> {
+  /** The colours of the theme that is on, each with its own reset. */
+  private colors(): HTMLElement {
+    const own = () => this.settings.colors[this.settings.theme] ?? {};
+    const change = (key: ColorKey, color: string | undefined) => {
+      const { [key]: _old, ...others } = own();
+      this.changeColors(color === undefined ? others : { ...others, [key]: color });
+    };
+
+    const title = make("h2", "settings-group-title");
+    const resetAll = make("button", "setting-reset", "Reset all");
+    resetAll.type = "button";
+    resetAll.title = "Go back to the colors of the theme";
+    resetAll.addEventListener("click", () => this.changeColors({}));
+    this.syncs.push(() => {
+      title.textContent = `Colors of ${THEMES.find(({ value }) => value === this.settings.theme)?.label ?? "the theme"}`;
+      resetAll.hidden = Object.keys(own()).length === 0;
+    });
+
+    const text = make("div", "md-body color-sample");
+    text.innerHTML = COLOR_SAMPLE;
+    text.setAttribute("aria-hidden", "true");
+
+    const rows = COLORS.map(({ key, label, help = "" }) => {
+      const control = colorControl(label, (color) => change(key, color));
+      const row = settingRow(label, control as Control<never>, help || " ");
+      const note = row.querySelector<HTMLElement>(".setting-help")!;
+      const reset = make("button", "setting-reset", "Reset");
+      reset.type = "button";
+      reset.title = "Go back to the color of the theme";
+      reset.addEventListener("click", () => {
+        change(key, undefined);
+        control.el.querySelector("input")?.focus();
+      });
+      control.el.before(reset);
+      this.syncs.push(() => {
+        const theme = themeColors(this.settings.theme);
+        control.set(shownColor(key, theme, own()));
+        reset.hidden = own()[key] === undefined;
+        const isHard = isHardToRead(key, theme, own());
+        note.textContent = isHard ? "Hard to read on this background." : help;
+        note.hidden = !note.textContent;
+        note.classList.toggle("warning", isHard);
+      });
+      return row;
+    });
+    return make("div", "colors", make("div", "colors-head", title, resetAll), text, ...rows);
+  }
+
+  private changeColors(own: NonNullable<Settings["colors"][Settings["theme"]]>): void {
+    const { [this.settings.theme]: _old, ...others } = this.settings.colors;
+    this.update({ colors: Object.keys(own).length ? { ...others, [this.settings.theme]: own } : others });
+  }
+
+  private control(setting: Exclude<Setting, { kind: "colors" }>): Control<never> {
     const onChange = (value: unknown) => this.update({ [setting.key]: value });
     switch (setting.kind) {
-      case "switch":
-        return switchControl(onChange);
-      case "choice":
-        return segments(setting.options, onChange);
-      case "list":
-        return list(setting.options, onChange);
-      case "slider":
-        return slider(setting, (value) => onChange(Math.round(value * 10) / 10));
       case "theme":
-        return themeTiles(onChange) as Control<never>;
+        return themeTiles(onChange, (tiles) => {
+          this.syncs.push(() => {
+            for (const tile of tiles) applyColors(tile, tile.dataset.theme as Theme, this.settings.colors[tile.dataset.theme as Theme]);
+          });
+        }) as Control<never>;
       case "font": {
         const { key, label } = setting;
         const installed = () => (this.fonts ??= this.cb.onFonts());
         return fontButton({ key, label, installed, onTry: (font) => this.tryFont(key, font) }, onChange) as Control<never>;
       }
-      case "accent":
-        return accentWell(onChange) as Control<never>;
+      default:
+        return plainControl(setting, onChange);
     }
   }
 
@@ -257,31 +317,49 @@ export class SettingsPanel {
 }
 
 /** All themes, the light ones first, each drawn in its own colours. */
-function themeTiles(onChange: (theme: Settings["theme"]) => void): Control<Settings["theme"]> {
+function themeTiles(onChange: (theme: Theme) => void, onDrawn: (windows: HTMLElement[]) => void): Control<Theme> {
+  const windows: HTMLElement[] = [];
   const tiles = radios(
     "themes",
     THEMES.map((theme) => theme.value),
     (value) => {
       const window = make("span", "theme-window");
       window.dataset.theme = value;
+      windows.push(window);
       window.innerHTML = `<span><i></i><i></i><i></i></span><span><i></i><i></i><i></i></span><span>Ag<i></i><i></i><i></i></span>`;
       return make("span", "theme-tile", window, THEMES.find((theme) => theme.value === value)!.label);
     },
     onChange,
   );
+  onDrawn(windows);
   return tiles;
 }
 
-/** Opens the system's colour picker. Without a colour of its own it has the theme's. */
-function accentWell(onChange: (color: string) => void): Control<string | null> {
-  const well = make("input", "accent-well");
+/** Opens the system's colour picker, and has the colour's code beside it, to type or copy. */
+function colorControl(label: string, onChange: (color: string) => void): Control<string> {
+  const well = make("input", "color-well");
   well.type = "color";
+  well.setAttribute("aria-label", label);
   well.addEventListener("input", () => onChange(well.value));
+  const code = make("input", "color-code");
+  code.type = "text";
+  code.maxLength = 7;
+  code.spellcheck = false;
+  code.setAttribute("aria-label", `${label}, code of the color`);
+  code.addEventListener("input", () => {
+    const color = code.value.length >= 6 ? readHex(code.value) : null; // three digits may be half of six
+    if (color) onChange(color);
+  });
+  code.addEventListener("change", () => {
+    const color = readHex(code.value);
+    if (color) onChange(color);
+    code.value = well.value;
+  });
   return {
-    el: well,
+    el: make("span", "color-control", code, well),
     set: (color) => {
-      const shown = color ?? getComputedStyle(document.documentElement).getPropertyValue("--accent").trim();
-      if (well.value !== shown) well.value = shown;
+      if (well.value !== color) well.value = color;
+      if (document.activeElement !== code) code.value = color;
     },
     enable: () => {},
   };

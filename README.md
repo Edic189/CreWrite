@@ -49,8 +49,8 @@ What that means in practice:
 | **Keep safe** | Saves by itself, never leaves half a file, asks when another program changed the same note, deletes to the Trash. |
 | **Go back** | Git is built in. Commit with a title and a description, see what changed word by word, and bring back any earlier version of a note, or of all of them. |
 | **Have it everywhere** | Connect the notes to a private repository on GitHub, and open them on your other computers. Changes from two of them are put together. |
-| **Export** | PDF and Word, for one note, a folder or everything. Nothing else to install. |
-| **Make it yours** | 14 themes, your own accent color, the typeface, size and width of the text. |
+| **Export** | PDF, Word and web pages, for one note, a folder or everything. Nothing else to install. |
+| **Make it yours** | 14 themes, colors of your own, the typeface, size and width of the text. |
 
 The details are under [Features](#features).
 
@@ -246,16 +246,20 @@ takes the opposite stance:
   it. Deleted notes stay in the history.
 
 ### Export & compile
-- **Built-in export to DOCX and PDF** — fully compiled into the app, **no Pandoc or
-  any external tool required**. DOCX is generated with [`docx-rs`] and PDF with
-  [`genpdf`] (only the fonts a note uses are embedded).
-- **Formatting carries over** — headings, bold/italic, nested lists, blockquotes, code
-  blocks, real **tables** (bordered, with a bold header), **task-list checkboxes**
-  (☐ / ☑), emoji, **images** from the vault, **Mermaid diagrams** and **formulas** (as
-  pictures). In Word, headings, lists and links are Word's own; in PDF, a link's address is printed after
-  it. Images on the web export as their description.
-- Choose the **scope** (current note / a folder / the whole vault), **combine into one
-  document or one file per note**, and optionally **leave out the properties**.
+- **Built-in export to PDF, Word and web pages**, without Pandoc or any other tool.
+- **A PDF looks the way the note does when you read it** — your fonts, sharp formulas and
+  diagrams, links that work, also from note to note. The headings are listed beside it in
+  PDF readers. (On macOS, which prints it. On other systems a simpler PDF is made with
+  [`genpdf`].)
+- **A web page is one file** with its fonts and images in it, that any browser opens.
+- **In Word**, made with [`docx-rs`], headings, lists, tables, links and page numbers are
+  Word's own. Diagrams and formulas are pictures.
+- Choose the **paper**, its margins and the size of text, **white paper or the colors of the
+  app**, page numbers, a **list of headings** at the start, and a new page for each note.
+  The dialog remembers what you chose.
+- Export a **note, a folder or the whole vault**, into one file or one for each note, with or
+  without the properties.
+- **Print** a note (`⌘P`) with the system's dialog, on macOS.
 - **Join a folder** into a single Markdown file (each note prefixed with an `# H1`,
   frontmatter stripped) — great for assembling a long document from many notes.
 
@@ -266,7 +270,9 @@ takes the opposite stance:
 - **14 built-in themes** — the staples (Dark, Light, Grey, Forest, Winter, Sea, Retro,
   Summer) plus a fun set (Dracula, Nord, Gruvbox, Mocha, Neon, Rosé) — picked from
   visual color **swatches**.
-- **Custom accent color** that overrides the theme's accent.
+- **Colors of your own** for each theme: the background, the columns, text, headings, accent,
+  links, highlighted text and code. Text that you didn't color stays readable on a new
+  background, and CreWrite tells you when a color of yours is hard to read.
 - **39 fonts that come with the app**, from Literata and EB Garamond to Inter and JetBrains
   Mono, and those that are on the computer (listed on macOS, elsewhere by their name). The
   text, headings and code can each have their own, and a piece of a note shows a font before
@@ -307,14 +313,16 @@ back.
 
 ![The dialog for a commit, with a title and a description](screenshots/commit.png)
 
-**Settings** — 14 themes and an accent color of your own, and a sample of the text while you
-set it up.
+**Settings** — 14 themes, each with colors that you can change, and a sample of the text while
+you set it up.
 
 ![The settings with the 14 themes](screenshots/themes.png)
 
+![The colors of a theme, with a sample above them](screenshots/colors.png)
+
 ![The settings of the text, with a sample above them](screenshots/text.png)
 
-**Export** — to PDF or Word, from the app itself.
+**Export** — to PDF, Word or a web page, from the app itself.
 
 ![The export dialog](screenshots/export.png)
 
@@ -332,7 +340,7 @@ set it up.
 | Diagrams        | [Mermaid](https://mermaid.js.org) (lazy-loaded), and [Visimer](https://github.com/inkeep/visimer) to change the code of flowcharts and sequence diagrams |
 | Formulas        | [KaTeX](https://katex.org) (lazy-loaded) |
 | Fonts           | 39 free ones from [Fontsource](https://fontsource.org), read from the app itself |
-| Export          | [`docx-rs`] (DOCX) + [`genpdf`] (PDF) |
+| Export          | WebKit's printing + [`lopdf`] (PDF on macOS), [`genpdf`] (PDF elsewhere), [`docx-rs`] (Word) |
 | Versioning      | [`git2`] (vendored libgit2 — no system git) |
 | GitHub          | A [GitHub App](https://docs.github.com/en/apps) with device flow; requests through the system's `NSURLSession` |
 | Delete safety   | [`trash`] crate (OS Trash) |
@@ -341,6 +349,7 @@ set it up.
 [`pulldown-cmark`]: https://crates.io/crates/pulldown-cmark
 [`ammonia`]: https://crates.io/crates/ammonia
 [`docx-rs`]: https://crates.io/crates/docx-rs
+[`lopdf`]: https://crates.io/crates/lopdf
 [`genpdf`]: https://crates.io/crates/genpdf
 [`git2`]: https://crates.io/crates/git2
 [`trash`]: https://crates.io/crates/trash
@@ -447,9 +456,13 @@ CreWrite/
 │       ├── view.ts          # A page in place of the notes (settings, graph, …)
 │       ├── settings.ts      # Settings, with settingsList.ts for what can be set
 │       ├── controls.ts      # Switches, sliders and choices
+│       ├── colors.ts        # The user's own colors, with ownColors.ts to show them
 │       ├── fonts.ts         # The fonts to choose from, with fontFiles.ts for their files
 │       ├── fontPicker.ts    # The list of them
 │       ├── export.ts        # Export dialog
+│       ├── paper.ts         # Lays notes out for a PDF, for printing and for a web page
+│       ├── paperPage.ts     # Sizes of paper and margins
+│       ├── webPage.ts       # Puts those notes in one HTML file, with cssRules.ts
 │       ├── mermaidImage.ts  # Draws diagrams for export, or to copy
 │       ├── formulaImage.ts  # Draws formulas for export
 │       ├── vaultImage.ts    # Draws images from the vault for export
@@ -474,7 +487,7 @@ CreWrite/
         ├── index.rs         # Links / tags / backlinks / graph
         ├── relink.rs        # Updates links when a note is renamed or moved
         ├── search.rs        # Search in the text of all notes
-        ├── export/          # Markdown → DOCX / PDF
+        ├── export/          # Markdown → DOCX / PDF, and printing on macOS
         ├── compile.rs       # Concatenate a folder into one file
         ├── git.rs           # Commits and discards, with the built-in libgit2
         ├── git/history.rs   # Versions, and going back to them
@@ -558,10 +571,9 @@ cargo check                # fast Rust compile check (run inside src-tauri/)
    checkboxes, view frontmatter properties, and see diagrams and formulas.
 5. **Navigate your knowledge.** Click wikilinks and tags, see at the end of a note where
    it is mentioned, or open the **graph view** to see how notes connect.
-6. **Export** from the menu of a note, a folder or the vault — pick DOCX or PDF, a scope,
-   and whether to combine notes or leave out their properties. Or **join** a folder into a single
-   Markdown file.
-7. **Tune it** in Settings (lower left): theme, accent, typography and behavior.
+6. **Export** from the menu of a note, a folder or the vault — pick PDF, Word or a web page,
+   what goes in it and how it looks. Or **join** a folder into a single Markdown file.
+7. **Tune it** in Settings (lower left): theme, colors, typography and behavior.
 
 ---
 
@@ -572,6 +584,7 @@ cargo check                # fast Rust compile check (run inside src-tauri/)
 | Quick open a note | `⌘O` | `Ctrl+O` |
 | New note | `⌘N` | `Ctrl+N` |
 | Write / read | `⌘E` | `Ctrl+E` |
+| Print the note | `⌘P` | — |
 | Search in all notes | `⇧⌘F` | `Ctrl+Shift+F` |
 | Back / forward | `⌥⌘←` / `⌥⌘→` | `Ctrl+Alt+←` / `Ctrl+Alt+→` |
 | Next / previous note in the list | `↓` / `↑` | `↓` / `↑` |
@@ -615,7 +628,7 @@ cargo check                # fast Rust compile check (run inside src-tauri/)
 | Page | Setting | Description |
 |------|---------|-------------|
 | Appearance | Theme | One of 14. Dark at first. |
-| Appearance | Accent color | Your own instead of the theme's. |
+| Appearance | Colors | Background, folders and notes, text, headings, accent, links and tags, highlighted text, code. Kept for each theme. |
 | Text | Font / Font of headings / Font of code | How notes look, while writing and reading. One of the app's fonts or of the computer's. |
 | Text | Size / Line spacing | Of the text. Headings and code go with it. |
 | Text | Keep lines short / Column width | Keeps the text in a column in the middle of a wide window. |
@@ -636,9 +649,15 @@ cargo check                # fast Rust compile check (run inside src-tauri/)
 | Git | Ask for a description | Otherwise only for a title; a description can still be added. |
 | Git | Ask before discarding changes | Discarded edits can't be brought back. |
 | Git | GitHub | Where the vault is on GitHub, and who is signed in. |
-| Export | File type | PDF or Word. |
-| Export | Several notes in one file | Otherwise a folder gives one file for each note. |
+| Export | File type | PDF, Word or a web page. |
+| Export | Several notes in one file | Otherwise a folder or a vault gives one file for each note. |
+| Export | Paper / Landscape / Margins | A4, A5 or Letter, with narrow, normal or wide margins. |
+| Export | Size of text / Page numbers | In points. The numbers are below the text. |
+| Export | Colors | White paper, or as in the app. |
+| Export | Name of the note above it / Start with a list of headings | In a PDF the list has the numbers of the pages. |
+| Export | Start each note on a new page | When there are several in a file. |
 | Export | Leave out properties | The part between the `---` lines at the top of a note. |
+| Export | Open it when it is done | With the program that the computer has for it. |
 | About | — | Version, open vault, and where the settings are kept. |
 
 ---

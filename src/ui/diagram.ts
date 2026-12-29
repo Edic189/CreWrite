@@ -3,7 +3,6 @@
 import type { Mermaid, MermaidConfig } from "mermaid";
 
 import { axisFor, type GanttModel, keptModel } from "./diagramModels.ts";
-import { THEMES } from "./settingsList.ts";
 
 const GANTT_WIDTH = 800;
 
@@ -77,8 +76,7 @@ export async function renderDiagram(source: string, config: MermaidConfig): Prom
 
 /** Whether diagrams have to go with a light page. */
 export function isLightTheme(): boolean {
-  const theme = document.documentElement.dataset.theme;
-  return THEMES.some(({ value, light }) => value === theme && light);
+  return getComputedStyle(document.documentElement).colorScheme === "light";
 }
 
 /** The last diagrams, to have them at once when they are shown again. */

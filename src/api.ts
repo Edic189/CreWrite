@@ -11,6 +11,7 @@ import type {
   Changes,
   ExportImages,
   ExportImagesNeeded,
+  ExportOptions,
   FileNode,
   GitHubRepos,
   GitStatus,
@@ -21,8 +22,11 @@ import type {
   Place,
   Relinked,
   Renamed,
+  PaperPage,
+  PdfFinish,
   RenderedNote,
   Settings,
+  SourceFile,
   SignIn,
   SignInProgress,
   SyncAnswer,
@@ -193,41 +197,46 @@ export function githubCopy(url: string): Promise<string | null> {
   return invoke<string | null>("github_copy", { url });
 }
 
-/** Export notes to "docx"/"pdf" (built-in); resolves to #files written, or null if cancelled.
- * `images` is what `exportImagesNeeded` asked for, drawn. */
-export function exportDocuments(
-  scope: string,
-  path: string,
-  combine: boolean,
-  stripFrontmatter: boolean,
-  format: string,
-  images: ExportImages,
-): Promise<number | null> {
-  return invoke<number | null>("export_documents", {
-    scope,
-    path,
-    combine,
-    stripFrontmatter,
-    format,
-    ...images,
-  });
+/** The files that an export makes, and the notes in each. */
+export function exportSources(scope: string, path: string, combine: boolean): Promise<SourceFile[]> {
+  return invoke<SourceFile[]>("export_sources", { scope, path, combine });
 }
 
-/** What the export set needs drawn here, in the webview. */
-export function exportImagesNeeded(
-  scope: string,
-  path: string,
-  combine: boolean,
-  stripFrontmatter: boolean,
-  format: string,
-): Promise<ExportImagesNeeded> {
-  return invoke<ExportImagesNeeded>("export_images_needed", {
-    scope,
-    path,
-    combine,
-    stripFrontmatter,
-    format,
-  });
+/** Ask where the files called `names` go. False if cancelled. The commands below then
+ * write them there, by their index. */
+export function exportChoose(names: string[], format: string): Promise<boolean> {
+  return invoke<boolean>("export_choose", { names, format });
+}
+
+/** Have the backend make all the files. `images` is what `exportImagesNeeded` asked for,
+ * drawn. */
+export function exportDocuments(options: ExportOptions, images: ExportImages): Promise<void> {
+  return invoke<void>("export_documents", { options, ...images });
+}
+
+/** What these need drawn here, in the webview. */
+export function exportImagesNeeded(options: ExportOptions): Promise<ExportImagesNeeded> {
+  return invoke<ExportImagesNeeded>("export_images_needed", { options });
+}
+
+/** Make a PDF of what the window shows on paper, as file `index`; null only tries it out.
+ * Says on which page each heading is. */
+export function exportPrinted(index: number | null, how: PdfFinish): Promise<(number | null)[]> {
+  return invoke<(number | null)[]>("export_printed", { index, how });
+}
+
+export function exportWebPage(index: number, html: string): Promise<void> {
+  return invoke<void>("export_web_page", { index, html });
+}
+
+/** Open what was exported. */
+export function exportOpen(): Promise<void> {
+  return invoke<void>("export_open");
+}
+
+/** Let the user print what the window shows on paper. */
+export function printPage(page: PaperPage, title: string): Promise<void> {
+  return invoke<void>("print_page", { page, title });
 }
 
 /** Re-read the current vault's file tree. */

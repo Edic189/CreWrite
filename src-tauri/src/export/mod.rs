@@ -8,16 +8,20 @@
 
 mod blocks;
 mod docx;
+pub mod finish;
 mod pdf;
+#[cfg(target_os = "macos")]
+pub mod print;
 mod raster;
 
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use self::blocks::{Block, Picture, Shown, Span};
+use self::finish::Page;
 use crate::error::{AppError, AppResult};
 use crate::markdown;
 use crate::vault::{images, note_name, strip_md_ext, tree};
@@ -25,8 +29,41 @@ use crate::vault::{images, note_name, strip_md_ext, tree};
 /// One file to export: a note, or several put together.
 #[derive(Debug)]
 pub struct ExportDoc {
-    pub name: String,
-    blocks: Vec<Block>,
+    notes: Vec<Vec<Block>>,
+}
+
+/// What to export and how. Of a PDF that the webview makes, it knows only what is in it.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Options {
+    /// "note" | "folder" | "vault".
+    pub scope: String,
+    /// Of the note or the folder.
+    pub path: String,
+    /// All notes in one file, not each in its own.
+    pub combine: bool,
+    pub strip_frontmatter: bool,
+    /// "docx" | "pdf".
+    pub format: String,
+    /// The name of a note is above it. In a file with several it always is.
+    pub title: bool,
+    /// A list of the headings comes first.
+    pub contents: bool,
+    /// Every note starts on a page of its own.
+    pub new_page: bool,
+    pub page_numbers: bool,
+    /// Of the text, in points.
+    pub font_size: f64,
+    pub page: Page,
+    pub fonts: Fonts,
+}
+
+/// The names of fonts, the way Word knows them.
+#[derive(Debug, Deserialize)]
+pub struct Fonts {
+    pub text: String,
+    pub headings: String,
+    pub code: String,
 }
 
 /// What the webview drew, by what it shows.
@@ -88,11 +125,12 @@ pub struct ImagesNeeded {
     pub glyphs: Vec<String>,
 }
 
-/// Convert `doc` to the bytes of a `format` ("docx" | "pdf") file.
-pub fn convert(doc: &ExportDoc, format: &str, images: &Images) -> AppResult<Vec<u8>> {
-    match format {
-        "pdf" => pdf::render(&doc.blocks, images),
-        _ => docx::render(&doc.blocks, images),
+/// Convert `doc` to the bytes of a file. This is not how macOS gets its PDFs (see
+/// [`print`]), and in those made here most of the options do nothing.
+pub fn convert(doc: &ExportDoc, options: &Options, images: &Images) -> AppResult<Vec<u8>> {
+    match options.format.as_str() {
+        "pdf" => pdf::render(&doc.notes, images),
+        _ => docx::render(&doc.notes, options, images),
     }
 }
 
@@ -109,16 +147,18 @@ pub fn images_needed(docs: &[ExportDoc], format: &str) -> AppResult<ImagesNeeded
         }
     };
     for doc in docs {
-        blocks::visit(&doc.blocks, &mut |shown| match shown {
-            Shown::Text(text) => {
-                for glyph in scanner.iter().flat_map(|scanner| scanner.missing(text)) {
-                    add(&mut glyphs, &mut needed.glyphs, glyph);
+        for blocks in &doc.notes {
+            blocks::visit(blocks, &mut |shown| match shown {
+                Shown::Text(text) => {
+                    for glyph in scanner.iter().flat_map(|scanner| scanner.missing(text)) {
+                        add(&mut glyphs, &mut needed.glyphs, glyph);
+                    }
                 }
-            }
-            Shown::Diagram(source) => add(&mut diagrams, &mut needed.diagrams, source.trim()),
-            Shown::Picture(picture) => add(&mut pictures, &mut needed.pictures, &picture.path),
-            Shown::Formula(source) => add(&mut formulas, &mut needed.formulas, source),
-        });
+                Shown::Diagram(source) => add(&mut diagrams, &mut needed.diagrams, source.trim()),
+                Shown::Picture(picture) => add(&mut pictures, &mut needed.pictures, &picture.path),
+                Shown::Formula(source) => add(&mut formulas, &mut needed.formulas, source),
+            });
+        }
     }
     Ok(needed)
 }
@@ -159,14 +199,8 @@ fn unique_names(rels: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// Collect documents to export (see the command for parameter meaning).
-pub fn gather(
-    root: &Path,
-    scope: &str,
-    path: &str,
-    combine: bool,
-    strip_frontmatter: bool,
-) -> AppResult<Vec<ExportDoc>> {
+/// The files that an export makes: the name of each, and the notes that are in it.
+fn files(root: &Path, scope: &str, path: &str, combine: bool) -> AppResult<Vec<(String, Vec<String>)>> {
     let rels: Vec<String> = match scope {
         "note" => vec![path.to_string()],
         "folder" => {
@@ -181,50 +215,91 @@ pub fn gather(
     if rels.is_empty() {
         return Err(AppError::NotFound("nothing to export".into()));
     }
+    if !combine {
+        let names = unique_names(&rels);
+        return Ok(names.into_iter().zip(rels.into_iter().map(|rel| vec![rel])).collect());
+    }
+    let name = match scope {
+        "note" => note_name(path),
+        "folder" if !path.is_empty() => note_name(path),
+        _ => root.file_name().and_then(|name| name.to_str()).unwrap_or("vault"),
+    };
+    Ok(vec![(name.to_string(), rels)])
+}
 
+/// Fails on an unreadable note: exporting it as an empty one would look fine until
+/// someone opens it.
+fn read(root: &Path, rel: &str) -> AppResult<String> {
+    let abs = root.join(rel);
+    std::fs::read_to_string(&abs).map_err(|e| AppError::io(&abs, e))
+}
+
+/// A file to export, with its notes as they are written.
+#[derive(Debug, Serialize)]
+pub struct SourceFile {
+    pub name: String,
+    pub notes: Vec<SourceNote>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SourceNote {
+    pub path: String,
+    pub name: String,
+    pub content: String,
+}
+
+/// The files that an export makes, for the webview to draw.
+pub fn sources(root: &Path, scope: &str, path: &str, combine: bool) -> AppResult<Vec<SourceFile>> {
+    let note = |path: String| -> AppResult<SourceNote> {
+        Ok(SourceNote { name: note_name(&path).to_string(), content: read(root, &path)?, path })
+    };
+    files(root, scope, path, combine)?
+        .into_iter()
+        .map(|(name, notes)| Ok(SourceFile { name, notes: notes.into_iter().map(note).collect::<AppResult<_>>()? }))
+        .collect()
+}
+
+/// Read the notes to export.
+pub fn gather(root: &Path, options: &Options) -> AppResult<Vec<ExportDoc>> {
     let vault_images = OnceCell::new(); // looked up when there is one to find
     let find_picture = |note: &str, src: &str| {
         let known = vault_images.get_or_init(|| images::read_all(root).unwrap_or_default());
         images::find_known(root, known, note, src)
     };
 
-    // Fails on an unreadable note: exporting it as an empty one would look fine
-    // until someone opens it. Each is parsed on its own, so that an unclosed code
-    // block in one doesn't swallow the notes after it.
-    let read = |rel: &str, title: Option<&str>| -> AppResult<Vec<Block>> {
-        let abs = root.join(rel);
-        let raw = std::fs::read_to_string(&abs).map_err(|e| AppError::io(&abs, e))?;
+    // Each is parsed on its own, so that an unclosed code block in one doesn't swallow
+    // the notes after it.
+    let read = |rel: &str, has_title: bool| -> AppResult<Vec<Block>> {
+        let raw = read(root, rel)?;
         let (yaml, body) = markdown::split_frontmatter(&raw);
+        let text = blocks::to_blocks(body, &|src| find_picture(rel, src));
         let mut out = Vec::new();
-        if let Some(title) = title {
+        let title = note_name(rel);
+        if has_title && !starts_with_title(&text, title) {
             out.push(Block::Heading(1, vec![Span { text: title.to_string(), ..Span::default() }]));
         }
-        if let Some(yaml) = yaml.filter(|yaml| !strip_frontmatter && !yaml.trim().is_empty()) {
+        if let Some(yaml) = yaml.filter(|yaml| !options.strip_frontmatter && !yaml.trim().is_empty()) {
             out.push(blocks::code_block(yaml, false));
         }
-        out.extend(blocks::to_blocks(body, &|src| find_picture(rel, src)));
+        out.extend(text);
         Ok(out)
     };
 
-    if !combine {
-        return rels
-            .iter()
-            .zip(unique_names(&rels))
-            .map(|(rel, name)| Ok(ExportDoc { name, blocks: read(rel, None)? }))
-            .collect();
-    }
+    files(root, &options.scope, &options.path, options.combine)?
+        .into_iter()
+        .map(|(_, rels)| {
+            let has_title = options.title || rels.len() > 1;
+            let notes = rels.iter().map(|rel| read(rel, has_title)).collect::<AppResult<_>>()?;
+            Ok(ExportDoc { notes })
+        })
+        .collect()
+}
 
-    let multi = rels.len() > 1;
-    let notes = rels
-        .iter()
-        .map(|rel| read(rel, multi.then(|| note_name(rel))))
-        .collect::<AppResult<Vec<_>>>()?;
-    let name = match scope {
-        "note" => note_name(path).to_string(),
-        "folder" if !path.is_empty() => note_name(path).to_string(),
-        _ => "vault".to_string(),
-    };
-    Ok(vec![ExportDoc { name, blocks: notes.into_iter().flatten().collect() }])
+/// Whether a note already begins with its own name.
+fn starts_with_title(blocks: &[Block], title: &str) -> bool {
+    let Some(Block::Heading(1, spans)) = blocks.first() else { return false };
+    let text: String = spans.iter().map(|span| span.text.as_str()).collect();
+    text.trim().to_lowercase() == title.trim().to_lowercase()
 }
 
 #[cfg(test)]
@@ -233,7 +308,36 @@ mod tests {
 
     fn note(body: &str) -> ExportDoc {
         let blocks = blocks::to_blocks(body, &|src| src.starts_with("pic").then(|| src.to_string()));
-        ExportDoc { name: "n".into(), blocks }
+        ExportDoc { notes: vec![blocks] }
+    }
+
+    impl Options {
+        /// A note on a page like the one that Word files had at first.
+        pub fn for_tests(format: &str) -> Self {
+            Self {
+                scope: "vault".into(),
+                path: String::new(),
+                combine: true,
+                strip_frontmatter: false,
+                format: format.into(),
+                title: false,
+                contents: false,
+                new_page: false,
+                page_numbers: false,
+                font_size: 10.0,
+                page: Page { width: 595.3, height: 841.9, top: 99.25, right: 85.05, bottom: 85.05, left: 85.05 },
+                fonts: Fonts { text: "Georgia".into(), headings: "Georgia".into(), code: "Courier New".into() },
+            }
+        }
+    }
+
+    fn gather(root: &Path, scope: &str, path: &str, combine: bool, strip_frontmatter: bool) -> AppResult<Vec<ExportDoc>> {
+        let (scope, path) = (scope.to_string(), path.to_string());
+        super::gather(root, &Options { scope, path, combine, strip_frontmatter, ..Options::for_tests("docx") })
+    }
+
+    fn convert(doc: &ExportDoc, format: &str, images: &Images) -> AppResult<Vec<u8>> {
+        super::convert(doc, &Options::for_tests(format), images)
     }
 
     /// A PNG with an alpha channel, which a PDF can't have here.
@@ -340,12 +444,10 @@ mod tests {
         assert_eq!(docs.len(), 1);
         let text = |text: &str| vec![Span { text: text.into(), ..Span::default() }];
         assert_eq!(
-            docs[0].blocks,
+            docs[0].notes,
             [
-                Block::Heading(1, text("01")),
-                Block::Para(text("One")),
-                Block::Heading(1, text("02")),
-                Block::Para(text("Two")),
+                [Block::Heading(1, text("01")), Block::Para(text("One"))],
+                [Block::Heading(1, text("02")), Block::Para(text("Two"))],
             ]
         );
         let _ = std::fs::remove_dir_all(&root);
@@ -355,7 +457,7 @@ mod tests {
     fn frontmatter_is_shown_as_written_or_left_out() {
         let root = tmp();
         write(&root, "A.md", "---\ntitle: T\ntags: [a]\n---\nBody");
-        let blocks = |strip: bool| gather(&root, "note", "A.md", true, strip).unwrap().remove(0).blocks;
+        let blocks = |strip: bool| gather(&root, "note", "A.md", true, strip).unwrap().remove(0).notes.remove(0);
         let body = || Block::Para(vec![Span { text: "Body".into(), ..Span::default() }]);
         assert_eq!(blocks(true), [body()]);
         assert_eq!(
@@ -366,11 +468,36 @@ mod tests {
     }
 
     #[test]
+    fn a_note_has_its_name_above_it_once() {
+        let root = tmp();
+        write(&root, "Ime.md", "Tekst");
+        write(&root, "Drugo.md", "# drugo\n\nTekst");
+        write(&root, "Treće.md", "# Nešto\n\nTekst");
+        let headings = |path: &str, title: bool| {
+            let options = Options { scope: "note".into(), path: path.into(), title, ..Options::for_tests("docx") };
+            let docs = super::gather(&root, &options).unwrap();
+            docs[0].notes[0].iter().filter(|block| matches!(block, Block::Heading(..))).count()
+        };
+        assert_eq!([headings("Ime.md", false), headings("Ime.md", true)], [0, 1]);
+        assert_eq!([headings("Drugo.md", false), headings("Drugo.md", true)], [1, 1]);
+        assert_eq!([headings("Treće.md", false), headings("Treće.md", true)], [1, 2]);
+
+        let made = sources(&root, "vault", "", true).unwrap();
+        assert_eq!(made.len(), 1);
+        assert_eq!(Some(made[0].name.as_str()), root.file_name().and_then(|name| name.to_str()));
+        let names: Vec<_> = made[0].notes.iter().map(|note| note.name.as_str()).collect();
+        assert_eq!(names, ["Drugo", "Ime", "Treće"]);
+        assert_eq!(made[0].notes[1].content, "Tekst");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn unclosed_code_stays_in_its_own_note() {
         let root = tmp();
         write(&root, "1.md", "```\nopen");
         write(&root, "2.md", "# Next");
-        let blocks = &gather(&root, "vault", "", true, false).unwrap()[0].blocks;
+        let docs = gather(&root, "vault", "", true, false).unwrap();
+        let blocks: Vec<_> = docs[0].notes.iter().flatten().collect();
         assert_eq!(blocks.iter().filter(|b| matches!(b, Block::Heading(..))).count(), 3);
         let _ = std::fs::remove_dir_all(&root);
     }

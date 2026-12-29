@@ -6,6 +6,7 @@
 //! note folder, …). Reads/writes are best-effort: a missing or malformed file
 //! degrades to defaults rather than erroring.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -26,8 +27,12 @@ pub struct Settings {
     pub look: u8,
     /// One of the themes in `styles.css`: "light" | "dark" | "grey" | …
     pub theme: String,
-    /// Custom accent color (hex, e.g. "#4fa3ff); `None` = use the theme's accent.
-    pub accent_color: Option<String>,
+    /// The colors that the user has changed, by theme and then by what they are for
+    /// (see `colors.ts`), as "#4fa3ff".
+    pub colors: BTreeMap<String, BTreeMap<String, String>>,
+    /// Only in older files, where one color could be changed, for all themes at once.
+    #[serde(skip_serializing)]
+    accent_color: Option<String>,
     /// Font size of notes in px.
     pub editor_font_size: u8,
     /// Font of notes: "serif" | "sans" | "mono" for what the system has, or a name.
@@ -78,12 +83,30 @@ pub struct Settings {
     pub git_description: bool,
     /// Ask for confirmation before discarding Git changes.
     pub confirm_discard: bool,
-    /// Default export format: "pdf" | "docx".
+    /// What the last export was, and the next one starts with. "pdf" | "docx" | "html".
     pub export_format: String,
-    /// Default for multi-note export: combine into one file vs. one per note.
+    /// Several notes in one file, not one for each.
     pub export_combine: bool,
-    /// Default: strip YAML frontmatter on export.
+    /// Leave out the YAML frontmatter.
     pub export_strip_frontmatter: bool,
+    /// "a4" | "a5" | "letter".
+    pub export_paper: String,
+    pub export_landscape: bool,
+    /// "narrow" | "normal" | "wide".
+    pub export_margins: String,
+    /// Of the text, in points.
+    pub export_font_size: u8,
+    /// "white" paper, or the "theme" of the app.
+    pub export_colors: String,
+    pub export_page_numbers: bool,
+    /// Start with a list of the headings.
+    pub export_contents: bool,
+    /// The name of a note above it.
+    pub export_title: bool,
+    /// Every note on a page of its own.
+    pub export_new_page: bool,
+    /// Open the file when it is there.
+    pub export_open: bool,
 }
 
 impl Default for Settings {
@@ -91,6 +114,7 @@ impl Default for Settings {
         Self {
             look: 1,
             theme: "dark".into(),
+            colors: BTreeMap::new(),
             accent_color: None,
             editor_font_size: 18,
             editor_font_family: "serif".into(),
@@ -120,6 +144,16 @@ impl Default for Settings {
             export_format: "pdf".into(),
             export_combine: true,
             export_strip_frontmatter: false,
+            export_paper: "a4".into(),
+            export_landscape: false,
+            export_margins: "normal".into(),
+            export_font_size: 11,
+            export_colors: "white".into(),
+            export_page_numbers: true,
+            export_contents: false,
+            export_title: true,
+            export_new_page: false,
+            export_open: true,
         }
     }
 }
@@ -128,6 +162,10 @@ impl Settings {
     /// Files from before the redesign have all the old defaults written in them. Swap
     /// those for the new ones, and keep what the user has chosen.
     fn renewed(mut self) -> Self {
+        if let Some(accent) = self.accent_color.take() {
+            let colors = self.colors.entry(self.theme.clone()).or_default();
+            colors.entry("accent".into()).or_insert(accent);
+        }
         if self.look > 0 {
             return self;
         }
@@ -269,6 +307,17 @@ mod tests {
         assert_eq!(got.autosave_ms, 100);
         let got = read(r#"{"look":1,"theme":"dark","editorFontFamily":"mono","readableLineWidth":false}"#);
         assert_eq!((got.theme.as_str(), got.editor_font_family.as_str(), got.readable_line_width), ("dark", "mono", false));
+    }
+
+    #[test]
+    fn the_one_color_of_older_versions_stays_in_the_theme_it_was_seen_in() {
+        let read = |json: &str| serde_json::from_str::<Settings>(json).unwrap().renewed();
+        let got = read(r##"{"look":1,"theme":"nord","accentColor":"#ff0000"}"##);
+        assert_eq!(got.colors["nord"]["accent"], "#ff0000");
+        let saved = serde_json::to_string(&got).unwrap();
+        assert!(!saved.contains("accentColor"));
+        assert_eq!(read(&saved).colors, got.colors);
+        assert!(read(r#"{"look":1,"accentColor":null}"#).colors.is_empty());
     }
 
     #[test]

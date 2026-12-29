@@ -27,7 +27,7 @@
         "script-src": "'self'",
         "style-src": "'self' 'unsafe-inline'",
         "img-src": "'self' data: blob: https: http: vault-image:",
-        "connect-src": "ipc: http://ipc.localhost",
+        "connect-src": "'self' vault-image: http://vault-image.localhost ipc: http://ipc.localhost",
         "object-src": "'none'",
         "frame-src": "'none'",
         "base-uri": "'none'",

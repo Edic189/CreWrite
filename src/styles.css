@@ -8,6 +8,7 @@
   --bg-sidebar: #f4f4f6; /* boxes and dialogs */
   --bg-folders: #ececef; /* first column */
   --bg-list: #f7f7f8; /* second column */
+  --bg-soft: #f7f7f8; /* around a page */
   --bg-chosen: #ffffff; /* the folder or tag that is shown */
   --bg-field: #e9e9ec;
   --bg-segment: #ffffff; /* the chosen one of a few choices in a field */
@@ -44,6 +45,36 @@
   --content-width: 720px;
 }
 
+/* What the user can give a colour of its own (see ui/colors.ts), and what it has until
+   then. The two columns may be dark beside a light page, so they have their own text. */
+[data-theme] {
+  --link: var(--accent);
+  --link-hover: var(--accent-hover);
+  --tag: var(--accent-text);
+  --heading-color: var(--text);
+  --highlight-text: currentColor;
+  --code-text: currentColor;
+  --code-block: var(--pre-bg);
+  --columns-text: var(--text);
+  --columns-dim: var(--text-dim);
+  --columns-hover: var(--bg-hover);
+  --columns-active: var(--bg-active);
+  --columns-field: var(--bg-field);
+  --columns-border: var(--border);
+  --columns-scrollbar: var(--scrollbar);
+  --columns-accent: var(--accent);
+}
+:is(.folders, .notes, .view-side) {
+  color: var(--columns-text);
+  --text: var(--columns-text);
+  --text-dim: var(--columns-dim);
+  --bg-hover: var(--columns-hover);
+  --bg-active: var(--columns-active);
+  --bg-field: var(--columns-field);
+  --border: var(--columns-border);
+  --scrollbar: var(--columns-scrollbar);
+}
+
 /* A theme holds for the element that has it as `data-theme`: the whole window, or its
    picture in the settings.
    These themes have fewer colours of their own: the columns follow from those. */
@@ -53,6 +84,7 @@
   --selected-text: var(--accent-contrast);
   --bg-folders: var(--bg-sidebar);
   --bg-list: color-mix(in srgb, var(--bg-sidebar) 50%, var(--bg));
+  --bg-soft: var(--bg-list);
   --bg-chosen: var(--bg-active);
   --bg-field: color-mix(in srgb, var(--text) 8%, transparent);
   --bg-segment: color-mix(in srgb, var(--text) 16%, var(--bg));
@@ -400,6 +432,9 @@ button {
 .icon-btn.accent {
   color: var(--accent);
 }
+.notes .icon-btn.accent {
+  color: var(--columns-accent);
+}
 .icon-btn.small {
   min-width: 24px;
   height: 24px;
@@ -667,7 +702,7 @@ button {
 }
 .note-row .hit {
   font-weight: 600;
-  color: var(--accent);
+  color: var(--columns-accent);
 }
 .note-row.selected .hit {
   color: inherit;
@@ -771,7 +806,7 @@ button {
   resize: none;
   overflow: hidden;
   background: none;
-  color: var(--text);
+  color: var(--heading-color);
   font: 600 40px/1.15 var(--heading-font);
   letter-spacing: -0.015em;
 }
@@ -1114,6 +1149,7 @@ button {
   margin: 1.4em 0 0.4em;
   font-family: var(--heading-font);
   font-weight: 600;
+  color: var(--heading-color);
 }
 
 /* Room above a heading that a link leads to. */
@@ -1147,19 +1183,20 @@ button {
 }
 
 :is(.md-body a, .cm-link) {
-  color: var(--accent);
+  color: var(--link);
   text-decoration: underline;
   text-decoration-thickness: 1px;
   text-underline-offset: 3px;
 }
 :is(.md-body a, .cm-link):hover {
-  color: var(--accent-hover);
+  color: var(--link-hover);
 }
 
 .md-body code {
   font-family: var(--code-font);
   font-size: 0.88em;
   background: var(--code-bg);
+  color: var(--code-text);
   padding: 0.15em 0.4em;
   border-radius: 4px;
 }
@@ -1172,7 +1209,8 @@ button {
 }
 
 .md-body pre {
-  background: var(--pre-bg);
+  background: var(--code-block);
+  color: var(--code-text);
   border: 1px solid var(--border);
   border-radius: 6px;
   padding: 12px 14px;
@@ -1284,6 +1322,22 @@ button {
   color: var(--text-dim);
 }
 
+.md-body div:has(> .footnote-definition-label) {
+  position: relative;
+  margin-bottom: 0.6em;
+  padding-left: 1.6em;
+  font-size: 0.9em;
+}
+.md-body .footnote-definition-label ~ :last-child {
+  margin-bottom: 0;
+}
+.md-body .footnote-definition-label {
+  position: absolute;
+  left: 0;
+  font-size: 0.8em;
+  color: var(--text-dim);
+}
+
 .md-body hr {
   border: none;
   border-top: 1px solid var(--border);
@@ -1347,15 +1401,15 @@ summary.callout-title {
 }
 
 :is(.md-body .tag[data-tag], .cm-tag) {
-  color: var(--accent-text);
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--tag);
+  background: color-mix(in srgb, var(--tag) 12%, transparent);
   border-radius: 8px;
   padding: 0 6px;
   font-size: 0.85em;
   cursor: pointer;
 }
 :is(.md-body .tag[data-tag], .cm-tag):hover {
-  background: color-mix(in srgb, var(--accent) 24%, transparent);
+  background: color-mix(in srgb, var(--tag) 24%, transparent);
 }
 
 .md-body mark,
@@ -1364,7 +1418,7 @@ summary.callout-title {
   padding: 0.1em 0.15em;
   border-radius: 3px;
   background: var(--highlight);
-  color: inherit;
+  color: var(--highlight-text);
 }
 
 /* ---- Writing: what liveView.ts draws, to look the way it does when it's read ---- */
@@ -1417,6 +1471,7 @@ summary.callout-title {
   padding-top: 0.35em;
   font-family: var(--heading-font);
   font-weight: 600;
+  color: var(--heading-color);
   line-height: 1.3;
 }
 .cm-editor .cm-first {
@@ -1481,6 +1536,7 @@ summary.callout-title {
   padding: 0.15em 0.4em;
   border-radius: 4px;
   background: var(--code-bg);
+  color: var(--code-text);
   font-family: var(--code-font);
   font-size: 0.88em;
 }
@@ -1491,7 +1547,8 @@ summary.callout-title {
 .cm-content .cm-code-block {
   padding-inline: 14px;
   border-inline: 1px solid var(--border);
-  background: var(--pre-bg);
+  background: var(--code-block);
+  color: var(--code-text);
 }
 .cm-content .cm-code-start {
   border-top: 1px solid var(--border);
@@ -1941,6 +1998,12 @@ summary.callout-title {
   font: 600 34px/1.15 var(--heading-font);
   letter-spacing: -0.015em;
 }
+.settings-about {
+  margin: -10px 0 22px;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--text-dim);
+}
 .settings-group + .settings-group {
   margin-top: 34px;
 }
@@ -2281,22 +2344,63 @@ summary.callout-title {
   margin-top: 8px;
 }
 
-.accent-well {
+.color-control {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 8px;
+}
+.color-code {
+  width: 86px;
+  height: 31px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 8px;
+  background: var(--bg-field);
+  color: var(--text);
+  font: 13px var(--font-mono);
+}
+.color-well {
   appearance: none;
   flex: none;
   width: 44px;
-  height: 26px;
+  height: 31px;
+  padding: 0;
   border: none;
-  border-radius: 13px;
+  border-radius: 8px;
   background: none;
+  box-shadow: 0 0 0 1px var(--border);
   overflow: hidden;
   cursor: pointer;
 }
-.accent-well::-webkit-color-swatch-wrapper {
+.color-well::-webkit-color-swatch-wrapper {
   padding: 0;
 }
-.accent-well::-webkit-color-swatch {
+.color-well::-webkit-color-swatch {
   border: none;
+}
+.colors-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 27px;
+}
+/* Stays in sight while the colours below it are changed. */
+.color-sample {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  margin: 8px 0 6px;
+  padding: 16px 20px;
+  border-radius: 8px;
+  background: var(--bg);
+  box-shadow: 0 0 0 1px var(--border), 0 0 0 9px var(--bg);
+}
+.color-sample p {
+  margin: 0;
+}
+.setting-help.warning {
+  color: var(--error);
 }
 
 /* A sheet with a piece of a note, across the whole page. Its height stays the same, so
@@ -2306,7 +2410,7 @@ summary.callout-title {
   margin: 0 calc(50% - 50cqw) 24px;
   padding: 18px 32px 0;
   overflow: hidden;
-  background: var(--bg-list);
+  background: var(--bg-soft);
   border-block: 1px solid var(--border);
 }
 .sample-text {
@@ -2533,7 +2637,7 @@ summary.callout-title {
   gap: 8px;
   min-height: 48px;
   padding: 7px 8px 7px 12px;
-  background: var(--bg-list);
+  background: var(--bg-soft);
 }
 .file.open .file-header {
   border-bottom: 1px solid var(--border);
@@ -2635,7 +2739,7 @@ summary.callout-title {
   gap: 16px;
   padding: 14px;
   border-radius: 8px;
-  background: var(--bg-list);
+  background: var(--bg-soft);
 }
 .github-code {
   font: 600 26px/1.2 var(--font-mono);
@@ -2787,7 +2891,7 @@ summary.callout-title {
   border-radius: 8px;
 }
 .clash-option:hover {
-  background: var(--bg-list);
+  background: var(--bg-soft);
 }
 .clash-option.ours {
   --diff: #2ba35b;
@@ -2864,10 +2968,31 @@ summary.callout-title {
 
 /* ---- Export ---- */
 .export-card {
-  width: min(500px, 92vw);
+  display: flex;
+  flex-direction: column;
+  width: min(520px, 92vw);
+  max-height: 88vh;
 }
-.export-card .setting-row:last-of-type {
-  border-bottom: none;
+.export-rows {
+  min-height: 0;
+  margin: 0 -20px;
+  padding: 0 20px;
+  overflow-y: auto;
+}
+.export-group {
+  /* The rows before the last one have lines below them. */
+  overflow: hidden;
+}
+.export-group + .export-group {
+  margin-top: 18px;
+}
+.export-group[hidden] {
+  display: none;
+}
+.export-group .setting-row {
+  min-height: 44px;
+  padding: 6px 0;
+  margin-bottom: -1px;
 }
 
 /* ---- Designing a diagram ---- */
@@ -3582,4 +3707,171 @@ button.sheet-field {
 }
 .diagram-edit:hover {
   background: var(--bg-hover);
+}
+
+/* ---- Paper: notes laid out for a PDF, for printing and for a web page (ui/paper.ts) ---- */
+.paper {
+  position: fixed;
+  top: 0;
+  left: 200vw;
+  width: var(--paper-width, 720px);
+  visibility: hidden;
+  color: var(--text);
+  font-family: var(--note-font);
+  font-size: var(--note-font-size);
+  line-height: var(--note-line-height);
+  /* Letters that are drawn joined ("fi") would be copied from a PDF as something else. */
+  font-variant-ligatures: none;
+  print-color-adjust: exact;
+  -webkit-print-color-adjust: exact;
+}
+.paper .paper-title {
+  margin: 0 0 0.6em;
+  font: 600 2em/1.2 var(--heading-font);
+  letter-spacing: -0.01em;
+  color: var(--heading-color);
+}
+.paper-note + .paper-note {
+  margin-top: 3.2em;
+}
+.paper .properties {
+  margin-bottom: 1.6em;
+  font-size: 0.82em;
+}
+.paper :is(pre, code) {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.paper .md-body pre {
+  margin: 0 0 1em;
+  overflow: visible;
+}
+.paper .md-body table {
+  max-width: 100%;
+}
+.paper :is(.md-body th, .callout-title) {
+  font-size: 0.88em;
+}
+.paper .md-body :is(th, td) {
+  min-width: 0;
+  padding: 0.5em 1.4em 0.5em 0;
+}
+.paper summary {
+  list-style: none;
+}
+.paper summary::-webkit-details-marker {
+  display: none;
+}
+/* A heading with what comes after it. */
+.paper .md-body .kept:not(:first-child) > :first-child {
+  margin-top: 1.4em;
+}
+.paper .math-display {
+  overflow: visible;
+}
+.paper img,
+.paper .mermaid-rendered svg {
+  max-height: var(--paper-height, none);
+}
+.paper .mermaid-rendered svg {
+  width: auto;
+}
+.paper :is(input, .tag) {
+  cursor: default;
+}
+/* In the size of the text, which on paper can be small. */
+.paper .md-body input[type="checkbox"] {
+  width: 1.1em;
+  height: 1.1em;
+  margin-top: calc((1lh - 1.1em) / 2);
+  border-width: 0.09em;
+}
+.paper .md-body input[type="checkbox"]:checked::before {
+  left: 0.29em;
+  top: 0.1em;
+  width: 0.24em;
+  height: 0.48em;
+  border-width: 0 0.12em 0.12em 0;
+}
+.paper-contents {
+  margin-bottom: 2.4em;
+}
+.paper-contents h2 {
+  margin-bottom: 0.6em;
+  font: 600 1.35em/1.3 var(--heading-font);
+  color: var(--heading-color);
+}
+.paper-contents-row {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5em;
+  padding-left: calc(var(--level) * 1.4em);
+  color: var(--text);
+  text-decoration: none;
+}
+.paper-contents-row i {
+  flex: 1;
+  min-width: 1.5em;
+  border-bottom: 1px dotted var(--text-dim);
+}
+.paper-contents-row b {
+  min-width: 1.6em;
+  font-weight: 400;
+  text-align: right;
+}
+
+@media print {
+  html,
+  body {
+    height: auto !important;
+    overflow: visible !important;
+    /* The system always paints something behind the text. The margins get the same. */
+    background: #fff !important;
+    color-scheme: light !important;
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+  :is(html, body):has(.paper:not([data-theme])) {
+    background: var(--bg) !important;
+  }
+  body > :not(.paper) {
+    display: none !important;
+  }
+  .paper {
+    position: static;
+    width: auto;
+    /* What is wider would make the system shrink all of it. */
+    overflow-x: clip;
+    visibility: visible;
+  }
+  /* WebKit doesn't know "break-after: avoid". A heading that takes the room of a few lines
+     below it isn't left alone at the bottom of a page. */
+  .paper :is(h1, h2, h3, h4, h5, h6) {
+    break-inside: avoid;
+  }
+  .paper :is(h1, h2, h3, h4, h5, h6)::after {
+    content: "";
+    display: block;
+    height: 3lh;
+    margin-bottom: -3lh;
+  }
+  .paper :is(.kept, pre, tr, img, blockquote, .callout, .mermaid-rendered, .math-display, .property-row, .paper-contents-row) {
+    break-inside: avoid;
+  }
+  .paper p {
+    orphans: 2;
+    widows: 2;
+  }
+  .paper .new-page + .new-page,
+  .paper-contents + .new-page {
+    break-before: page;
+    margin-top: 0;
+  }
+  .paper-mark {
+    display: inline-block;
+    width: 1px;
+    height: 1em;
+    margin-right: -1px;
+    vertical-align: top;
+  }
 }

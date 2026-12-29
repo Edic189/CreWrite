@@ -55,6 +55,7 @@ pub fn run() {
         // Thread-safe, app-wide vault session.
         .manage(AppState::default())
         .manage(PendingClose::default())
+        .manage(commands::ExportTargets::default())
         .manage(GitHub::start())
         .invoke_handler(tauri::generate_handler![
             commands::select_vault,
@@ -87,7 +88,13 @@ pub fn run() {
             commands::set_settings,
             commands::installed_fonts,
             commands::app_info,
+            commands::export_sources,
+            commands::export_choose,
             commands::export_documents,
+            commands::export_printed,
+            commands::export_web_page,
+            commands::export_open,
+            commands::print_page,
             commands::export_images_needed,
             commands::git_status,
             commands::git_init,

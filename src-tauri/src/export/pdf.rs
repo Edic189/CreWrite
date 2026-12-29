@@ -37,9 +37,12 @@ const MAX_PICTURE_HEIGHT: f64 = 240.0;
 const GLYPH_HEIGHT: f64 = 1.25;
 const GLYPH_BELOW_BASELINE: f64 = 0.25;
 
-pub fn render(blocks: &[Block], images: &Images) -> AppResult<Vec<u8>> {
+pub fn render(notes: &[Vec<Block>], images: &Images) -> AppResult<Vec<u8>> {
     let writer = Writer::new(images)?;
-    let layout = writer.layout(blocks, false, false, &Drop::default())?;
+    let layouts = notes
+        .iter()
+        .map(|note| writer.layout(note, false, false, &Drop::default()))
+        .collect::<AppResult<Vec<_>>>()?;
 
     let used = writer.used.borrow();
     let mut doc = genpdf::Document::new(font_family(|face| used.contains(&face))?);
@@ -50,7 +53,9 @@ pub fn render(blocks: &[Block], images: &Images) -> AppResult<Vec<u8>> {
     let mut deco = genpdf::SimplePageDecorator::new();
     deco.set_margins(18);
     doc.set_page_decorator(deco);
-    doc.push(layout);
+    for layout in layouts {
+        doc.push(layout);
+    }
 
     let mut buf = Vec::new();
     doc.render(&mut buf)
@@ -1019,7 +1024,7 @@ mod tests {
         blocks.push(Block::Heading(1, vec![photo()]));
         blocks.push(Block::Table { aligned: vec![Alignment::Right], header: vec![vec![icon()]], rows: vec![vec![vec![photo()]]; 5] });
         blocks.push(Block::Quote(vec![Block::Para(vec![photo()])]));
-        let pdf = render(&blocks, &images).unwrap();
+        let pdf = render(&[blocks], &images).unwrap();
 
         let doc = lopdf::Document::load_mem(&pdf).unwrap();
         assert!(doc.get_pages().len() > 3);
@@ -1078,7 +1083,7 @@ mod tests {
     fn only_the_fonts_in_use_are_in_the_file() {
         let fonts_in = |md: &str| {
             let blocks = crate::export::blocks::to_blocks(md, &|_| None);
-            let pdf = render(&blocks, &Images::default()).unwrap();
+            let pdf = render(&[blocks], &Images::default()).unwrap();
             // Fonts are named in the file even when they aren't in it.
             pdf.windows(9).filter(|w| w == b"FontFile2").count()
         };

@@ -31,7 +31,6 @@ import {
   isAppError,
   type AppInfo,
   type ChangeEvent,
-  type ExportImages,
   type FileNode,
   type Relinked,
   type TextHit,
@@ -44,7 +43,8 @@ import {
 } from "./types";
 import { Editor } from "./ui/editor";
 import { bindContextMenus } from "./ui/contextMenu";
-import { askExport, type ExportContext, type ExportOptions } from "./ui/export";
+import { printNote, runExport } from "./exporter";
+import { askExport, type ExportContext } from "./ui/export";
 import { Designer } from "./ui/designer";
 import { KINDS } from "./ui/diagramKinds";
 import type { DiagramPlace } from "./ui/diagramPlace";
@@ -52,11 +52,9 @@ import { GraphView } from "./ui/graph";
 import { newNames, renamedHeadings, type Renaming } from "./ui/headingNames";
 import { fontVariables } from "./ui/fonts";
 import { iconSvg } from "./ui/icons";
-import { glyphToPngBase64 } from "./ui/glyphImage";
 import { Mentions } from "./ui/mentions";
+import { applyColors } from "./ui/ownColors";
 import { inGroups, type MenuItem, openMenu } from "./ui/menu";
-import { drawFormula } from "./ui/formulaImage";
-import { drawMermaid } from "./ui/mermaidImage";
 import { confirmDialog, noticeDialog, promptText, showWaiting } from "./ui/modal";
 import { type ListedNote, NoteList } from "./ui/noteList";
 import { imageName, readBase64 } from "./ui/pasteImages";
@@ -71,7 +69,6 @@ import { askGitHub, type GitHubDialogDeps, githubGroup } from "./ui/githubDialog
 import { HistoryView } from "./ui/history";
 import { SettingsPanel } from "./ui/settings";
 import { expandTo, makeDropTarget, renderFolders, sideRow } from "./ui/tree";
-import { drawVaultImage } from "./ui/vaultImage";
 
 /** Trailing-edge debounce. */
 function debounce<A extends unknown[]>(
@@ -791,7 +788,7 @@ async function reloadAfterDiskChange(): Promise<void> {
 function applySettings(s: Settings): void {
   const root = document.documentElement;
   root.setAttribute("data-theme", s.theme);
-  applyAccent(s.accentColor);
+  applyColors(root, s.theme, s.colors[s.theme]);
   root.style.setProperty("--note-font-size", `${s.editorFontSize}px`);
   for (const [name, value] of Object.entries(fontVariables(s))) root.style.setProperty(name, value);
   root.style.setProperty("--note-line-height", String(s.editorLineHeight));
@@ -814,54 +811,6 @@ function applySettings(s: Settings): void {
   }
   fitTitle();
   renderLists(); // reflect the show-extensions setting
-}
-
-/** Apply a custom accent (deriving hover/contrast/active-line), or clear it. */
-function applyAccent(hex: string | null): void {
-  const root = document.documentElement;
-  const props = [
-    "--accent", "--accent-hover", "--accent-text", "--accent-contrast", "--active-line",
-    "--selected", "--selected-text",
-  ];
-  if (!hex || !/^#[0-9a-fA-F]{6}$/.test(hex)) {
-    for (const p of props) root.style.removeProperty(p); // fall back to the theme
-    return;
-  }
-  const r = parseInt(hex.slice(1, 3), 16);
-  const g = parseInt(hex.slice(3, 5), 16);
-  const b = parseInt(hex.slice(5, 7), 16);
-  const lum = relLuminance(r, g, b);
-  root.style.setProperty("--accent", hex);
-  // Lift dark accents toward white on hover; settle light accents toward black.
-  root.style.setProperty(
-    "--accent-hover",
-    lum < 0.5 ? mixHex(r, g, b, 255, 255, 255, 0.16) : mixHex(r, g, b, 0, 0, 0, 0.14),
-  );
-  root.style.setProperty("--accent-text", hex);
-  const onAccent = lum > 0.18 ? "#10171f" : "#ffffff"; // whichever is easier to read
-  root.style.setProperty("--accent-contrast", onAccent);
-  root.style.setProperty("--selected", hex);
-  root.style.setProperty("--selected-text", onAccent);
-  root.style.setProperty("--active-line", `rgba(${r}, ${g}, ${b}, 0.1)`);
-}
-
-/** WCAG relative luminance (0 = black, 1 = white). */
-function relLuminance(r: number, g: number, b: number): number {
-  const lin = (c: number) => {
-    const s = c / 255;
-    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
-  };
-  return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
-}
-
-/** Mix an rgb color toward (tr,tg,tb) by `amt` (0..1) → "#rrggbb". */
-function mixHex(
-  r: number, g: number, b: number,
-  tr: number, tg: number, tb: number,
-  amt: number,
-): string {
-  const ch = (a: number, t: number) => Math.round(a + (t - a) * amt).toString(16).padStart(2, "0");
-  return `#${ch(r, tr)}${ch(g, tg)}${ch(b, tb)}`;
 }
 
 /** Save pasted or dropped images to the vault, and show them at the cursor. */
@@ -887,69 +836,6 @@ async function insertImages(images: File[]): Promise<void> {
     setSaveStatus(`Not shown in a note, but saved: ${embeds.join(" ")}`);
   }
   if (error !== null) reportError("save image", error);
-}
-
-/** Draw what the export can't: diagrams, images, formulas, and characters that the PDF
- * fonts lack. Where one fails, the file gets its source, the image's description or an
- * empty box. Returns how many that is, without the characters. */
-async function drawExportImages(opts: ExportOptions, images: ExportImages): Promise<number> {
-  const needed = await api.exportImagesNeeded(
-    opts.scope,
-    opts.path,
-    opts.combine,
-    opts.stripFrontmatter,
-    opts.format,
-  );
-  for (const glyph of needed.glyphs) images.glyphs[glyph] = glyphToPngBase64(glyph);
-
-  const total = needed.diagrams.length + needed.pictures.length + needed.formulas.length;
-  let done = 0;
-  let failed = 0;
-  const drawAll = async <T>(
-    keys: string[],
-    draw: (key: string) => Promise<T>,
-    drawings: Record<string, T>,
-  ) => {
-    for (const key of keys) {
-      setSaveStatus(`Preparing image ${++done} of ${total}…`);
-      try {
-        drawings[key] = await draw(key);
-      } catch (e) {
-        failed++;
-        console.warn("drawing for export failed", key, e);
-      }
-    }
-  };
-  await drawAll(needed.diagrams, drawMermaid, images.diagrams);
-  await drawAll(needed.pictures, drawVaultImage, images.pictures);
-  await drawAll(needed.formulas, drawFormula, images.formulas);
-  if (total) setSaveStatus("Exporting…");
-  return failed;
-}
-
-/** Run a built-in export (DOCX/PDF generated in Rust, saved via a dialog). */
-async function runExport(opts: ExportOptions): Promise<void> {
-  try {
-    setSaveStatus("Exporting…");
-    const images: ExportImages = { diagrams: {}, pictures: {}, formulas: {}, glyphs: {} };
-    const failed = await drawExportImages(opts, images);
-    const count = await api.exportDocuments(
-      opts.scope,
-      opts.path,
-      opts.combine,
-      opts.stripFrontmatter,
-      opts.format,
-      images,
-    );
-    if (count == null) {
-      setSaveStatus("Saved");
-      return;
-    }
-    const missing = failed ? ` · ${failed} image${failed === 1 ? " or formula" : "s or formulas"} could not be drawn` : "";
-    setSaveStatus(`Exported ${count} file${count === 1 ? "" : "s"}${missing}`);
-  } catch (err) {
-    reportError("export", err);
-  }
 }
 
 // ---------------------------------------------------------------------------
@@ -2112,12 +1998,42 @@ function chooseWhereTo(entry: Entry): void {
 }
 
 async function openExport(ctx: ExportContext): Promise<void> {
-  const chosen = await askExport(ctx, {
-    format: settings.exportFormat,
-    combine: settings.exportCombine,
-    stripFrontmatter: settings.exportStripFrontmatter,
-  });
-  if (chosen) await runExport(chosen);
+  if (isExporting) return;
+  const request = await askExport(ctx, settings);
+  if (!request) return;
+  // The next one starts with the same choices.
+  settings = { ...settings, ...exportSettings(request.settings) };
+  persistSettings(settings);
+  isExporting = true;
+  try {
+    await session.save(); // the files are made of what is on the disk
+    setSaveStatus((await runExport(request, setSaveStatus)) ?? "Saved");
+  } catch (err) {
+    reportError("export", err);
+  } finally {
+    isExporting = false;
+  }
+}
+
+/** Two exports would be on the same page at once. */
+let isExporting = false;
+
+/** Only the part of the settings that the export dialog changes. */
+function exportSettings(from: Settings): Partial<Settings> {
+  return Object.fromEntries(Object.entries(from).filter(([key]) => key.startsWith("export")));
+}
+
+async function printPaper(path: string): Promise<void> {
+  if (isExporting) return;
+  isExporting = true;
+  try {
+    await session.save();
+    await printNote(path, settings);
+  } catch (err) {
+    reportError("print", err);
+  } finally {
+    isExporting = false;
+  }
 }
 
 /** What can be done with a note. */
@@ -2128,10 +2044,8 @@ function noteActions(path: string): MenuItem[] {
     { label: "Rename", run: () => (isOpen ? editTitle() : void renameEntry(entry)) },
     { label: "Move to a folder…", run: () => chooseWhereTo(entry) },
     { label: "Show in graph", run: () => void openGraph(path) },
-    {
-      label: "Export to PDF or Word…",
-      run: () => void openExport({ activePath: path, selectedDir: parentDir(path) }),
-    },
+    { label: "Export…", run: () => void openExport({ activePath: path, selectedDir: parentDir(path) }) },
+    ...(isMac ? [{ label: "Print…", ...(isOpen ? { hint: keys("P") } : {}), run: () => void printPaper(path) }] : []),
     ...(gitLine.status?.hasHead ? [{ label: "History", run: () => void openHistory(path) }] : []),
     "line",
     { label: "Delete", danger: true, run: () => void deleteEntry(entry) },
@@ -2148,7 +2062,7 @@ function folderActions(path: string): MenuItem[] {
     { label: "Rename…", run: () => void renameEntry(entry) },
     { label: "Move to a folder…", run: () => chooseWhereTo(entry) },
     {
-      label: "Export to PDF or Word…",
+      label: "Export…",
       run: () => void openExport({ activePath: null, selectedDir: path }),
     },
     { label: "Join into one note…", run: () => void compileFolder(path) },
@@ -2389,6 +2303,10 @@ function shortcut(e: KeyboardEvent): (() => void) | undefined {
   return {
     n: () => void newNote(),
     e: () => getState().activePath && togglePreview(),
+    p: () => {
+      const { activePath } = getState();
+      if (activePath && isMac) void printPaper(activePath);
+    },
     ",": () => void openSettings(),
   }[key];
 }

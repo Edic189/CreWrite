@@ -5,18 +5,23 @@
 //! and shape the response. All errors flow back as serialized [`AppError`].
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 
 use percent_encoding::percent_decode_str;
 use tauri::http::{header, Response, StatusCode, Uri};
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Manager, State, WebviewWindow};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+use tauri_plugin_opener::OpenerExt;
 
 use crate::compile;
 use crate::config;
 use crate::error::{AppError, AppResult};
 use crate::export;
+#[cfg(target_os = "macos")]
+use crate::export::finish::Pdf;
+use crate::export::finish::{Finish, Page};
 use crate::git::{self, history, history::{Changes, History, Place}};
 use crate::git::sync::{self, Answer, Outcome};
 use crate::github::{self, GitHub, Progress, Repos, SignIn};
@@ -408,89 +413,187 @@ pub async fn app_info(app: AppHandle) -> AppResult<AppInfo> {
     })
 }
 
-/// Export notes to `format` ("docx" | "pdf"), converted in-process (no external
-/// tools). Opens a native Save dialog (single/combined) or a folder picker
-/// (one-per-note), and asks before replacing files in that folder. Returns the
-/// number of files written, or `None` if cancelled. `diagrams`, `pictures`,
-/// `formulas` and `glyphs` are the drawings of what [`export_images_needed`] asked for.
+/// Where the export that is under way goes: one path for each of its files. The
+/// webview only says which of them it means.
+#[derive(Default)]
+pub struct ExportTargets(Mutex<Vec<PathBuf>>);
+
+impl ExportTargets {
+    fn get(&self, index: usize) -> AppResult<PathBuf> {
+        let targets = self.0.lock()?;
+        targets.get(index).cloned().ok_or_else(|| AppError::Export("there is no place for this file".into()))
+    }
+}
+
+/// The files that an export makes, with the notes in them. A file is named after its
+/// note, its folder or the vault.
 #[tauri::command]
-#[allow(clippy::too_many_arguments)]
-pub async fn export_documents(
-    app: AppHandle,
+pub async fn export_sources(
     state: State<'_, AppState>,
     scope: String,
     path: String,
     combine: bool,
-    strip_frontmatter: bool,
+) -> AppResult<Vec<export::SourceFile>> {
+    state.with_root(|root| export::sources(root, &scope, &path, combine))
+}
+
+/// Ask where the files called `names` go: for one with a Save dialog, for several with
+/// a folder picker, and before any there is replaced. False if cancelled.
+#[tauri::command]
+pub async fn export_choose(
+    app: AppHandle,
+    targets: State<'_, ExportTargets>,
+    names: Vec<String>,
     format: String,
+) -> AppResult<bool> {
+    let (ext, filter) = match format.as_str() {
+        "pdf" => ("pdf", "PDF"),
+        "html" => ("html", "Web page"),
+        _ => ("docx", "Word document"),
+    };
+    let chosen = match names.as_slice() {
+        [name] => {
+            let name = format!("{}.{ext}", name.replace(['/', '\\', ':'], "_"));
+            let dialog = app.dialog().file().add_filter(filter, &[ext]).set_file_name(name);
+            dialog.blocking_save_file().map(|file| file.into_path().map(|path| vec![path]))
+        }
+        _ => app.dialog().file().blocking_pick_folder().map(|folder| {
+            let place = |dir: PathBuf| {
+                names.iter().map(|name| dir.join(format!("{}.{ext}", name.replace(['/', '\\'], "_")))).collect()
+            };
+            folder.into_path().map(place)
+        }),
+    };
+    let Some(chosen) = chosen else {
+        return Ok(false);
+    };
+    let chosen: Vec<PathBuf> = chosen.map_err(|e| AppError::InvalidPath(e.to_string()))?;
+    // The Save dialog has asked by itself.
+    if names.len() != 1 && !may_replace(&app, &chosen) {
+        return Ok(false);
+    }
+    *targets.0.lock()? = chosen;
+    Ok(true)
+}
+
+/// Ask before files that are already there are replaced.
+fn may_replace(app: &AppHandle, files: &[PathBuf]) -> bool {
+    let existing: Vec<String> = files
+        .iter()
+        .filter(|file| file.exists())
+        .filter_map(|file| Some(file.file_name()?.to_string_lossy().into_owned()))
+        .collect();
+    if existing.is_empty() {
+        return true;
+    }
+    let mut names = existing.iter().take(5).cloned().collect::<Vec<_>>().join("\n");
+    if existing.len() > 5 {
+        names.push_str(&format!("\n…and {} more", existing.len() - 5));
+    }
+    app.dialog()
+        .message(format!("These files are already in the folder:\n\n{names}"))
+        .title("Replace existing files?")
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancelCustom("Replace".into(), "Cancel".into()))
+        .blocking_show()
+}
+
+/// Convert the notes in-process (no external tools), and write them to the places
+/// chosen before. `diagrams`, `pictures`, `formulas` and `glyphs` are the drawings of
+/// what [`export_images_needed`] asked for.
+#[tauri::command]
+pub async fn export_documents(
+    state: State<'_, AppState>,
+    targets: State<'_, ExportTargets>,
+    options: export::Options,
     diagrams: HashMap<String, Base64Drawing>,
     pictures: HashMap<String, Base64Drawing>,
     formulas: HashMap<String, Base64Formula>,
     glyphs: HashMap<String, String>,
-) -> AppResult<Option<u32>> {
-    let docs = state
-        .with_root(|root| export::gather(root, &scope, &path, combine, strip_frontmatter))?;
+) -> AppResult<()> {
+    let docs = state.with_root(|root| export::gather(root, &options))?;
     let images = export::Images {
         diagrams: decode_all(diagrams, Base64Drawing::decode),
         pictures: decode_all(pictures, Base64Drawing::decode),
         formulas: decode_all(formulas, Base64Formula::decode),
         glyphs: decode_all(glyphs, |png| decode_base64(&png)),
     };
-    let ext = if format == "pdf" { "pdf" } else { "docx" };
-    let filter = if ext == "pdf" { "PDF" } else { "Word document" };
-
-    if docs.len() == 1 {
-        let Some(file) = app
-            .dialog()
-            .file()
-            .add_filter(filter, &[ext])
-            .set_file_name(format!("{}.{ext}", docs[0].name))
-            .blocking_save_file()
-        else {
-            return Ok(None);
-        };
-        let out = file.into_path().map_err(|e| AppError::InvalidPath(e.to_string()))?;
-        let bytes = export::convert(&docs[0], ext, &images)?;
-        std::fs::write(&out, bytes).map_err(|e| AppError::io(&out, e))?;
-        Ok(Some(1))
-    } else {
-        let Some(folder) = app.dialog().file().blocking_pick_folder() else {
-            return Ok(None);
-        };
-        let dir = folder.into_path().map_err(|e| AppError::InvalidPath(e.to_string()))?;
-        let outputs: Vec<PathBuf> = docs
-            .iter()
-            .map(|doc| dir.join(format!("{}.{ext}", doc.name.replace(['/', '\\'], "_"))))
-            .collect();
-
-        let existing: Vec<String> = outputs
-            .iter()
-            .filter(|out| out.exists())
-            .filter_map(|out| Some(out.file_name()?.to_string_lossy().into_owned()))
-            .collect();
-        if !existing.is_empty() {
-            let mut names = existing.iter().take(5).cloned().collect::<Vec<_>>().join("\n");
-            if existing.len() > 5 {
-                names.push_str(&format!("\n…and {} more", existing.len() - 5));
-            }
-            let replace = app
-                .dialog()
-                .message(format!("These files are already in the folder:\n\n{names}"))
-                .title("Replace existing files?")
-                .kind(MessageDialogKind::Warning)
-                .buttons(MessageDialogButtons::OkCancelCustom("Replace".into(), "Cancel".into()))
-                .blocking_show();
-            if !replace {
-                return Ok(None);
-            }
-        }
-
-        for (doc, out) in docs.iter().zip(&outputs) {
-            let bytes = export::convert(doc, ext, &images)?;
-            std::fs::write(out, bytes).map_err(|e| AppError::io(out, e))?;
-        }
-        Ok(Some(docs.len() as u32))
+    for (index, doc) in docs.iter().enumerate() {
+        let bytes = export::convert(doc, &options, &images)?;
+        write_file(&targets.get(index)?, &bytes)?;
     }
+    Ok(())
+}
+
+fn write_file(path: &Path, bytes: &[u8]) -> AppResult<()> {
+    std::fs::write(path, bytes).map_err(|e| AppError::io(path, e))
+}
+
+/// Do `work`, which can wait for long, where it holds up nothing else.
+async fn run_blocking<T: Send + 'static>(work: impl FnOnce() -> AppResult<T> + Send + 'static) -> AppResult<T> {
+    let result = tauri::async_runtime::spawn_blocking(work).await;
+    result.unwrap_or_else(|error| Err(AppError::Export(error.to_string())))
+}
+
+/// Write a web page to the place chosen for file `index`.
+#[tauri::command]
+pub async fn export_web_page(targets: State<'_, ExportTargets>, index: usize, html: String) -> AppResult<()> {
+    write_file(&targets.get(index)?, html.as_bytes())
+}
+
+/// Make a PDF of what the window shows on paper. Says on which page each heading is.
+/// It goes to the place chosen for file `index`; without that, only the pages are told.
+#[cfg(target_os = "macos")]
+#[tauri::command]
+pub async fn export_printed(
+    window: WebviewWindow,
+    targets: State<'_, ExportTargets>,
+    index: Option<usize>,
+    how: Finish,
+) -> AppResult<Vec<Option<usize>>> {
+    let target = index.map(|index| targets.get(index)).transpose()?;
+    run_blocking(move || {
+        let pdf = Pdf::read(&export::print::to_pdf(&window, &how.page)?)?;
+        let pages = pdf.pages_of_headings(how.headings.len());
+        if let Some(target) = target {
+            write_file(&target, &pdf.finish(&how)?)?;
+        }
+        Ok(pages)
+    })
+    .await
+}
+
+/// Elsewhere [`export_documents`] makes the PDFs.
+#[cfg(not(target_os = "macos"))]
+#[tauri::command]
+pub async fn export_printed(index: Option<usize>, how: Finish) -> AppResult<Vec<Option<usize>>> {
+    let _ = (index, how);
+    Err(AppError::Export("this isn't possible on this system".into()))
+}
+
+/// Let the user print what the window shows on paper.
+#[tauri::command]
+pub async fn print_page(window: WebviewWindow, page: Page, title: String) -> AppResult<()> {
+    #[cfg(target_os = "macos")]
+    return run_blocking(move || export::print::with_dialog(&window, &page, &title)).await;
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (window, page, title);
+        Err(AppError::Export("printing works only on macOS".into()))
+    }
+}
+
+/// Open the exported file in the program that the system has for it, or the folder
+/// with several of them.
+#[tauri::command]
+pub async fn export_open(app: AppHandle, targets: State<'_, ExportTargets>) -> AppResult<()> {
+    let files = targets.0.lock()?.clone();
+    let opened = match files.as_slice() {
+        [] => return Ok(()),
+        [file] => app.opener().open_path(file.to_string_lossy(), None::<&str>),
+        [first, ..] => app.opener().open_path(first.parent().unwrap_or(first).to_string_lossy(), None::<&str>),
+    };
+    opened.map_err(|e| AppError::Export(e.to_string()))
 }
 
 /// Git state of the current vault (is-repo, change counts) for the sidebar panel.
@@ -716,15 +819,10 @@ pub async fn github_copy(app: AppHandle, url: String) -> AppResult<Option<String
 #[tauri::command]
 pub async fn export_images_needed(
     state: State<'_, AppState>,
-    scope: String,
-    path: String,
-    combine: bool,
-    strip_frontmatter: bool,
-    format: String,
+    options: export::Options,
 ) -> AppResult<export::ImagesNeeded> {
-    let docs = state
-        .with_root(|root| export::gather(root, &scope, &path, combine, strip_frontmatter))?;
-    export::images_needed(&docs, &format)
+    let docs = state.with_root(|root| export::gather(root, &options))?;
+    export::images_needed(&docs, &options.format)
 }
 
 /// A drawing as the frontend sends it; see [`export::Drawing`].

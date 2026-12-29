@@ -19,6 +19,7 @@ import type { MenuItem } from "./menu";
 import { copyMermaid } from "./mermaidImage";
 import { decodePart, showImage } from "./noteImage";
 
+/** What clicks in a note do. On paper there are none. */
 export interface PreviewCallbacks {
   /** A link to a note was clicked → open this note path, at a place in it if `place`
    * isn't empty (see `goTo`). */
@@ -46,7 +47,7 @@ export interface Clicked {
 }
 
 /** The text of a heading, with its formulas as they are written. */
-function textOf(heading: Element): string {
+export function textOf(heading: Element): string {
   const copy = heading.cloneNode(true) as Element;
   copy.querySelectorAll<HTMLElement>(".math").forEach((formula) => formula.replaceWith(formula.dataset.source ?? ""));
   return copy.textContent ?? "";
@@ -64,14 +65,20 @@ export class Preview {
   /** Counts what scrolls, so that an earlier one doesn't undo a later one. */
   private scrolls = 0;
 
-  /** `scroller` is what scrolls the note that `mount` is in. */
-  constructor(mount: HTMLElement, private scroller: HTMLElement, private cb: PreviewCallbacks) {
+  /** `scroller` is what scrolls the note that `mount` is in. With `paper` it is drawn for
+   * paper, dark or light, and nothing in it can be clicked. */
+  constructor(
+    mount: HTMLElement,
+    private scroller: HTMLElement,
+    private cb: Partial<PreviewCallbacks>,
+    private paper: { isLight: boolean } | null = null,
+  ) {
     this.propsEl = document.createElement("div");
     this.propsEl.className = "properties";
     this.bodyEl = document.createElement("div");
     this.bodyEl.className = "md-body";
     mount.append(this.propsEl, this.bodyEl);
-    this.bodyEl.addEventListener("click", (e) => this.onBodyClick(e));
+    if (!paper) this.bodyEl.addEventListener("click", (e) => this.onBodyClick(e));
     this.setEmpty();
   }
 
@@ -137,14 +144,14 @@ export class Preview {
     this.bodyEl.replaceChildren(template.content);
     const { start } = this;
     this.start = null;
-    this.enableTaskCheckboxes();
+    if (!this.paper) this.enableTaskCheckboxes();
     // The diagrams replace their <pre>s before the others get copy buttons.
     const drawn = Promise.all([this.renderFormulas(), this.renderMermaid()]);
     if (start !== null && (start > 0 || this.topLine() > 0)) {
       void this.scroll(() => (this.scroller.scrollTop = this.topOf(start)), drawn);
     }
     await drawn;
-    this.addCopyButtons();
+    if (!this.paper) this.addCopyButtons();
   }
 
   /** Scroll to the first place where `text` is shown. */
@@ -219,7 +226,7 @@ export class Preview {
         // Source markdown is the truth; prevent the browser's own toggle and
         // let the re-render reflect the new state.
         e.preventDefault();
-        this.cb.onToggleTask(index);
+        this.cb.onToggleTask?.(index);
       });
     });
   }
@@ -299,9 +306,9 @@ export class Preview {
     const link = target.closest<HTMLElement>("a.wikilink");
     if (link) {
       const { path, target: missing, place = "" } = link.dataset;
-      if (path) this.cb.onOpenPath(path, place);
-      else if (missing) this.cb.onMissingLink(missing);
-      else this.cb.onOpenPath(note, place);
+      if (path) this.cb.onOpenPath?.(path, place);
+      else if (missing) this.cb.onMissingLink?.(missing);
+      else this.cb.onOpenPath?.(note, place);
       return true;
     }
     // Any other anchor (external http/mailto link): never let it navigate the
@@ -309,13 +316,13 @@ export class Preview {
     const anchor = target.closest<HTMLAnchorElement>("a[href]");
     if (anchor) {
       const href = anchor.getAttribute("href") ?? "";
-      if (/^(https?:|mailto:)/i.test(href)) this.cb.onOpenExternal(href);
+      if (/^(https?:|mailto:)/i.test(href)) this.cb.onOpenExternal?.(href);
       else if (anchor.closest(".footnote-reference")) this.showFootnote(anchor.textContent);
-      else if (/^#./.test(href)) this.cb.onOpenPath(note, decodePart(href.slice(1)));
+      else if (/^#./.test(href)) this.cb.onOpenPath?.(note, decodePart(href.slice(1)));
       return true;
     }
     const tag = target.closest<HTMLElement>("span.tag");
-    if (tag?.dataset.tag) this.cb.onTag(tag.dataset.tag);
+    if (tag?.dataset.tag) this.cb.onTag?.(tag.dataset.tag);
     return Boolean(tag);
   }
 
@@ -343,7 +350,7 @@ export class Preview {
       if (host.dataset.lines) figure.dataset.lines = host.dataset.lines;
       figure.dataset.source = code.textContent ?? "";
       try {
-        figure.innerHTML = await drawDiagram(code.textContent ?? "", isLightTheme());
+        figure.innerHTML = await drawDiagram(code.textContent ?? "", this.paper?.isLight ?? isLightTheme());
         host.replaceWith(figure);
       } catch (error) {
         figure.replaceChildren(diagramError(error));

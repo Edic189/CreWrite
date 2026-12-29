@@ -50,14 +50,14 @@ percent-encoding = "2"
 # needed), without ssh/https/openssl: the system sends what goes to GitHub.
 git2 = { version = "0.19", default-features = false, features = ["vendored-libgit2"] }
 
-# Saving before macOS quits the app, and the names of its fonts (all of these are already part of Tauri).
+# Saving before macOS quits the app, the names of its fonts, and printing (all of these are already part of Tauri).
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSFont", "NSFontManager", "NSResponder"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSFont", "NSFontManager", "NSGraphics", "NSPrintInfo", "NSPrintOperation", "NSResponder", "NSWindow"] }
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFRunLoop", "block2"] }
 block2 = "0.6"
 # Requests to GitHub, sent by the system.
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSData", "NSDictionary", "NSError", "NSObject", "NSOperation", "NSValue", "NSString", "NSURL", "NSURLRequest", "NSURLResponse", "NSURLSession", "block2"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSData", "NSDictionary", "NSError", "NSGeometry", "NSObject", "NSOperation", "NSValue", "NSString", "NSURL", "NSURLRequest", "NSURLResponse", "NSURLSession", "block2"] }
 
 [features]
 # Default keeps a small footprint; add e.g. devtools in dev profiles as needed.
