@@ -68,6 +68,16 @@ export function folderCounts(notes: Pick<NoteInfo, "path">[]): Map<string, numbe
   return counts;
 }
 
+/** What to call something that was deleted at once: a note, a folder, or some of both. */
+export function deletionName(files: string[]): { name: string; details: string } {
+  const notes = files.filter((file) => /\.md$/i.test(file)).length;
+  const count = `${notes} ${notes === 1 ? "note" : "notes"}`;
+  if (files.length === 1) return { name: noteName(files[0]), details: parentDir(files[0]) };
+  let dir = parentDir(files[0]);
+  while (dir && !files.every((file) => file.startsWith(`${dir}/`))) dir = parentDir(dir);
+  return dir ? { name: dir.slice(dir.lastIndexOf("/") + 1), details: count } : { name: count, details: "" };
+}
+
 /** When something was changed: the time today, otherwise the day (and the time, if wanted). */
 export function dateLabel(time: number, now: number, withTime = false): string {
   const date = new Date(time);

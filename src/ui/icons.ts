@@ -32,6 +32,7 @@ const SHAPES = {
   task: '<rect x="4" y="4" width="16" height="16" rx="4"/><path d="M8 12.200l2.800 2.800L16 9.500"/>',
   text: '<path d="M3.500 18L8.500 6l5 12M5.200 14h6.600"/><circle cx="17.500" cy="15" r="3"/><path d="M20.500 12v6"/>',
   theme: '<circle cx="12" cy="12" r="8.500"/><path d="M12 3.500v17a8.500 8.500 0 0 0 0-17z" fill="currentColor"/>',
+  trash: '<path d="M4 7h16M9.500 7V4.500h5V7M6 7l1 13h10l1-13M10 11v5.500M14 11v5.500"/>',
   undo: '<path d="M9 5L5 9l4 4"/><path d="M5 9h9a5 5 0 0 1 0 10h-4"/>',
 } as const;
 

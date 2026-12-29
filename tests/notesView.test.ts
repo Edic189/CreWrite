@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { dateLabel, folderCounts, linkKey, linkKeys, newNotePath, noteName, notesIn, parentDir, type View } from "../src/notesView.ts";
+import { dateLabel, deletionName, folderCounts, linkKey, linkKeys, newNotePath, noteName, notesIn, parentDir, type View } from "../src/notesView.ts";
 import type { NoteInfo } from "../src/types.ts";
 
 const now = new Date(2026, 11, 29, 15, 0).getTime();
@@ -52,4 +52,12 @@ test("links find notes by name or path, however they are written", () => {
     assert.ok(known.has(linkKey(target)), target);
   for (const target of ["2027/Ponude", "Ponuda", ""]) assert.ok(!known.has(linkKey(target)), target);
   assert.equal(linkKey("S\u030ckola"), linkKey("\u0160kola"));
+});
+
+test("what was deleted at once is called by its note or folder", () => {
+  assert.deepEqual(deletionName(["Projects/a.md"]), { name: "a", details: "Projects" });
+  assert.deepEqual(deletionName(["a.md"]), { name: "a", details: "" });
+  assert.deepEqual(deletionName(["Projects/Old/a.md", "Projects/Old/pic.png"]), { name: "Old", details: "1 note" });
+  assert.deepEqual(deletionName(["Projects/Old/a.md", "Projects/New/b.md"]), { name: "Projects", details: "2 notes" });
+  assert.deepEqual(deletionName(["Projects/a.md", "Projects 2/b.md"]), { name: "2 notes", details: "" });
 });

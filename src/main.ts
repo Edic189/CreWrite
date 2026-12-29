@@ -70,6 +70,7 @@ import { askGitHub, type GitHubDialogDeps, githubGroup } from "./ui/githubDialog
 import { HistoryView } from "./ui/history";
 import { SettingsPanel } from "./ui/settings";
 import { expandTo, makeDropTarget, renderFolders, sideRow } from "./ui/tree";
+import { TrashView } from "./ui/trash";
 import { View as Page } from "./ui/view";
 
 /** Trailing-edge debounce. */
@@ -109,6 +110,7 @@ app.innerHTML = `
       </div>
       <button class="side-row" id="btn-git" aria-haspopup="menu" hidden></button>
       <button class="side-row" id="btn-graph">${iconSvg("graph")}Graph</button>
+      <button class="side-row" id="btn-trash" hidden>${iconSvg("trash")}Trash</button>
       <button class="side-row" id="btn-settings" title="Settings (${keys(",")})">${iconSvg("settings")}Settings</button>
     </nav>
     <section class="notes" aria-label="Notes">
@@ -185,6 +187,7 @@ const el = {
   tagList: byId("tag-list"),
   btnGit: byId<HTMLButtonElement>("btn-git"),
   btnGraph: byId("btn-graph"),
+  btnTrash: byId("btn-trash"),
   btnSettings: byId("btn-settings"),
   notesTitle: byId("notes-title"),
   btnNew: byId("btn-new"),
@@ -674,6 +677,34 @@ window.addEventListener("online", () => void syncWithGitHub());
 window.addEventListener("focus", () => {
   if (Date.now() - lookedAt > LOOK_AGAIN) void syncWithGitHub();
 });
+
+const trashView = new TrashView({
+  load: api.listDeleted,
+  loadText: ({ time }, file) => api.readDeleted(time, file),
+  onRestore: ({ time }) =>
+    changeTrash("restoreDeleted", async () => {
+      await api.restoreDeleted(time);
+      setState({ tree: await api.readVaultTree() });
+      await loadNotes();
+      setSaveStatus("Put back");
+    }),
+  onRemove: ({ time }) => changeTrash("removeDeleted", () => api.removeDeleted(time)),
+});
+
+async function changeTrash(name: string, change: () => Promise<void>): Promise<boolean> {
+  try {
+    await change();
+    return true;
+  } catch (err) {
+    reportError(name, err);
+    return false;
+  }
+}
+
+async function openTrash(): Promise<void> {
+  screens.closeFolders();
+  await trashView.open();
+}
 
 /** Show the versions of a note, or of the vault if `note` is null. */
 async function openHistory(note: string | null): Promise<void> {
@@ -2188,6 +2219,8 @@ el.btnVault.addEventListener("click", () => void openVaultMenu());
 el.btnNew.addEventListener("click", () => void newNote());
 el.btnNewFolder.addEventListener("click", () => void newFolder());
 el.btnGraph.addEventListener("click", () => void openGraph());
+el.btnTrash.hidden = !isAndroid;
+el.btnTrash.addEventListener("click", () => void openTrash());
 el.btnSettings.addEventListener("click", () => void openSettings());
 el.btnLists.addEventListener("click", () => showLists(el.layout.classList.contains("lists-hidden")));
 el.btnFolders.addEventListener("click", () => screens.openFolders());

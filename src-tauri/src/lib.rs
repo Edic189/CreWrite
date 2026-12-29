@@ -124,7 +124,16 @@ pub fn run() {
             commands::github_send,
             commands::github_copy,
             commands::close_acknowledged,
+            #[cfg(mobile)]
             commands::leave_app,
+            #[cfg(mobile)]
+            commands::list_deleted,
+            #[cfg(mobile)]
+            commands::read_deleted,
+            #[cfg(mobile)]
+            commands::restore_deleted,
+            #[cfg(mobile)]
+            commands::remove_deleted,
             commands::decline_quit,
             commands::paste,
         ])

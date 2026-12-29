@@ -30,6 +30,8 @@ use crate::markdown::{self, RenderedNote};
 use crate::relink::{self, LinkChanges, OpenNote, Relinked};
 use crate::search::{self, TextHit};
 use crate::state::AppState;
+#[cfg(mobile)]
+use crate::vault::deleted;
 use crate::vault::{fs_ops, images, tree};
 use crate::watcher;
 
@@ -918,7 +920,37 @@ pub async fn close_acknowledged(pending: State<'_, PendingClose>) -> AppResult<(
     Ok(())
 }
 
+/// What has been deleted on a phone and can still be put back, the last first.
+#[cfg(mobile)]
+#[tauri::command]
+pub async fn list_deleted(state: State<'_, AppState>) -> AppResult<Vec<deleted::Deletion>> {
+    state.with_root(|root| deleted::list(root))
+}
+
+#[cfg(mobile)]
+#[tauri::command]
+pub async fn read_deleted(state: State<'_, AppState>, time: u64, file: String) -> AppResult<String> {
+    state.with_root(|root| deleted::read(root, time, &file))
+}
+
+/// Returns where the files are now.
+#[cfg(mobile)]
+#[tauri::command]
+pub async fn restore_deleted(state: State<'_, AppState>, time: u64) -> AppResult<Vec<String>> {
+    let files = state.with_root(|root| deleted::restore(root, time))?;
+    state.refresh_index()?;
+    Ok(files)
+}
+
+/// Delete for good.
+#[cfg(mobile)]
+#[tauri::command]
+pub async fn remove_deleted(state: State<'_, AppState>, time: u64) -> AppResult<()> {
+    state.with_root(|root| deleted::remove(root, time))
+}
+
 /// Close the app, when the back button of a phone has nothing left to go back from.
+#[cfg(mobile)]
 #[tauri::command]
 pub async fn leave_app(app: AppHandle) {
     app.exit(0);

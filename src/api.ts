@@ -10,6 +10,7 @@ import type {
   AppInfo,
   ChangeEvent,
   Changes,
+  Deletion,
   ExportImages,
   ExportImagesNeeded,
   ExportOptions,
@@ -406,6 +407,24 @@ export function paste(): Promise<boolean> {
 /** Tell macOS not to wait for the app to quit: the user has to decide first. */
 export function declineQuit(): Promise<void> {
   return invoke<void>("decline_quit");
+}
+
+/** What was deleted on a phone and can still be put back. Elsewhere the system has a Trash. */
+export function listDeleted(): Promise<Deletion[]> {
+  return invoke<Deletion[]>("list_deleted");
+}
+
+export function readDeleted(time: number, file: string): Promise<string> {
+  return invoke<string>("read_deleted", { time, file });
+}
+
+/** Resolves to where the files are now. */
+export function restoreDeleted(time: number): Promise<string[]> {
+  return invoke<string[]>("restore_deleted", { time });
+}
+
+export function removeDeleted(time: number): Promise<void> {
+  return invoke("remove_deleted", { time });
 }
 
 /** Close the app, on Android. */

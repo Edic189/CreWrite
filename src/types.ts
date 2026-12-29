@@ -406,6 +406,14 @@ export interface Changes {
   more: number;
 }
 
+/** What was deleted at once, on a phone. Mirrors `Deletion` in Rust. */
+export interface Deletion {
+  /** When, in milliseconds since 1970. */
+  time: number;
+  /** The paths that the files had. */
+  files: string[];
+}
+
 /** A tag with its note count. */
 export interface TagCount {
   tag: string;

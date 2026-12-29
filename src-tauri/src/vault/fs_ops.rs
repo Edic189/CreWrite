@@ -166,33 +166,10 @@ pub fn delete_entry(root: &Path, relative: &str) -> AppResult<()> {
     move_to_trash(root, &[path])
 }
 
-/// Move files/folders to the folder for deleted ones, as phones have no Trash. It is beside
-/// the vault, so it isn't in its Git repository.
+/// Phones have no Trash.
 #[cfg(mobile)]
 pub fn move_to_trash(root: &Path, paths: &[PathBuf]) -> AppResult<()> {
-    keep_deleted(root, paths)
-}
-
-/// Each deletion gets a folder of its own, named by its time. In it, everything is at the
-/// path that it had in the vault.
-#[cfg(any(mobile, test))]
-fn keep_deleted(root: &Path, paths: &[PathBuf]) -> AppResult<()> {
-    let name = root.file_name().unwrap_or_default().to_string_lossy();
-    let trash = root.with_file_name(format!("{name}.trash"));
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
-    let mut time = now.as_millis();
-    while trash.join(time.to_string()).exists() {
-        time += 1;
-    }
-    let folder = trash.join(time.to_string());
-    for path in paths {
-        let relative = path.strip_prefix(root).map_err(|_| AppError::PathOutsideVault(path.display().to_string()))?;
-        let kept = folder.join(relative);
-        let parent = kept.parent().unwrap_or(&folder);
-        std::fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
-        std::fs::rename(path, &kept).map_err(|e| AppError::io(path, e))?;
-    }
-    Ok(())
+    super::deleted::keep(root, paths)
 }
 
 /// Move files/folders to the operating-system Trash.
@@ -245,29 +222,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         // Note: delete is intentionally NOT exercised here — it now moves to the
         // OS Trash, and unit tests shouldn't pollute the developer's Trash.
-    }
-
-    #[test]
-    fn deleted_notes_are_kept_beside_the_vault() {
-        let parent = tmp_vault();
-        let root = parent.join("Notes");
-        let kept = |path: &str| -> Vec<String> {
-            let folders = std::fs::read_dir(parent.join("Notes.trash")).unwrap();
-            folders.filter_map(|folder| std::fs::read_to_string(folder.unwrap().path().join(path)).ok()).collect()
-        };
-        write_note(&root, "Projects/a.md", "first").unwrap();
-        keep_deleted(&root, &[root.join("Projects/a.md")]).unwrap();
-        assert!(!root.join("Projects/a.md").exists());
-        // One with the same name doesn't replace it, not even at the same moment.
-        write_note(&root, "Projects/a.md", "second").unwrap();
-        write_note(&root, "b.md", "other").unwrap();
-        keep_deleted(&root, &[root.join("Projects"), root.join("b.md")]).unwrap();
-        let mut both = kept("Projects/a.md");
-        both.sort();
-        assert_eq!(both, ["first", "second"]);
-        assert_eq!(kept("b.md"), ["other"]);
-        assert!(root.is_dir() && !root.join("Projects").exists());
-        let _ = std::fs::remove_dir_all(&parent);
     }
 
     #[test]

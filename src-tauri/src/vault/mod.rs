@@ -5,6 +5,8 @@
 //! tested in isolation. The `commands` layer is the only place that bridges
 //! these functions to the frontend.
 
+#[cfg(any(mobile, test))]
+pub mod deleted;
 pub mod fs_ops;
 pub mod images;
 pub mod tree;

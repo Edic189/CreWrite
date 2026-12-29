@@ -2610,6 +2610,11 @@ summary.callout-title {
   min-height: 32px;
   margin-bottom: 20px;
 }
+.trash-text {
+  font: var(--note-font-size)/1.6 var(--note-font);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .history-line {
   flex: 1;
   font-size: 13.5px;
