@@ -270,33 +270,41 @@ export class Preview {
 
   // --- Click handling -----------------------------------------------------
 
+  /** Do what a click on the first link or tag in `html` would, in the note at `path`. */
+  follow(html: string, path: string): void {
+    const template = document.createElement("template");
+    template.innerHTML = html;
+    const link = template.content.querySelector<HTMLElement>("a, span.tag");
+    if (link) this.followLink(link, path);
+  }
+
   private onBodyClick(e: MouseEvent): void {
-    const target = e.target as HTMLElement;
+    if (this.followLink(e.target as HTMLElement, this.path)) e.preventDefault();
+  }
+
+  /** Whether `target` is in a link or a tag of the note at `note`. */
+  private followLink(target: HTMLElement, note: string): boolean {
     const link = target.closest<HTMLElement>("a.wikilink");
     if (link) {
-      e.preventDefault();
       const { path, target: missing, place = "" } = link.dataset;
       if (path) this.cb.onOpenPath(path, place);
       else if (missing) this.cb.onMissingLink(missing);
-      else this.cb.onOpenPath(this.path, place);
-      return;
+      else this.cb.onOpenPath(note, place);
+      return true;
     }
     // Any other anchor (external http/mailto link): never let it navigate the
     // webview — that would replace the whole app. Open it outside instead.
     const anchor = target.closest<HTMLAnchorElement>("a[href]");
     if (anchor) {
-      e.preventDefault();
       const href = anchor.getAttribute("href") ?? "";
       if (/^(https?:|mailto:)/i.test(href)) this.cb.onOpenExternal(href);
       else if (anchor.closest(".footnote-reference")) this.showFootnote(anchor.textContent);
-      else if (/^#./.test(href)) this.cb.onOpenPath(this.path, decodePart(href.slice(1)));
-      return;
+      else if (/^#./.test(href)) this.cb.onOpenPath(note, decodePart(href.slice(1)));
+      return true;
     }
     const tag = target.closest<HTMLElement>("span.tag");
-    if (tag?.dataset.tag) {
-      e.preventDefault();
-      this.cb.onTag(tag.dataset.tag);
-    }
+    if (tag?.dataset.tag) this.cb.onTag(tag.dataset.tag);
+    return Boolean(tag);
   }
 
   private showFootnote(number: string | null): void {

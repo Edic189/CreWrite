@@ -181,6 +181,8 @@ export class SettingsPanel {
         "Automatically close brackets and quotes as you type."),
       this.checkbox("Spellcheck", s.spellcheck, (v) => this.update("spellcheck", v),
         "Underline misspelled words using the system dictionary."),
+      this.checkbox("Always show Markdown symbols", s.showMarkup, (v) => this.update("showMarkup", v),
+        "Show **, ## and the like everywhere, not only where the cursor is."),
       this.checkbox("Highlight active line", s.highlightActiveLine,
         (v) => this.update("highlightActiveLine", v), "Shade the line the cursor is on."),
       this.checkbox("Indent with tabs", s.indentWithTabs, (v) => this.update("indentWithTabs", v),

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { dateLabel, folderCounts, newNotePath, noteName, notesIn, parentDir, type View } from "../src/notesView.ts";
+import { dateLabel, folderCounts, linkKey, linkKeys, newNotePath, noteName, notesIn, parentDir, type View } from "../src/notesView.ts";
 import type { NoteInfo } from "../src/types.ts";
 
 const now = new Date(2026, 11, 29, 15, 0).getTime();
@@ -42,4 +42,12 @@ test("a new note gets a name that is free", () => {
   assert.equal(newNotePath("", []), "Untitled.md");
   assert.equal(newNotePath("Škola", ["Untitled.md"]), "Škola/Untitled.md");
   assert.equal(newNotePath("Škola", ["S\u030ckola/untitled.md", "Škola/Untitled 2.md"]), "Škola/Untitled 3.md");
+});
+
+test("links find notes by name or path, however they are written", () => {
+  const known = linkKeys(notes);
+  for (const target of ["Ponude", "ponude", "posao/2027/Ponude", "Posao/2027/ponude.md", "posao\\2027\\Ponude", "Dnevnik.markdown"])
+    assert.ok(known.has(linkKey(target)), target);
+  for (const target of ["2027/Ponude", "Ponuda", ""]) assert.ok(!known.has(linkKey(target)), target);
+  assert.equal(linkKey("S\u030ckola"), linkKey("\u0160kola"));
 });

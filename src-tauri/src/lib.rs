@@ -9,6 +9,7 @@ mod config;
 mod error;
 mod export;
 mod git;
+mod highlight;
 mod index;
 mod markdown;
 #[cfg(target_os = "macos")]

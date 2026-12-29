@@ -322,6 +322,9 @@ impl Writer<'_> {
                 if span.strike {
                     run = run.strike();
                 }
+                if span.highlight {
+                    run = run.highlight("yellow");
+                }
                 if span.code {
                     run = run.fonts(code_font());
                 }

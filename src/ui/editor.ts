@@ -1,4 +1,4 @@
-// Editor pane: CodeMirror 6 for raw Markdown editing.
+// Editor pane: CodeMirror 6 for writing Markdown, drawn the way it is read (liveView.ts).
 //
 // Public surface: setContent (open a note) / replaceContent (same note, new text)
 // / getContent / clear / focus + callbacks. Features: markdown syntax
@@ -19,6 +19,7 @@ import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { languages } from "@codemirror/language-data";
 import {
   bracketMatching,
+  ensureSyntaxTree,
   HighlightStyle,
   indentUnit,
   syntaxHighlighting,
@@ -31,13 +32,16 @@ import {
   EditorView,
   highlightActiveLine,
   keymap,
-  lineNumbers,
   placeholder,
   type KeyBinding,
 } from "@codemirror/view";
 import { tags as t } from "@lezer/highlight";
 
 import { openDoc, replaceDoc, resettableHistory, usesCrlf } from "./docSwap";
+import { findHeading, type Heading } from "./headings";
+import { lineNumbers } from "./lineNumbers";
+import { liveView, notesChanged } from "./liveView";
+import { noteSyntax } from "./noteSyntax";
 import { imagesIn } from "./pasteImages";
 import { toggleWrap } from "./toggleWrap";
 
@@ -52,6 +56,10 @@ export interface EditorCallbacks {
   getLinkTargets: () => string[];
   /** Tags to suggest after `#`. */
   getTags: () => string[];
+  /** Whether no note has this name. */
+  isMissing: (target: string) => boolean;
+  /** A link or a tag was clicked. `source` is how it is written. */
+  onFollow: (source: string) => void;
   /** Images were pasted, or dropped where the cursor now is. */
   onImages: (images: File[]) => void;
 }
@@ -71,11 +79,7 @@ const appTheme = EditorView.theme(
     },
     ".cm-line": { padding: "0 2px" },
     ".cm-scroller": { fontFamily: "var(--note-font)" },
-    ".cm-gutters": {
-      backgroundColor: "var(--bg)",
-      color: "var(--text-dim)",
-      border: "none",
-    },
+    ".cm-gutters": { backgroundColor: "var(--bg)", border: "none" },
     ".cm-cursor, .cm-dropCursor": { borderLeftColor: "var(--accent)" },
     // As exact as CodeMirror's own rule, or that one wins.
     "&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection":
@@ -167,16 +171,14 @@ const appTheme = EditorView.theme(
 
 // Markdown token colors.
 const appHighlight = HighlightStyle.define([
-  { tag: t.heading, fontWeight: "700" },
+  { tag: t.heading, fontWeight: "600" },
   { tag: t.strong, fontWeight: "700" },
   { tag: t.emphasis, fontStyle: "italic" },
   { tag: t.strikethrough, textDecoration: "line-through" },
-  { tag: [t.link, t.url], color: "var(--accent)" },
-  { tag: t.monospace, fontFamily: "var(--font-mono)", color: "var(--accent-text)" },
   { tag: t.quote, color: "var(--text-dim)" },
   { tag: t.contentSeparator, color: "var(--text-dim)" },
   // Dim the markup characters themselves (#, **, -, > …).
-  { tag: [t.processingInstruction, t.meta, t.punctuation], color: "var(--text-dim)" },
+  { tag: [t.processingInstruction, t.meta, t.punctuation, t.url], color: "var(--text-dim)" },
 ]);
 
 /** Completion source for `[[wikilinks]]`. */
@@ -224,6 +226,7 @@ export class Editor {
   private pairs = new Compartment();
   private gutter = new Compartment();
   private activeLine = new Compartment();
+  private live = new Compartment();
   private loading = false;
   private crlf = false;
   private debounceTimer: number | null = null;
@@ -267,7 +270,8 @@ export class Editor {
         this.wrap.of(EditorView.lineWrapping),
         this.spell.of(EditorView.contentAttributes.of({ spellcheck: "false" })),
         this.tab.of([EditorState.tabSize.of(4), indentUnit.of("    ")]),
-        markdown({ base: markdownLanguage, codeLanguages: languages }),
+        markdown({ base: markdownLanguage, codeLanguages: languages, extensions: noteSyntax }),
+        this.live.of(this.liveView(false)),
         syntaxHighlighting(appHighlight),
         appTheme,
         placeholder("Start writing…"),
@@ -343,7 +347,7 @@ export class Editor {
 
   setLineNumbers(on: boolean): void {
     this.view.dispatch({
-      effects: this.gutter.reconfigure(on ? lineNumbers() : []),
+      effects: this.gutter.reconfigure(on ? lineNumbers : []),
     });
   }
 
@@ -351,6 +355,21 @@ export class Editor {
     this.view.dispatch({
       effects: this.pairs.reconfigure(on ? closeBrackets() : []),
     });
+  }
+
+  /** Show the characters of the markup everywhere, not only where the cursor is. */
+  setShowMarkup(on: boolean): void {
+    this.view.dispatch({ effects: this.live.reconfigure(this.liveView(on)) });
+  }
+
+  private liveView(showMarkup: boolean) {
+    const { isMissing, onFollow } = this.cb;
+    return liveView({ showMarkup, isMissing, onFollow });
+  }
+
+  /** Look again at which links lead to a note. */
+  refreshLinks(): void {
+    this.view.dispatch({ effects: notesChanged.of(null) });
   }
 
   setActiveLineHighlight(on: boolean): void {
@@ -422,6 +441,42 @@ export class Editor {
       effects: EditorView.scrollIntoView(range, { y: "center" }),
     });
     this.view.focus();
+  }
+
+  /** Go to a heading or a `^block`, named the way links do. False if the note doesn't
+   * have it. */
+  goTo(place: string): boolean {
+    const at = place.startsWith("^") ? this.findBlock(place) : this.findHeading(place);
+    if (at === undefined) return false;
+    this.view.dispatch({
+      selection: { anchor: at },
+      effects: EditorView.scrollIntoView(at, { y: "start", yMargin: 16 }),
+    });
+    this.view.focus();
+    return true;
+  }
+
+  private findHeading(name: string): number | undefined {
+    const { state } = this.view;
+    const headings: (Heading & { at: number })[] = [];
+    ensureSyntaxTree(state, state.doc.length, 1000)?.iterate({
+      enter: ({ name: type, from }) => {
+        const level = Number(/^(?:ATX|Setext)Heading(\d)$/.exec(type)?.[1]);
+        if (!level) return;
+        const { text, to } = state.doc.lineAt(from);
+        headings.push({ level, text: text.replace(/\]\([^)]*\)/g, ""), at: to });
+      },
+    });
+    return headings[findHeading(headings, name)]?.at;
+  }
+
+  private findBlock(name: string): number | undefined {
+    const { doc } = this.view.state;
+    for (let number = 1; number <= doc.lines; number++) {
+      const { text, to } = doc.line(number);
+      if (text.trimEnd().endsWith(name)) return to;
+    }
+    return undefined;
   }
 
   /** Put `text` in place of the selection, as if it was pasted. */

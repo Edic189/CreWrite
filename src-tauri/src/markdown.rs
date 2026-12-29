@@ -16,6 +16,7 @@
 //! and [`label_wikilinks`], which prepares a note for export. This module is
 //! Tauri-free and unit-tested.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::ops::Range;
 use std::path::Path;
@@ -27,6 +28,7 @@ use pulldown_cmark::{html, CodeBlockKind, Event, LinkType, Options, Parser, Tag,
 use regex::Regex;
 use serde::Serialize;
 
+use crate::highlight::mark_highlights;
 use crate::vault::images::media_type;
 use crate::vault::is_web_address;
 
@@ -84,6 +86,10 @@ static WIKILINK_RE: LazyLock<Regex> =
 static TAG_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(^|[\s(])(#[\p{L}\p{N}_/\-]+)").expect("valid tag regex"));
 
+// An address on the web that is written on its own. Group 1 is what is before it.
+static ADDRESS_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(^|[\s(])(https?://[^\s<>|\\]+)").expect("valid address regex"));
+
 // An HTML comment or tag, within a block of raw HTML.
 static HTML_TAG_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?s)<!--.*?-->|<[^>]*>").expect("valid html tag regex"));
@@ -137,7 +143,8 @@ pub fn render(
     let mut task = 0usize;
     let mut in_note_link = false;
     let events = Parser::new_ext(&transformed, gfm_options()).into_offset_iter();
-    let events = events.map(|(event, range)| match event {
+    let events = mark_highlights(&transformed, events);
+    let events = events.into_iter().map(|(event, range)| match event {
         Event::Start(Tag::Paragraph) => Event::Html(format!("<p {}>", lines(range)).into()),
         Event::Start(Tag::Heading { level, .. }) => {
             Event::Html(format!("<{level} {}>", lines(range)).into())
@@ -713,8 +720,30 @@ fn image_html(target: &str, label: &str) -> String {
     format!("<span><img src=\"{}\"{details}></span>", escape_text(&target.replace('%', "%25")))
 }
 
-/// Replace `#tag` occurrences with chip spans; leave other text as raw Markdown.
+/// Make plain web addresses in `text` links (`<https://…>`), without the punctuation of
+/// the sentence they are in.
+fn link_addresses(text: &str) -> Cow<'_, str> {
+    const PUNCTUATION: [char; 12] = ['?', '!', '.', ',', ':', ';', '*', '_', '~', '=', '\'', '"'];
+    ADDRESS_RE.replace_all(text, |caps: &regex::Captures| {
+        let mut url = &caps[2];
+        loop {
+            let mut end = url.trim_end_matches(PUNCTUATION);
+            if end.matches(')').count() > end.matches('(').count() {
+                end = end.strip_suffix(')').unwrap_or(end);
+            }
+            if end.len() == url.len() {
+                break;
+            }
+            url = end;
+        }
+        format!("{}<{url}>{}", &caps[1], &caps[2][url.len()..])
+    })
+}
+
+/// Replace `#tag` occurrences with chip spans, and plain web addresses with links; leave
+/// other text as raw Markdown.
 fn transform_tags(text: &str, tags: &mut BTreeSet<String>) -> String {
+    let text = &*link_addresses(text);
     let mut out = String::with_capacity(text.len());
     let mut last = 0;
     for caps in TAG_RE.captures_iter(text) {
@@ -955,6 +984,28 @@ mod tests {
     /// For notes without Markdown links to others.
     fn render(content: &str, resolve: impl Fn(&str) -> Option<String>) -> RenderedNote {
         super::render(content, resolve, |_| None)
+    }
+
+    #[test]
+    fn highlights_and_plain_addresses() {
+        let body = |md: &str| {
+            let html = render(md, |_| None).html;
+            let html = html.trim().strip_prefix("<p data-lines=\"0-1\">").unwrap_or(&html).to_string();
+            html.strip_suffix("</p>").unwrap_or(&html).to_string()
+        };
+        assert_eq!(body("a ==b *c*== d"), "a <mark>b <em>c</em></mark> d");
+        assert_eq!(body("==[[x]]== `==y==`"), format!("<mark>{}</mark> <code>==y==</code>", body("[[x]]")));
+        for plain in ["a == b == c", "a === b", "===a===", "a ==b", "**a ==b** c=="] {
+            assert!(!body(plain).contains("mark"), "{plain}");
+        }
+        assert!(body("    ==a==").contains("==a=="));
+        assert!(body("| a |\n|--|\n|==b==|").contains("<td><mark>b</mark></td>"));
+
+        let link = |url: &str| format!("<a href=\"{url}\" rel=\"noopener noreferrer\">{url}</a>");
+        assert_eq!(body("(https://x.hr/a_b_c)."), format!("({}).", link("https://x.hr/a_b_c")));
+        assert_eq!(body("https://x.hr/a_(b), c"), format!("{}, c", link("https://x.hr/a_(b)")));
+        assert_eq!(body("`https://x.hr`"), "<code>https://x.hr</code>");
+        assert!(body("[a](https://x.hr)").ends_with(">a</a>"));
     }
 
     #[test]

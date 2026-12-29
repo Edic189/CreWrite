@@ -60,6 +60,8 @@ pub struct Settings {
     pub confirm_delete: bool,
     /// Highlight the editor's current line.
     pub highlight_active_line: bool,
+    /// Show the characters of the markup not only where the cursor is.
+    pub show_markup: bool,
     /// Auto-reopen the last vault on launch.
     pub reopen_last_vault: bool,
     /// Show file extensions (e.g. `.md`) in the file tree.
@@ -100,6 +102,7 @@ impl Default for Settings {
             autosave_ms: 600,
             confirm_delete: true,
             highlight_active_line: false,
+            show_markup: false,
             reopen_last_vault: true,
             show_md_extension: false,
             git_enabled: true,

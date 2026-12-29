@@ -14,6 +14,18 @@ export function noteName(path: string): string {
   return (path.split("/").pop() ?? path).replace(/\.(md|markdown)$/i, "");
 }
 
+/** What a link calls a note, however its letters are written (as `name_key` in the
+ * backend). */
+export function linkKey(target: string): string {
+  const path = target.replace(/\\/g, "/").replace(/\.(md|markdown)$/i, "");
+  return path.normalize("NFC").toLowerCase();
+}
+
+/** Everything that links can call these notes: their paths and names. */
+export function linkKeys(notes: NoteInfo[]): Set<string> {
+  return new Set(notes.flatMap(({ path }) => [linkKey(path), linkKey(noteName(path))]));
+}
+
 /** Folder that an entry is in ("" is the vault itself). */
 export function parentDir(path: string): string {
   return path.slice(0, Math.max(path.lastIndexOf("/"), 0));

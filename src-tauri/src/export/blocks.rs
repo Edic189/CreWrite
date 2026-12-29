@@ -6,7 +6,7 @@ use percent_encoding::percent_decode_str;
 use pulldown_cmark::{CodeBlockKind, Event, LinkType, Options, Parser, Tag, TagEnd};
 use regex::Regex;
 
-use crate::markdown;
+use crate::{highlight, markdown};
 
 /// Quotes and lists nested deeper than this keep their text but add no level.
 const MAX_DEPTH: usize = 24;
@@ -19,6 +19,7 @@ pub struct Span {
     pub italic: bool,
     pub code: bool,
     pub strike: bool,
+    pub highlight: bool,
     /// Address of the web/mail link this text belongs to.
     pub link: Option<String>,
     /// A picture to show instead of the text, unless it can't be drawn.
@@ -37,8 +38,8 @@ pub struct Picture {
 impl Span {
     fn same_style(&self, other: &Span) -> bool {
         self.picture.is_none() && other.picture.is_none()
-            && (self.bold, self.italic, self.code, self.strike, &self.link)
-            == (other.bold, other.italic, other.code, other.strike, &other.link)
+            && (self.bold, self.italic, self.code, self.strike, self.highlight, &self.link)
+            == (other.bold, other.italic, other.code, other.strike, other.highlight, &other.link)
     }
 }
 
@@ -93,6 +94,7 @@ struct Builder<'a> {
     bold: u32,
     italic: u32,
     strike: u32,
+    highlight: bool,
     link: Option<String>,
 }
 
@@ -106,6 +108,7 @@ impl<'a> Builder<'a> {
             bold: 0,
             italic: 0,
             strike: 0,
+            highlight: false,
             link: None,
         }
     }
@@ -197,6 +200,7 @@ impl<'a> Builder<'a> {
             bold: self.bold > 0,
             italic: self.italic > 0,
             strike: self.strike > 0,
+            highlight: self.highlight,
             code,
             link: self.link.clone(),
             picture,
@@ -279,7 +283,8 @@ pub fn to_blocks(md: &str, find_picture: FindPicture) -> Vec<Block> {
     let mut images: Vec<(String, String)> = Vec::new(); // address and description
     let (mut header, mut rows, mut row) = (Row::new(), Vec::<Row>::new(), Row::new());
 
-    for event in Parser::new_ext(&md, opts) {
+    let events = Parser::new_ext(&md, opts).into_offset_iter();
+    for (event, _) in highlight::mark_highlights(&md, events) {
         match event {
             Event::Start(Tag::Emphasis) => b.italic += 1,
             Event::End(TagEnd::Emphasis) => b.italic = b.italic.saturating_sub(1),
@@ -338,7 +343,10 @@ pub fn to_blocks(md: &str, find_picture: FindPicture) -> Vec<Block> {
             Event::FootnoteReference(label) => b.text(&format!("[{label}]"), false),
 
             Event::Start(Tag::Paragraph | Tag::Heading { .. }) => b.flush(),
-            Event::End(TagEnd::Paragraph) => b.flush(),
+            Event::End(TagEnd::Paragraph) => {
+                b.flush();
+                b.highlight = false; // a `<mark>` written as HTML may not be closed
+            }
             Event::End(TagEnd::Heading(level)) => {
                 let spans = std::mem::take(&mut b.cur);
                 b.add(Block::Heading(level as u8, spans));
@@ -371,7 +379,9 @@ pub fn to_blocks(md: &str, find_picture: FindPicture) -> Vec<Block> {
                 }
             }
             Event::InlineHtml(t) => {
-                if BR_RE.is_match(&t) {
+                if matches!(&*t, highlight::START | highlight::END) {
+                    b.highlight = &*t == highlight::START;
+                } else if BR_RE.is_match(&t) {
                     b.text("\n", false);
                 } else if images.is_empty() && IMG_RE.find(&t).is_some_and(|tag| tag.start() == 0) {
                     b.html_image(&t);
@@ -493,6 +503,16 @@ mod tests {
         let mut out = String::new();
         walk(blocks, 0, &mut out);
         out
+    }
+
+    #[test]
+    fn highlighted_text_is_its_own_run() {
+        let blocks = to_blocks("a ==b **c**== d\n\n<mark>e\n\nf");
+        let Block::Para(first) = &blocks[0] else { panic!("{blocks:?}") };
+        let runs: Vec<_> = first.iter().map(|span| (span.text.as_str(), span.highlight, span.bold)).collect();
+        assert_eq!(runs, [("a ", false, false), ("b ", true, false), ("c", true, true), (" d", false, false)]);
+        let Block::Para(last) = &blocks[2] else { panic!("{blocks:?}") };
+        assert!(!last[0].highlight);
     }
 
     #[test]

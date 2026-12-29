@@ -92,7 +92,11 @@ takes the opposite stance:
   CreWrite pauses autosave and lets you keep your version, the other one, or both.
 
 ### Writing & editing
-- **CodeMirror 6 editor** with GitHub-Flavored-Markdown syntax highlighting.
+- **Writing in the rendered text** — headings, emphasis, links, tags, lists, quotes and
+  code look as they do when you read them. The Markdown symbols show only where the
+  cursor is, or always (a setting). Click a link or a tag to follow it, a checkbox to
+  tick it; hold `⌘/Ctrl` to follow a link whose symbols are showing.
+- **`==highlighted text==`**, also when reading and in Word exports.
 - **`[[wikilink]]` and `#tag` autocomplete** sourced from your existing notes.
 - **Formatting shortcuts** (`⌘/Ctrl+B`, `⌘/Ctrl+I`) and **find/replace** (`⌘/Ctrl+F`).
 - **Auto-pairing** of brackets/quotes, configurable **tab vs. spaces** indentation,
@@ -113,7 +117,7 @@ takes the opposite stance:
   (`![[name.png|300]]`). Paste or drop an image into a note and it is saved to the
   vault's `attachments` folder.
 - **Mermaid diagrams** — ` ```mermaid ` fenced blocks render to SVG (lazily loaded).
-- **External links** open in your system browser (never inside the app webview).
+- **External links**, also plain addresses in the text, open in your system browser (never inside the app webview).
 
 ### Knowledge graph
 - **`[[wikilinks]]`** and Markdown links (`[text](folder/note.md)`) resolve to notes;
@@ -252,6 +256,9 @@ CreWrite/
 │   ├── styles.css           # Themes + layout
 │   └── ui/
 │       ├── editor.ts        # CodeMirror 6 editor
+│       ├── liveView.ts      # Draws the Markdown while writing
+│       ├── noteSyntax.ts    # [[links]], #tags and ==highlights== for its parser
+│       ├── lineNumbers.ts   # Line numbers in the margin
 │       ├── pasteImages.ts   # Images pasted or dropped into a note
 │       ├── headings.ts      # Which heading a link names
 │       ├── lineMap.ts       # Source lines ⇄ places in the preview
@@ -280,6 +287,7 @@ CreWrite/
         ├── commands.rs      # The invoke() command layer
         ├── vault/           # Path validation + filesystem ops
         ├── markdown.rs      # GFM render + sanitize + task toggle
+        ├── highlight.rs     # ==highlighted text==
         ├── index.rs         # Links / tags / backlinks / graph
         ├── relink.rs        # Updates links when a note is renamed or moved
         ├── search.rs        # Search in the text of all notes
@@ -353,8 +361,8 @@ cargo check                # fast Rust compile check (run inside src-tauri/)
    vault, top left, leads to your other vaults.
 2. **Create notes.** Pick a folder and press `⌘/Ctrl+N`; the `+` beside *Folders* makes a
    folder. New notes can go to the shown folder or the vault root (a setting).
-3. **Write Markdown.** The editor highlights GFM. Type `[[` to autocomplete a link to
-   another note, or `#` to autocomplete a tag.
+3. **Write Markdown** and see it rendered as you type. Type `[[` to autocomplete a link
+   to another note, or `#` to autocomplete a tag.
 4. **Switch to reading** with the *Reading* button to see rendered output, tick task
    checkboxes, view frontmatter properties, and render Mermaid diagrams.
 5. **Navigate your knowledge.** Click wikilinks and tags, see at the end of a note where
@@ -416,6 +424,7 @@ cargo check                # fast Rust compile check (run inside src-tauri/)
 | Editor | Readable line width | Keep notes in a centered column of a comfortable width. |
 | Editor | Wrap long lines | Soft-wrap lines past the editor width. |
 | Editor | Show line numbers | Toggle the line-number gutter. |
+| Editor | Always show Markdown symbols | Show them everywhere, not only where the cursor is. |
 | Editor | Auto-pair brackets | Auto-close brackets and quotes. |
 | Editor | Highlight active line | Shade the line the cursor is on. |
 | Editor | Spellcheck | Underline misspellings via the system dictionary. |

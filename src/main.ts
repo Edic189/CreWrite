@@ -14,6 +14,8 @@ import {
   dateLabel,
   folderCounts,
   isInView,
+  linkKey,
+  linkKeys,
   newNotePath,
   noteName,
   notesIn,
@@ -202,6 +204,8 @@ const editor = new Editor(el.editorMount, el.noteScroll, {
   },
   getLinkTargets: noteNames,
   getTags: () => tags.map(({ tag }) => tag),
+  isMissing: (target) => known !== null && !known.has(linkKey(target)),
+  onFollow: (source) => void followLink(source),
   onImages: (images) => void insertImages(images),
 });
 
@@ -246,6 +250,8 @@ let switchedAt = 0;
 // when the index has been rebuilt.
 let view: View = { kind: "all" };
 let notes: NoteInfo[] = [];
+/** What links can call these notes. */
+let known: Set<string> | null = null;
 let tags: TagCount[] = [];
 
 const trail = new NoteHistory();
@@ -431,6 +437,7 @@ function applySettings(s: Settings): void {
   editor.setLineNumbers(s.lineNumbers);
   editor.setAutoPair(s.autoPair);
   editor.setActiveLineHighlight(s.highlightActiveLine);
+  editor.setShowMarkup(s.showMarkup);
   editor.setIndent(s.tabSize, s.indentWithTabs);
   editor.setAutosaveDelay(s.autosaveMs);
   configureAutoCommit(s.gitEnabled ? s.gitAutoCommitMinutes : 0);
@@ -713,6 +720,8 @@ async function loadNotes(): Promise<void> {
     const loaded = await Promise.all([api.listNotes(), api.getTags()]);
     if (getState().vaultRoot !== root) return; // another vault was opened meanwhile
     [notes, tags] = loaded;
+    known = linkKeys(notes);
+    editor.refreshLinks();
     const paths = new Set(notes.map((note) => note.path));
     trail.keepOnly((path) => paths.has(path));
     renderLists();
@@ -959,8 +968,22 @@ async function openResult(path: string, hit: TextHit | undefined): Promise<void>
 async function openLink(path: string, place: string): Promise<void> {
   if (getState().activePath !== path) await openNote(path);
   if (!place || getState().activePath !== path) return;
-  await previewShown;
-  if (!(await preview.goTo(place))) setSaveStatus(`This note has no "${place}"`);
+  if (previewMode) await previewShown;
+  const isThere = previewMode ? await preview.goTo(place) : editor.goTo(place);
+  if (!isThere) setSaveStatus(`This note has no "${place}"`);
+}
+
+/** Follow a link that was clicked while writing. The backend says where it leads, as it
+ * does for reading. */
+async function followLink(source: string): Promise<void> {
+  const { activePath } = getState();
+  if (!activePath) return;
+  try {
+    const { html } = await api.renderMarkdown(activePath, source);
+    if (getState().activePath === activePath) preview.follow(html, activePath);
+  } catch (err) {
+    reportError("followLink", err);
+  }
 }
 
 /** Open the first search result (Enter in the search box). */

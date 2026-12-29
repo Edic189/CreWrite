@@ -25,6 +25,7 @@
   --active-line: rgba(24, 24, 27, 0.04);
   --selected: var(--accent); /* the open note in the list */
   --selected-text: var(--accent-contrast);
+  --highlight: #ffe98f; /* ==text== */
   --shadow: 0 12px 28px rgba(24, 24, 27, 0.16);
   --font-ui: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   --font-mono: "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
@@ -43,10 +44,12 @@
   --bg-list: color-mix(in srgb, var(--bg-sidebar) 50%, var(--bg));
   --bg-chosen: var(--bg-active);
   --bg-field: color-mix(in srgb, var(--text) 8%, transparent);
+  --highlight: color-mix(in srgb, #ffd54a 30%, transparent);
   --shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
 }
 :root:is([data-theme="retro"], [data-theme="summer"]) {
   color-scheme: light;
+  --highlight: color-mix(in srgb, #ffd54a 60%, transparent);
   --shadow: 0 12px 28px rgba(60, 40, 20, 0.18);
 }
 
@@ -1055,13 +1058,13 @@ button {
   margin-top: 0;
 }
 
-.md-body a {
+:is(.md-body a, .cm-link) {
   color: var(--accent);
   text-decoration: underline;
   text-decoration-thickness: 1px;
   text-underline-offset: 3px;
 }
-.md-body a:hover {
+:is(.md-body a, .cm-link):hover {
   color: var(--accent-hover);
 }
 
@@ -1112,24 +1115,30 @@ button {
 }
 
 /* Task lists: round boxes in place of the bullets. */
-.md-body li:has(> input[type="checkbox"]) {
+.md-body li:has(> input[type="checkbox"], > p:first-child > input[type="checkbox"]) {
+  position: relative;
   list-style: none;
 }
-.md-body input[type="checkbox"] {
+:is(.md-body, .cm-content) input[type="checkbox"] {
   position: relative;
+  font: inherit; /* its margins are in the size of the text */
   width: 19px;
   height: 19px;
-  margin: 0 12px 0 -1.5em;
   vertical-align: -0.2em;
   appearance: none;
   border: 1.5px solid var(--text-dim);
   border-radius: 50%;
 }
-.md-body input[type="checkbox"]:checked {
+/* Beside its text, so that the space after it does not move the first line. */
+.md-body input[type="checkbox"] {
+  position: absolute;
+  margin: calc((1lh - 19px) / 2) 0 0 -1.5em;
+}
+:is(.md-body, .cm-content) input[type="checkbox"]:checked {
   border-color: var(--selected);
   background: var(--selected);
 }
-.md-body input[type="checkbox"]:checked::before {
+:is(.md-body, .cm-content) input[type="checkbox"]:checked::before {
   content: "";
   position: absolute;
   left: 5px;
@@ -1140,7 +1149,7 @@ button {
   border-width: 0 2px 2px 0;
   transform: rotate(43deg);
 }
-.md-body input.task-check {
+:is(.md-body, .cm-content) input.task-check {
   cursor: pointer;
 }
 
@@ -1202,12 +1211,12 @@ button {
 .md-body a.wikilink {
   cursor: pointer;
 }
-.md-body a.wikilink.missing {
+:is(.md-body a.wikilink.missing, .cm-link.cm-missing) {
   color: var(--error);
   text-decoration-style: dashed;
 }
 
-.md-body .tag {
+:is(.md-body .tag, .cm-tag) {
   color: var(--accent-text);
   background: color-mix(in srgb, var(--accent) 12%, transparent);
   border-radius: 8px;
@@ -1215,8 +1224,173 @@ button {
   font-size: 0.85em;
   cursor: pointer;
 }
-.md-body .tag:hover {
+:is(.md-body .tag, .cm-tag):hover {
   background: color-mix(in srgb, var(--accent) 24%, transparent);
+}
+
+.md-body mark,
+.cm-highlight {
+  padding: 0.1em 0.15em;
+  border-radius: 3px;
+  background: var(--highlight);
+  color: inherit;
+}
+
+/* ---- Writing: what liveView.ts draws, to look the way it does when it's read ---- */
+.cm-content {
+  /* The room for one level of a list, and of a quote. */
+  --indent: calc(1.5 * var(--note-font-size));
+  --quote: 17px;
+}
+/* Line numbers are in the margin; the text stays where it is without them. */
+.editor-mount:has(.cm-numbers) {
+  margin-left: -40px;
+}
+.note:has(.cm-numbers) {
+  padding-left: 40px;
+}
+.cm-numbers {
+  width: 38px;
+  font-size: var(--note-font-size);
+  line-height: var(--note-line-height);
+}
+.cm-editor .cm-numbers .cm-gutterElement {
+  padding-inline: 0 8px;
+  text-align: right;
+}
+.cm-numbers span {
+  color: var(--text-dim);
+  font: 12px/1 var(--font-ui);
+  font-variant-numeric: tabular-nums;
+}
+.cm-link {
+  cursor: pointer;
+}
+.cm-link span {
+  color: inherit;
+}
+.cm-editor .cm-heading {
+  padding-top: 0.35em;
+  font-weight: 600;
+  line-height: 1.3;
+}
+.cm-editor .cm-first {
+  padding-top: 0;
+}
+.cm-editor .cm-h1 {
+  font-size: 1.6em;
+}
+.cm-editor .cm-h2 {
+  font-size: 1.35em;
+}
+.cm-editor .cm-h3 {
+  font-size: 1.15em;
+}
+
+/* What a line of a list or a quote starts with. */
+.cm-box {
+  display: inline-block;
+  text-indent: 0;
+  white-space: pre;
+}
+.cm-item {
+  text-align: right;
+  word-spacing: 0.25em;
+}
+.cm-bullet {
+  position: relative;
+}
+:is(.cm-bullet, .cm-unseen),
+:is(.cm-bullet, .cm-unseen) > span {
+  color: transparent;
+}
+.cm-bullet::before {
+  content: "";
+  position: absolute;
+  right: 0;
+  top: calc(50% - 0.12em);
+  width: 0.28em;
+  height: 0.28em;
+  border: 1px solid var(--text);
+  border-radius: 50%;
+  background: var(--text);
+}
+.cm-bullet-1::before {
+  background: none;
+}
+.cm-bullet-2::before {
+  border-radius: 0;
+}
+.cm-quote {
+  background: repeating-linear-gradient(
+      to right,
+      var(--border) 0 3px,
+      transparent 3px var(--quote)
+    )
+    calc(2px + var(--quotes-at)) 0 / calc(var(--quotes) * var(--quote)) 100% no-repeat;
+  color: var(--text-dim);
+}
+
+.cm-code {
+  padding: 0.15em 0.4em;
+  border-radius: 4px;
+  background: var(--code-bg);
+  font-family: var(--font-mono);
+  font-size: 0.88em;
+}
+.cm-code-block {
+  font-family: var(--font-mono);
+  font-size: 0.85em;
+}
+.cm-content .cm-code-block {
+  padding-inline: 14px;
+  border-inline: 1px solid var(--border);
+  background: var(--pre-bg);
+}
+.cm-content .cm-code-start {
+  border-top: 1px solid var(--border);
+  border-radius: 6px 6px 0 0;
+}
+.cm-content .cm-code-end {
+  border-bottom: 1px solid var(--border);
+  border-radius: 0 0 6px 6px;
+}
+.cm-content .cm-code-start.cm-code-end {
+  border-radius: 6px;
+}
+
+.cm-language {
+  font-family: var(--font-ui);
+}
+
+.cm-table,
+.cm-html {
+  font-family: var(--font-mono);
+  font-size: 0.82em;
+}
+.cm-raw,
+.cm-raw span {
+  color: var(--text-dim);
+}
+.cm-rule {
+  background: linear-gradient(var(--border), var(--border)) center / 100% 1px no-repeat;
+}
+.cm-footnote {
+  font-size: 0.75em;
+  vertical-align: super;
+}
+/* The parser takes the last line of the properties for the line under a heading. */
+.cm-properties {
+  font-family: var(--font-ui);
+  font-size: 14px;
+  color: var(--text-dim);
+}
+.cm-content .cm-properties-end {
+  padding-bottom: 14px;
+}
+.cm-properties span {
+  font-weight: inherit !important;
+  color: inherit !important;
 }
 
 .mermaid-rendered {

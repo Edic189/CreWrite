@@ -119,6 +119,8 @@ export interface Settings {
   autosaveMs: number;
   confirmDelete: boolean;
   highlightActiveLine: boolean;
+  /** Show the characters of the markup (`**`, `##`) not only where the cursor is. */
+  showMarkup: boolean;
   reopenLastVault: boolean;
   showMdExtension: boolean;
   gitEnabled: boolean;
@@ -150,6 +152,7 @@ export const DEFAULT_SETTINGS: Settings = {
   autosaveMs: 600,
   confirmDelete: true,
   highlightActiveLine: false,
+  showMarkup: false,
   reopenLastVault: true,
   showMdExtension: false,
   gitEnabled: true,
