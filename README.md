@@ -18,10 +18,46 @@ TypeScript/Vite frontend and a [CodeMirror 6](https://codemirror.net) editor.
 ![Frontend](https://img.shields.io/badge/frontend-TypeScript%20%2B%20Vite-3178C6.svg)
 ![Backend](https://img.shields.io/badge/backend-Rust-CE412B.svg)
 
+![A note in CreWrite, with the folders and the list of notes beside it](screenshots/main-interface.png)
+
+## About this project
+
+I know there are already many apps like this one. Obsidian is the best known, and most of
+them can do more. CreWrite isn't meant to compete with them. **I made it only for my own
+needs**, so that I have notes which look and work the way I like, in files that stay mine.
+It is public in case someone else finds it useful, or wants to see how such an app is put
+together.
+
+What that means in practice:
+
+- It does what I need, and changes when I need it to. Please don't expect support as you
+  would from a company.
+- I use it on macOS. It is built with Tauri, so it should also build for Windows and
+  Linux, but it hasn't been tested there.
+- **AI was used to make it**: for much of the code and the tests, for the icon, and for
+  this README. What the app should do and how it should look was up to me.
+
+## What it can do
+
+| | |
+|---|---|
+| **Write** | Markdown that looks finished while you type: headings, tables, images, callouts, tasks, properties. A `/` menu and a bar for selected text. |
+| **Read** | One switch between writing and reading, at the same place in the note. Mermaid diagrams. |
+| **Connect** | `[[links]]` between notes, `#tags`, a list of the notes that mention this one, and a graph of them all. |
+| **Find** | Any note by a few letters of its name, or by what is written in it. |
+| **Keep safe** | Saves by itself, never leaves half a file, asks when another program changed the same note, deletes to the Trash. |
+| **Track** | Git is built in: commit or discard from the app, or commit on a timer. |
+| **Export** | PDF and Word, for one note, a folder or everything. Nothing else to install. |
+| **Make it yours** | 14 themes, your own accent colour, the typeface, size and width of the text. |
+
+The details are under [Features](#features).
+
 ---
 
 ## Table of contents
 
+- [About this project](#about-this-project)
+- [What it can do](#what-it-can-do)
 - [Why CreWrite](#why-crewrite)
 - [Features](#features)
 - [Screenshots](#screenshots)
@@ -168,7 +204,7 @@ takes the opposite stance:
   frontmatter stripped) — great for assembling a long document from many notes.
 
 ### Appearance & settings
-- **Tabbed settings panel** (Appearance / Editor / Behavior / Git / About) with inline
+- **Tabbed settings panel** (Appearance / Editor / Behavior / Git / Export / About) with inline
   help text and a one-click **Reset to defaults**.
 - **14 built-in themes** — the staples (Dark, Light, Grey, Forest, Winter, Sea, Retro,
   Summer) plus a fun set (Dracula, Nord, Gruvbox, Mocha, Neon, Rosé) — picked from
@@ -181,27 +217,31 @@ takes the opposite stance:
 
 ## Screenshots
 
-**Main window** — file tree, editor, backlinks panel, and the Git panel in the sidebar.
+The notes in the pictures are made up.
 
-![CreWrite main window](screenshots/main-interface.png)
+**Writing** — the text is drawn as you type. Here the `/` menu, under a table that is
+written in cell by cell.
 
-**Writing** — the editor, with Git tracking your changes (+added / −removed) in the sidebar.
+![The / menu open in a note, under a table](screenshots/editor.png)
 
-![Editing a note with the Git panel showing changes](screenshots/editor.png)
+**Reading** — the same note without the cursor, here with a Mermaid diagram and in the
+light theme. The notes that mention it are at the end.
 
-**Reading mode** — renders Mermaid diagrams (here, a large flowchart).
+![A note with a diagram in reading mode, in the light theme](screenshots/mermaid.png)
 
-![A large Mermaid diagram rendered in reading mode](screenshots/mermaid.png)
+**Graph** — how the notes are connected.
 
-**Built-in Git** — commit changes right from the sidebar, no system Git required.
+![The graph of notes and the links between them](screenshots/graph.png)
 
-![Committing changes from the sidebar](screenshots/git.png)
+**Git** — one line below the folders says what changed, and commits it.
 
-**Themes** — 14 built-in palettes picked from visual swatches, plus a custom accent.
+![The Git menu with the number of changed lines](screenshots/git.png)
 
-![Settings panel showing the 14 theme swatches](screenshots/themes.png)
+**Themes** — 14 of them, and an accent colour of your own.
 
-**Export** — to PDF or Word, fully in-app.
+![The settings with the 14 themes](screenshots/themes.png)
+
+**Export** — to PDF or Word, from the app itself.
 
 ![The export dialog](screenshots/export.png)
 
@@ -464,6 +504,9 @@ cargo check                # fast Rust compile check (run inside src-tauri/)
 | Git | Enable Git | Show Git below the folders and turn on versioning. |
 | Git | Auto-commit | Commit changes automatically every N minutes (0 = off). |
 | Git | Confirm before discard | Ask before discarding all changes. |
+| Export | File type | What the export dialog starts with: PDF or Word. |
+| Export | Combine into one file | Merge the notes of a folder or the vault into one document. |
+| Export | Strip frontmatter | Leave the properties out of the exported file. |
 | About | — | App version, open vault, and config file location. |
 
 ---
@@ -478,6 +521,7 @@ Contributions are welcome! A good workflow:
 3. Run the checks before opening a PR:
    ```bash
    npx tsc --noEmit
+   npm test
    npm run build
    (cd src-tauri && cargo test --lib && cargo check)
    ```
