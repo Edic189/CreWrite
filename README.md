@@ -48,7 +48,7 @@ What that means in practice:
 | **Find** | Any note by a few letters of its name, or by what is written in it. |
 | **Keep safe** | Saves by itself, never leaves half a file, asks when another program changed the same note, deletes to the Trash. |
 | **Go back** | Git is built in. Commit with a title and a description, see what changed word by word, and bring back any earlier version of a note, or of all of them. |
-| **Have it everywhere** | Connect the notes to a private repository on GitHub, and open them on your other computers. Changes from two of them are put together. |
+| **Have it everywhere** | Connect the notes to a private repository on GitHub, and open them on your other computers and your Android phone. Changes from two of them are put together. |
 | **Export** | PDF, Word and web pages, for one note, a folder or everything. Nothing else to install. |
 | **Make it yours** | 14 themes, colors of your own, the typeface, size and width of the text. |
 
@@ -228,7 +228,7 @@ takes the opposite stance:
 - It's a normal Git repo on disk — clone it, push it elsewhere, or open it in any other
   Git tool.
 
-### GitHub (optional, on macOS)
+### GitHub (optional, on macOS and Android)
 - ***Connect to GitHub…*** in the menu of the Git line sends the vault to a repository of
   yours, with its history. You sign in on GitHub's own page with a short code, so CreWrite
   never sees your password, and there you choose which repositories it may use.
@@ -237,13 +237,29 @@ takes the opposite stance:
   connection, commits wait. The line below the folders says how it is going.
 - ***Open from GitHub…*** in the menu of the vault, or on the first page, gets the notes on
   another computer.
-- **Changes from two computers** are put together. Where both have changed the same place,
+- **On a phone**, *Connect to GitHub…* brings the notes that are there. What you write is
+  committed and sent when you leave the app.
+- **Changes from two devices** are put together. Where both have changed the same place,
   you see both versions side by side and choose one of them, or keep both. Nothing is
   overwritten without asking, and nothing that is on GitHub is ever forced away.
-- The key to your account is in the keychain of macOS. GitHub takes no files over 100 MB,
-  so those stay on the computer, and the menu says which.
+- The key to your account is in the keychain of macOS, or locked with the key store of
+  Android. GitHub takes no files over 100 MB,
+  so those stay on the device, and the menu says which.
+- So far, CreWrite is registered on GitHub for its author's account only. To connect yours,
+  [register a GitHub App](https://github.com/settings/apps/new) with *Enable Device Flow*,
+  *Contents: Read and write* and no webhook, and put its Client ID and its name in
+  `src-tauri/src/github/mod.rs`. No secret is needed.
 - It isn't live like Google Docs, and a private repository isn't encrypted: GitHub can read
   it. Deleted notes stay in the history.
+
+### Android
+- The same notes, editor, themes, graph and history, laid out for a phone: one screen at a
+  time, a bar for formatting above the keyboard, and menus when you hold something down.
+- The notes are in the app's own folder, so removing the app removes them too. Connect them
+  to GitHub to have them elsewhere.
+- **Deleted notes** are in a *Trash* of the app's own, from which they can be put back.
+- There is no export, printing or drawing of diagrams with the mouse. Diagrams are written
+  as Mermaid code.
 
 ### Export & compile
 - **Built-in export to PDF, Word and web pages**, without Pandoc or any other tool.
@@ -483,6 +499,7 @@ CreWrite/
         ├── markdown.rs      # GFM render + sanitize + task toggle
         ├── highlight.rs     # ==highlighted text==
         ├── math.rs          # Which `$…$` are formulas
+        ├── android.rs       # What only Android's own code can do (see gen/android)
         ├── callouts.rs      # > [!note] boxes
         ├── index.rs         # Links / tags / backlinks / graph
         ├── relink.rs        # Updates links when a note is renamed or moved
@@ -545,6 +562,17 @@ npm run tauri build
 
 The packaged binaries/installers are written under `src-tauri/target/release/`
 (and `.../bundle/` for installers), matching your current platform.
+
+For Android, install the SDK and the NDK as in
+[Tauri's guide](https://tauri.app/start/prerequisites/#android), and then:
+
+```bash
+# An app that can be installed on a phone or in the emulator, for trying it out
+npm run tauri android build -- --debug --apk --target aarch64
+```
+
+It is written under `src-tauri/gen/android/app/build/outputs/apk/`. Without `--debug` it is
+much smaller, but has to be signed with a key of your own.
 
 ### Useful checks
 
