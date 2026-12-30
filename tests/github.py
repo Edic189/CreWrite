@@ -7,6 +7,8 @@ Every bare repository in <folder>/<owner>/<name>.git is one that CreWrite may se
     CREWRITE_GITHUB=http://127.0.0.1:<port> npm run tauri dev
 
 Only a debug build of the app looks at that, and it forgets the account when it is closed.
+On Android, "adb reverse tcp:<port> tcp:<port>" and "adb shell setprop debug.crewrite.github
+http://127.0.0.1:<port>" do the same.
 A code counts as typed once its page was opened.
 """
 

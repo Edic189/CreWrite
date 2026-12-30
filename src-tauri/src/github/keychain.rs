@@ -1,4 +1,5 @@
-//! A secret in the keychain of macOS, where only this app gets it without asking the user.
+//! A secret in the keychain of macOS or the key store of Android, where only this app gets
+//! it without asking the user.
 
 use crate::error::{AppError, AppResult};
 
@@ -29,6 +30,37 @@ impl Safe for Memory {
 
 #[cfg(target_os = "macos")]
 pub use macos::Keychain;
+
+/// One secret on Android, by the name of what it is for. The system locks it with a key
+/// that nobody can take out of the phone.
+#[cfg(target_os = "android")]
+pub struct KeyStore(pub &'static str);
+
+#[cfg(target_os = "android")]
+mod android {
+    use base64::prelude::{Engine, BASE64_STANDARD};
+    use serde_json::json;
+
+    use super::{AppResult, KeyStore, Safe};
+    use crate::android::call;
+
+    impl Safe for KeyStore {
+        fn read(&self) -> AppResult<Option<Vec<u8>>> {
+            #[derive(serde::Deserialize)]
+            struct Kept {
+                secret: Option<String>,
+            }
+            let kept: Kept = call("readSecret", json!({ "name": self.0 }))?;
+            Ok(kept.secret.and_then(|secret| BASE64_STANDARD.decode(secret).ok()))
+        }
+        fn write(&self, secret: &[u8]) -> AppResult<()> {
+            call("writeSecret", json!({ "name": self.0, "secret": BASE64_STANDARD.encode(secret) }))
+        }
+        fn clear(&self) -> AppResult<()> {
+            call("writeSecret", json!({ "name": self.0 }))
+        }
+    }
+}
 
 #[cfg(target_os = "macos")]
 mod macos {

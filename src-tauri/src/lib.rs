@@ -3,6 +3,8 @@
 //! `main.rs` is a thin shim that calls [`run`]. Keeping the app in a library
 //! crate is the Tauri v2 convention and lets the modules be unit-tested.
 
+#[cfg(target_os = "android")]
+mod android;
 mod callouts;
 mod commands;
 mod compile;
@@ -44,7 +46,10 @@ use tauri::Manager;
 /// `tauri.conf.json`), which is a developer error rather than runtime state.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let builder = tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "android")]
+    let builder = builder.plugin(android::plugin());
+    let builder = builder
         // Native dialogs (folder picker for vault selection).
         .plugin(tauri_plugin_dialog::init())
         // Open external links (http/mailto) in the system browser.
@@ -125,7 +130,6 @@ pub fn run() {
             commands::github_copy,
             commands::close_acknowledged,
             #[cfg(mobile)]
-            commands::leave_app,
             #[cfg(mobile)]
             commands::list_deleted,
             #[cfg(mobile)]

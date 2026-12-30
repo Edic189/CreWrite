@@ -6,6 +6,7 @@ interface AndroidWindow {
   /** The heights of the bars above and below, with a space between. */
   bars(): string;
   setLook(red: number, green: number, blue: number, isDark: boolean): void;
+  leave(): void;
 }
 
 declare global {
@@ -27,6 +28,9 @@ export function followAndroidBars(): void {
   };
   window.onAndroidBars(window.AndroidWindow.bars());
 }
+
+/** The back button has nothing left to go back from. */
+export const leaveAndroidWindow = (): void => window.AndroidWindow?.leave();
 
 /** The theme has changed. */
 export function tellAndroidLook(): void {

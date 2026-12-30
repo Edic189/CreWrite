@@ -5,6 +5,7 @@ import { type Control, make } from "./controls.ts";
 import { type FontKey, fontChoices, fontLabel, fontStack } from "./fonts.ts";
 import { iconSvg } from "./icons.ts";
 import { pop } from "./menu.ts";
+import { device } from "./platform.ts";
 
 const HEIGHT = 420;
 const MIN_HEIGHT = 240;
@@ -93,7 +94,7 @@ function openFonts(button: HTMLElement, use: FontUse, value: string, onChange: (
     const groups = fontChoices(use.key, installed ?? [], query);
     // Where the installed ones aren't known, one can be used by its name.
     if (query && installed?.length === 0 && !groups.some(({ fonts }) => fonts.some((font) => font.toLowerCase() === query.toLowerCase()))) {
-      groups.push({ title: "On this computer", fonts: [query] });
+      groups.push({ title: `On this ${device}`, fonts: [query] });
     }
     seen.disconnect();
     rows = [];

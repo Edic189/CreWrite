@@ -18,15 +18,43 @@ pub struct Response {
 }
 
 /// Seconds without a single byte before the other side counts as gone.
-#[cfg(target_os = "macos")]
-const PATIENCE: f64 = 60.0;
+#[cfg(any(target_os = "macos", target_os = "android"))]
+const PATIENCE: u32 = 60;
 
 /// Whether requests can be sent on this system.
-pub const WORKS: bool = cfg!(target_os = "macos");
+pub const WORKS: bool = cfg!(any(target_os = "macos", target_os = "android"));
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "android")))]
 pub fn send(_: &Request) -> AppResult<Response> {
-    Err(AppError::GitHub("CreWrite can reach GitHub only on macOS so far".into()))
+    Err(AppError::GitHub("CreWrite can't reach GitHub on this system yet".into()))
+}
+
+#[cfg(target_os = "android")]
+pub fn send(request: &Request) -> AppResult<Response> {
+    use base64::prelude::{Engine, BASE64_STANDARD};
+    use serde_json::json;
+
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum Reply {
+        #[serde(rename_all = "camelCase")]
+        Answer { status: u16, content_type: String, body: String },
+        Offline {},
+    }
+    let arguments = json!({
+        "method": request.method,
+        "url": request.url,
+        "headers": request.headers,
+        "body": request.body.map(|body| BASE64_STANDARD.encode(body)),
+        "patience": PATIENCE * 1000,
+    });
+    match crate::android::call("send", arguments)? {
+        Reply::Answer { status, content_type, body } => {
+            let body = BASE64_STANDARD.decode(body).map_err(|error| AppError::GitHub(error.to_string()))?;
+            Ok(Response { status, content_type, body })
+        }
+        Reply::Offline {} => Err(AppError::Offline),
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -68,7 +96,7 @@ mod macos {
             .ok_or_else(|| AppError::GitHub(format!("“{}” isn't an address", request.url)))?;
         let message = NSMutableURLRequest::requestWithURL(&url);
         message.setHTTPMethod(&NSString::from_str(request.method));
-        message.setTimeoutInterval(PATIENCE);
+        message.setTimeoutInterval(PATIENCE.into());
         for (name, value) in request.headers {
             message.setValue_forHTTPHeaderField(Some(&NSString::from_str(value)), &NSString::from_str(name));
         }

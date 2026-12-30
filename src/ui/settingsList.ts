@@ -5,7 +5,7 @@ import type { Settings, Theme } from "../types";
 import type { ColorKey } from "./colors.ts";
 import { FONT_GROUPS, type FontKey } from "./fonts.ts";
 import type { IconName } from "./icons.ts";
-import { isMac } from "./platform.ts";
+import { isAndroid, isMac } from "./platform.ts";
 
 /** The settings whose value is a `T`. */
 type KeyOf<T> = { [K in keyof Settings]: Settings[K] extends T ? K : never }[keyof Settings];
@@ -283,7 +283,7 @@ export const SETTINGS_PAGES: SettingsPage[] = [
         settings: [
           {
             kind: "list", key: "gitAutoCommitMinutes", label: "Commit by itself", works: usesGit,
-            help: "Only when something has changed.",
+            help: `Only when something has changed.${isAndroid ? " Also when you leave the app." : ""}`,
             options: [
               [0, "Never"], [5, "Every 5 minutes"], [15, "Every 15 minutes"], [30, "Every 30 minutes"],
               [60, "Every hour"], [240, "Every 4 hours"],

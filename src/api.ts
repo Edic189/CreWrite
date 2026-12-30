@@ -427,11 +427,6 @@ export function removeDeleted(time: number): Promise<void> {
   return invoke("remove_deleted", { time });
 }
 
-/** Close the app, on Android. */
-export function leaveApp(): Promise<void> {
-  return invoke("leave_app");
-}
-
 /** The back button of Android was pressed. With a listener, nothing else happens then. */
 export async function onBackButton(handler: () => void): Promise<void> {
   await onBackButtonPress(handler);

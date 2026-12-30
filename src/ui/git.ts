@@ -6,6 +6,7 @@ import type { GitStatus } from "../types";
 import { make } from "./controls.ts";
 import { iconSvg } from "./icons.ts";
 import { type MenuItem, openMenu } from "./menu.ts";
+import { device } from "./platform.ts";
 
 export interface GitCallbacks {
   /** Create a Git repo in the vault. */
@@ -112,7 +113,7 @@ export class GitLine {
     const items: MenuItem[] = ["line", { text: texts[state] }];
     if (leftOut.length) {
       const more = leftOut.length > 1 ? ` and ${leftOut.length - 1} more` : "";
-      items.push({ text: `Too big for GitHub, so only on this computer: ${leftOut[0]}${more}` });
+      items.push({ text: `Too big for GitHub, so only on this ${device}: ${leftOut[0]}${more}` });
     }
     if (state === "clashes") items.push({ label: "Choose what stays…", run: cb.onChoose });
     else if (state === "signedOut") items.push({ label: "Sign in to GitHub…", run: cb.onConnect });

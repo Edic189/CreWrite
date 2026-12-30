@@ -3,6 +3,7 @@
 import type { GitHubRepo, GitHubRepos, SignIn, SignInProgress } from "../types";
 import { make, radios, settingRow, switchControl } from "./controls.ts";
 import { openCard } from "./modal.ts";
+import { device, isAndroid } from "./platform.ts";
 
 export interface GitHubDialogDeps {
   signIn: () => Promise<SignIn>;
@@ -203,7 +204,7 @@ export function askGitHub(deps: GitHubDialogDeps, opts: Options): Promise<Picked
       if (opts.offersCommits) {
         const box = switchControl((on) => (commits = on));
         box.set(commits);
-        parts.push(settingRow("Commit by itself every 15 minutes", box as never, "Only what is committed goes to GitHub."));
+        parts.push(settingRow(isAndroid ? "Commit by itself when you leave the app" : "Commit by itself every 15 minutes", box as never, "Only what is committed goes to GitHub."));
       }
       const links = make("p", "modal-message github-links", page("New repository", create), page("Let CreWrite use another one", allow));
       body.replaceChildren(...parts, links);
@@ -240,7 +241,7 @@ export function githubGroup(opts: {
   if (opts.url) {
     group.append(row(`On GitHub as ${repoName(opts.url)}`, "Every commit of this vault is sent there, and what is new there comes here.", "Disconnect…", opts.onDisconnect));
   } else if (opts.hasVault) {
-    group.append(row("Only on this computer", "On GitHub, the notes and their history are safe if something happens to this computer, and they come to your other computers.", "Connect…", opts.onConnect));
+    group.append(row(`Only on this ${device}`, `On GitHub, the notes and their history are safe if something happens to this ${device}, and they come to your other devices.`, "Connect…", opts.onConnect));
   }
   if (opts.login) group.append(row(`Signed in as ${opts.login}`, "In this app only. The browser has its own account.", "Sign out…", opts.onSignOut));
   return group;

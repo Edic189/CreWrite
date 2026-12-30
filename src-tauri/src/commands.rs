@@ -949,13 +949,6 @@ pub async fn remove_deleted(state: State<'_, AppState>, time: u64) -> AppResult<
     state.with_root(|root| deleted::remove(root, time))
 }
 
-/// Close the app, when the back button of a phone has nothing left to go back from.
-#[cfg(mobile)]
-#[tauri::command]
-pub async fn leave_app(app: AppHandle) {
-    app.exit(0);
-}
-
 /// The open note can't be saved, so the user is being asked what to do. macOS
 /// must not wait for that: it would hold up logging out, and in the end the
 /// window closes by itself if they choose to leave.

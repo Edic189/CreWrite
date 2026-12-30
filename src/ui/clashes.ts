@@ -5,11 +5,12 @@ import { type Clash, ClashChoice, linesAround } from "../clashChoice.ts";
 import { noteName, parentDir } from "../notesView.ts";
 import type { Clashes, ClashPick, ClashPiece, SyncAnswer } from "../types";
 import { make, radios, segments } from "./controls.ts";
+import { device } from "./platform.ts";
 import { View } from "./view.ts";
 import { diffPieces, type Piece } from "./wordDiff.ts";
 
 const SIDES: [ClashPick, string][] = [
-  ["ours", "On this computer"],
+  ["ours", `On this ${device}`],
   ["theirs", "On GitHub"],
   ["both", "Both, one after the other"],
 ];
@@ -94,11 +95,11 @@ export class ClashView {
     const { path, pieces, clashes, picks } = this.choice!.files[this.shown];
     const page = make("div", "history-page", make("h1", "settings-title", nameOf(path)));
     if (parentDir(path)) page.append(make("p", "history-description file-folder", parentDir(path)));
-    const intro = "This note was changed here and on another computer, in the same place. Choose what stays.";
+    const intro = "This note was changed here and on another device, in the same place. Choose what stays.";
     page.append(make("p", "clash-intro", intro));
 
     if (clashes.length > 1) {
-      const all = segments<ClashPick>([["ours", "This computer"], ["theirs", "GitHub"], ["both", "Both"]], (pick) => {
+      const all = segments<ClashPick>([["ours", `This ${device}`], ["theirs", "GitHub"], ["both", "Both"]], (pick) => {
         picks.fill(pick);
         this.render();
         this.view.main.querySelector<HTMLElement>(".clash-all input:checked")?.focus();

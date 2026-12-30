@@ -22,8 +22,8 @@ use keychain::Safe;
 /// CreWrite as it is registered on GitHub. Neither is a secret: the first says which app a
 /// code is for, the second is the name in the address of its page. While they are empty,
 /// the app doesn't offer GitHub.
-const CLIENT_ID: &str = "";
-const APP_NAME: &str = "";
+const CLIENT_ID: &str = "Iv23li7EUnj2CKdSsUJO";
+const APP_NAME: &str = "crewrite-notes";
 
 /// Seconds before its end in which a token is exchanged already.
 const MARGIN: u64 = 300;
@@ -43,7 +43,7 @@ pub fn host() -> &'static Host {
     HOST.get_or_init(|| {
         // Another one can stand in for it in tests, never in the app itself.
         #[cfg(debug_assertions)]
-        if let Ok(address) = std::env::var("CREWRITE_GITHUB") {
+        if let Some(address) = stand_in() {
             let api = format!("{address}/api");
             return Host { web: address, api, client: "test".into(), app: "crewrite-test".into(), is_test: true };
         }
@@ -55,6 +55,20 @@ pub fn host() -> &'static Host {
             is_test: false,
         }
     })
+}
+
+/// The address of the one for tests.
+#[cfg(debug_assertions)]
+fn stand_in() -> Option<String> {
+    #[cfg(not(target_os = "android"))]
+    return std::env::var("CREWRITE_GITHUB").ok();
+    // There, `adb shell setprop debug.crewrite.github <address>` sets it.
+    #[cfg(target_os = "android")]
+    {
+        let shown = std::process::Command::new("getprop").arg("debug.crewrite.github").output().ok()?;
+        let address = String::from_utf8(shown.stdout).ok()?.trim().to_string();
+        (!address.is_empty()).then_some(address)
+    }
 }
 
 /// Whether the user can be offered GitHub at all.
@@ -153,6 +167,9 @@ impl GitHub {
             let service = "com.crewrite.app.github".into();
             return Self::new(Box::new(keychain::Keychain { service, account: "github.com", label: "CreWrite: GitHub" }), http::send);
         }
+        #[cfg(target_os = "android")]
+        return Self::new(Box::new(keychain::KeyStore(if host().is_test { "github-test" } else { "github" })), http::send);
+        #[cfg(not(target_os = "android"))]
         Self::new(Box::new(keychain::Memory::default()), http::send)
     }
 

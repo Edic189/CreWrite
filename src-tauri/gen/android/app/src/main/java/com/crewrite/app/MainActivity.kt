@@ -65,6 +65,12 @@ class MainActivity : TauriActivity() {
   inner class Page {
     @JavascriptInterface fun bars() = bars
 
+    /** Go away, but stay ready: what is still being sent gets there. */
+    @JavascriptInterface
+    fun leave() {
+      runOnUiThread { moveTaskToBack(true) }
+    }
+
     @JavascriptInterface
     fun setLook(red: Int, green: Int, blue: Int, isDark: Boolean) {
       val background = Color.rgb(red, green, blue)

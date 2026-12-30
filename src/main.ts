@@ -59,8 +59,8 @@ import { confirmDialog, noticeDialog, promptText, showWaiting } from "./ui/modal
 import { type ListedNote, NoteList } from "./ui/noteList";
 import { imageName, readBase64 } from "./ui/pasteImages";
 import { isPhone, isTouch, Screens } from "./ui/phone";
-import { isAndroid, isMac, keys } from "./ui/platform";
-import { followAndroidBars, tellAndroidLook } from "./ui/androidWindow";
+import { device, isAndroid, isMac, keys } from "./ui/platform";
+import { followAndroidBars, leaveAndroidWindow, tellAndroidLook } from "./ui/androidWindow";
 import { quickOpen } from "./ui/quickOpen";
 import { Preview } from "./ui/preview";
 import { askCommit } from "./ui/commitDialog";
@@ -587,7 +587,7 @@ async function connectToGitHub(): Promise<void> {
   await syncWithGitHub(true);
 }
 
-/** Copy a vault from GitHub to this computer, and open it. */
+/** Copy a vault from GitHub to this computer, and open it. On Android there is one vault, which is connected. */
 async function openFromGitHub(): Promise<void> {
   const login = await api.githubLogin().catch(() => null);
   const picked = await askGitHub(githubDeps, {
@@ -648,7 +648,7 @@ async function disconnectFromGitHub(): Promise<void> {
 async function signOutOfGitHub(): Promise<void> {
   const ok = await confirmDialog({
     title: "Sign out of GitHub?",
-    message: "CreWrite forgets your account on this computer. Commits wait here until you sign in again.",
+    message: `CreWrite forgets your account on this ${device}. Commits wait here until you sign in again.`,
     confirmLabel: "Sign out",
   });
   if (!ok) return;
@@ -662,22 +662,38 @@ async function signOutOfGitHub(): Promise<void> {
   }
 }
 
-/** Commit and send what was written last, so that it is there on another computer. */
+const commitsByItself = () => settings.gitEnabled && settings.gitAutoCommitMinutes > 0;
+
+/** Commit and send what was written last, so that it is there on another device. */
+async function sendLast(): Promise<void> {
+  await autoCommitTick();
+  if (gitLine.status?.github?.unsent) await syncWithGitHub();
+}
+
 async function sendBeforeClosing(): Promise<void> {
-  if (!gitLine.status?.github || !settings.gitEnabled || settings.gitAutoCommitMinutes === 0) return;
+  if (!gitLine.status?.github || !commitsByItself()) return;
   setSaveStatus("Sending the last changes to GitHub…");
-  const send = async () => {
-    await autoCommitTick();
-    if (gitLine.status?.github?.unsent) await syncWithGitHub();
-  };
-  await Promise.race([send(), sleep(LAST_SENDING)]);
+  await Promise.race([sendLast(), sleep(LAST_SENDING)]);
 }
 
 window.setInterval(() => void syncWithGitHub(), LOOK_EVERY);
 window.addEventListener("online", () => void syncWithGitHub());
-window.addEventListener("focus", () => {
+const lookAgain = () => {
   if (Date.now() - lookedAt > LOOK_AGAIN) void syncWithGitHub();
-});
+};
+window.addEventListener("focus", lookAgain);
+if (isAndroid) {
+  // The system can end the app at any time once it isn't on the screen.
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) return lookAgain();
+    el.inlineTitle.blur(); // so that a new name is taken
+    void (async () => {
+      await titleSaved;
+      await session.save();
+      if (commitsByItself()) await sendLast();
+    })();
+  });
+}
 
 const trashView = new TrashView({
   load: api.listDeleted,
@@ -1056,6 +1072,9 @@ async function changeOpenNote(change: (content: string) => Promise<string>): Pro
     return true;
   }
 }
+
+/** Settles when the name that was last typed is that of the file. */
+let titleSaved = Promise.resolve();
 
 /** Rename the active note to `newName` (kept in its current folder). */
 async function renameActiveNote(newName: string): Promise<void> {
@@ -1620,7 +1639,7 @@ async function renderWelcome(): Promise<void> {
       parts.push(row(baseName(path), path, open));
     }
     if (isGitHubOffered) {
-      parts.push(row("Open from GitHub…", "Notes from another computer", () => void openFromGitHub()));
+      parts.push(row("Open from GitHub…", "Notes from another device", () => void openFromGitHub()));
     }
     parts.push(row("Settings", keys(","), () => void openSettings()));
   }
@@ -2154,7 +2173,7 @@ async function openVaultMenu(): Promise<void> {
     [
       ...others.map((path) => ({ label: baseName(path), run: () => void switchVault(path) })),
       ...(isAndroid ? [] : [{ label: "Open another folder…", run: () => void openVault() }]),
-      ...(isGitHubOffered ? [{ label: "Open from GitHub…", run: () => void openFromGitHub() }] : []),
+      ...(isGitHubOffered && !isAndroid ? [{ label: "Open from GitHub…", run: () => void openFromGitHub() }] : []),
     ],
     [
       ...exportItem("Export all notes…", { activePath: null, selectedDir: "" }),
@@ -2306,14 +2325,24 @@ el.search.addEventListener("keydown", (e) => {
 
 // The title: Enter renames and goes on to the text, Escape reverts, blur renames.
 el.inlineTitle.addEventListener("input", fitTitle);
-el.inlineTitle.addEventListener("keydown", (e) => {
-  if (e.isComposing || (e.key !== "Enter" && e.key !== "Escape")) return;
+const leaveTitle = (e: Event) => {
   e.preventDefault();
-  if (e.key === "Escape") setInlineTitle(getState().activePath);
   el.inlineTitle.blur();
   if (!previewMode) editor.focus();
+};
+el.inlineTitle.addEventListener("keydown", (e) => {
+  if (e.isComposing || (e.key !== "Enter" && e.key !== "Escape")) return;
+  if (e.key === "Escape") setInlineTitle(getState().activePath);
+  leaveTitle(e);
 });
-el.inlineTitle.addEventListener("blur", () => void renameActiveNote(el.inlineTitle.value));
+// While the keyboard of a phone still suggests words, it doesn't say which key was
+// pressed, only that there should be a new line.
+el.inlineTitle.addEventListener("beforeinput", (e) => {
+  if (e.inputType === "insertLineBreak") leaveTitle(e);
+});
+el.inlineTitle.addEventListener("blur", () => {
+  titleSaved = renameActiveNote(el.inlineTitle.value);
+});
 new ResizeObserver(fitTitle).observe(el.noteScroll);
 // Until a font is read from its file, the text is in another one, with other widths.
 document.fonts.addEventListener("loadingdone", () => {
@@ -2450,7 +2479,7 @@ void api.onBeforeClose(async () => {
 followAndroidBars();
 if (isAndroid) {
   void api.onBackButton(() => {
-    if (!goBack()) void session.save().finally(() => api.leaveApp());
+    if (!goBack()) leaveAndroidWindow();
   });
 }
 
