@@ -13,9 +13,15 @@ import { around, type Camera, fit, type GraphNote, graphNotes, type Link, linksA
 import { iconSvg } from "./icons.ts";
 import { openMenu } from "./menu.ts";
 import { noteMatcher } from "./noteMatch.ts";
+import { isTouch } from "./phone.ts";
 import { isMenuClick } from "./platform.ts";
 import { sideRow } from "./tree.ts";
 import { View } from "./view.ts";
+
+interface Point {
+  x: number;
+  y: number;
+}
 
 /** How long a big layout is worked out before it is first shown (ms). */
 const HEAD_START = 120;
@@ -510,13 +516,14 @@ export class GraphView {
 
   // --- The pointer ----------------------------------------------------------
 
-  private noteAt(x: number, y: number): GraphNote | null {
+  /** The note there, or as near as `reach`. */
+  private noteAt({ x, y }: Point, reach = 5): GraphNote | null {
     let nearest: GraphNote | null = null;
     let least = Infinity;
     for (const note of this.notes) {
       const [nx, ny] = this.at(note);
       const distance = Math.hypot(nx - x, ny - y) - this.radius(note);
-      if (distance < Math.min(least, 5)) {
+      if (distance < Math.min(least, reach)) {
         least = distance;
         nearest = note;
       }
@@ -537,11 +544,15 @@ export class GraphView {
 
   private bindPointer(): void {
     const { canvas } = this;
-    let held: { note: GraphNote | null; x: number; y: number; hasMoved: boolean } | null = null;
-    const place = (e: MouseEvent) => {
+    let held: (Point & { note: GraphNote | null; hasMoved: boolean }) | null = null;
+    /** Where the buttons or fingers that are down are. */
+    const down = new Map<number, Point>();
+    const place = (e: MouseEvent): Point => {
       const { left, top } = canvas.getBoundingClientRect();
       return { x: e.clientX - left, y: e.clientY - top };
     };
+    // A finger isn't as exact as a pointer.
+    const noteUnder = (e: MouseEvent) => this.noteAt(place(e), isTouch(e) ? 16 : 5);
     const showCursor = () => {
       canvas.style.cursor = held?.hasMoved ? "grabbing" : this.hover ? "pointer" : "grab";
     };
@@ -549,18 +560,33 @@ export class GraphView {
     canvas.addEventListener("pointerdown", (e) => {
       if (e.button !== 0 || isMenuClick(e)) return;
       canvas.setPointerCapture(e.pointerId);
-      const { x, y } = place(e);
-      held = { note: this.noteAt(x, y), x, y, hasMoved: false };
+      down.set(e.pointerId, place(e));
+      if (down.size === 1) {
+        held = { note: noteUnder(e), ...place(e), hasMoved: false };
+      } else if (held) {
+        if (held.note) held.note.fixed = false;
+        held = null; // from now on, two fingers move and zoom
+      }
     });
     canvas.addEventListener("pointermove", (e) => {
+      const { camera } = this;
       const { x, y } = place(e);
+      if (down.size > 1) {
+        if (!down.has(e.pointerId)) return;
+        const before = spanOf(down);
+        down.set(e.pointerId, { x, y });
+        const now = spanOf(down);
+        camera.left += now.x - before.x;
+        camera.top += now.y - before.y;
+        this.zoomAt(now.x, now.y, now.length / Math.max(before.length, 1));
+        return;
+      }
       if (!held) {
-        this.point(this.noteAt(x, y));
+        this.point(noteUnder(e));
         showCursor();
         return;
       }
-      if (!held.hasMoved && Math.hypot(x - held.x, y - held.y) < 4) return; // still a click
-      const { camera } = this;
+      if (!held.hasMoved && Math.hypot(x - held.x, y - held.y) < (isTouch(e) ? 10 : 4)) return; // still a click
       this.isFitting = false;
       if (held.note) {
         this.move = null; // the layout takes over from where they are
@@ -576,7 +602,13 @@ export class GraphView {
       showCursor();
       this.start();
     });
-    const release = (isClick: boolean) => {
+    const release = (e: PointerEvent, isClick: boolean) => {
+      down.delete(e.pointerId);
+      const [left] = down.values();
+      if (left) {
+        if (down.size === 1) held = { note: null, ...left, hasMoved: true }; // it goes on moving the graph
+        return;
+      }
       const { note, hasMoved } = held ?? {};
       if (note) note.fixed = false;
       held = null;
@@ -585,11 +617,10 @@ export class GraphView {
     };
     canvas.addEventListener("contextmenu", (e) => {
       e.preventDefault();
-      const { x, y } = place(e);
-      this.openMenu(this.noteAt(x, y), { x: e.clientX, y: e.clientY });
+      this.openMenu(noteUnder(e), { x: e.clientX, y: e.clientY });
     });
-    canvas.addEventListener("pointerup", () => release(true));
-    canvas.addEventListener("pointercancel", () => release(false));
+    canvas.addEventListener("pointerup", (e) => release(e, true));
+    canvas.addEventListener("pointercancel", (e) => release(e, false));
     canvas.addEventListener("pointerleave", () => {
       if (!held) this.point(null);
     });
@@ -607,6 +638,12 @@ export class GraphView {
       { passive: false },
     );
   }
+}
+
+/** The middle between the first two of these, and how far apart they are. */
+function spanOf(points: Map<number, Point>): Point & { length: number } {
+  const [a, b] = points.values();
+  return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, length: Math.hypot(a.x - b.x, a.y - b.y) };
 }
 
 /** The tags of the notes, the most used first. */

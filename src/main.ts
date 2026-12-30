@@ -60,6 +60,7 @@ import { type ListedNote, NoteList } from "./ui/noteList";
 import { imageName, readBase64 } from "./ui/pasteImages";
 import { isPhone, isTouch, Screens } from "./ui/phone";
 import { isAndroid, isMac, keys } from "./ui/platform";
+import { followAndroidBars, tellAndroidLook } from "./ui/androidWindow";
 import { quickOpen } from "./ui/quickOpen";
 import { Preview } from "./ui/preview";
 import { askCommit } from "./ui/commitDialog";
@@ -834,6 +835,7 @@ function applySettings(s: Settings): void {
   const root = document.documentElement;
   root.setAttribute("data-theme", s.theme);
   applyColors(root, s.theme, s.colors[s.theme]);
+  tellAndroidLook();
   root.style.setProperty("--note-font-size", `${s.editorFontSize}px`);
   for (const [name, value] of Object.entries(fontVariables(s))) root.style.setProperty(name, value);
   root.style.setProperty("--note-line-height", String(s.editorLineHeight));
@@ -1600,7 +1602,7 @@ async function renderWelcome(): Promise<void> {
   if (hasVault) {
     parts.push(
       add("h1", "", notes.length > 0 ? "No note is open" : "Your first note"),
-      add("button", "modal-btn primary", `New note  ${keys("N")}`, () => void newNote()),
+      add("button", "modal-btn primary", isAndroid ? "New note" : `New note  ${keys("N")}`, () => void newNote()),
     );
     const now = Date.now();
     for (const note of notesIn(notes, { kind: "all" }, now).slice(0, 5)) {
@@ -2445,6 +2447,7 @@ void api.onBeforeClose(async () => {
 });
 
 // Android has a button, or a swipe from the side, that goes back.
+followAndroidBars();
 if (isAndroid) {
   void api.onBackButton(() => {
     if (!goBack()) void session.save().finally(() => api.leaveApp());

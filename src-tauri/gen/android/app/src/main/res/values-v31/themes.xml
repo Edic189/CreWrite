@@ -1,0 +1,7 @@
+<resources>
+    <style name="Theme.crewrite" parent="Theme.MaterialComponents.DayNight.NoActionBar">
+        <item name="android:windowBackground">@color/background</item>
+        <!-- While the app starts, its icon is on this. -->
+        <item name="android:windowSplashScreenBackground">@color/background</item>
+    </style>
+</resources>

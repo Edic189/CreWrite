@@ -1,7 +1,8 @@
 # Rust / Tauri
 /target
 /src-tauri/target
-/src-tauri/gen
+/src-tauri/gen/*
+!/src-tauri/gen/android
 
 # Node / frontend
 node_modules

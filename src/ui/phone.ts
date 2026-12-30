@@ -2,10 +2,11 @@
 // is the first screen, the folders slide over it from the left, and an open note takes all
 // of the screen. How that looks is at the end of `styles.css`.
 
-/** The same width as in the styles. */
-const narrow = typeof matchMedia === "undefined" ? null : matchMedia("(max-width: 640px)");
+/** The same as in the styles. A phone on its side is wide, but there is no height for more. */
+const PHONE = "(max-width: 640px), (max-height: 480px) and (pointer: coarse)";
+const phone = typeof matchMedia === "undefined" ? null : matchMedia(PHONE);
 
-export const isPhone = (): boolean => narrow?.matches ?? false;
+export const isPhone = (): boolean => phone?.matches ?? false;
 
 /** Whether something was done with a finger. Holding it down in a text is for selecting,
  * and the system shows its own menu then. */

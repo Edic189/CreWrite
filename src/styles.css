@@ -3727,13 +3727,27 @@ button.sheet-field {
     opacity: 1;
   }
 }
-@media (max-width: 640px) {
+@media (pointer: coarse) {
+  /* The system draws its own, thin ones, while something is scrolled. */
+  ::-webkit-scrollbar {
+    display: none;
+  }
+}
+/* The system's bars, which the app is drawn under on Android. They have a height only there. */
+:root {
+  --top: env(safe-area-inset-top, 0px);
+  --bottom: env(safe-area-inset-bottom, 0px);
+}
+:is(.layout, .view) {
+  padding: var(--top) 0 var(--bottom);
+}
+/* Also a phone on its side. `phone.ts` has the same rule. */
+@media (max-width: 640px), (max-height: 480px) and (pointer: coarse) {
+  :is(.layout, .view) {
+    padding: 0; /* each area has its own */
+  }
   .phone-only {
     display: inline-flex;
-  }
-  :root {
-    --top: env(safe-area-inset-top, 0px);
-    --bottom: env(safe-area-inset-bottom, 0px);
   }
   .icon-btn {
     min-width: 44px;
@@ -3742,10 +3756,6 @@ button.sheet-field {
   .icon-btn .icon {
     width: 22px;
     height: 22px;
-  }
-  /* The system draws its own, thin ones, while something is scrolled. */
-  ::-webkit-scrollbar {
-    display: none;
   }
 
   .layout,
@@ -4110,6 +4120,9 @@ button.sheet-field {
   }
   .view-side .note-row.selected .note-row-title {
     color: var(--text);
+  }
+  :is(.graph-controls, .graph-status) {
+    bottom: calc(var(--bottom) + 14px);
   }
   :is(.settings-page, .history-page) {
     padding: 14px 20px calc(var(--bottom) + 48px);
